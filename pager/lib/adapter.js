@@ -286,7 +286,7 @@ export const createPagerAdapter = ({
 
   // --- voice turns --------------------------------------------------------
 
-  const deliverReply = async (runtime, agentId, turnId, reply) => {
+  const deliverReply = async (runtime, agentId, turnId, reply, timing) => {
     const deviceId = runtime.config.id;
     if (!live(runtime)) {
       // Gone (or back but not yet welcomed) before the answer was ready:
@@ -319,7 +319,13 @@ export const createPagerAdapter = ({
     }
     conn.send({ type: 'speak.end', turnId });
     conn.send({ type: 'state', turnId, agentId, state: 'idle' });
-    log(`pager: ${deviceId} turn ${turnId}: ${bytes} bytes of speech in ${Date.now() - started} ms`);
+    // One line per spoken turn, timings only: where the wait went, without
+    // a word of what was said.
+    const spokeMs = Date.now() - started;
+    log(timing
+      ? `pager: ${deviceId} turn ${turnId}: heard in ${timing.heardMs} ms, agent answered in ${timing.agentMs} ms, `
+        + `spoken in ${spokeMs} ms (${timing.heardMs + timing.agentMs + spokeMs} ms after the device stopped listening)`
+      : `pager: ${deviceId} turn ${turnId}: ${bytes} bytes of speech in ${spokeMs} ms`);
   };
 
   const runTurn = async (runtime, { turnId, agentId, chunks }) => {
@@ -335,7 +341,7 @@ export const createPagerAdapter = ({
       fail(deviceId, 'stt_failed', 'Speech-to-text failed.', turnId);
       return;
     }
-    log(`pager: ${deviceId} turn ${turnId}: ${pcm.length} bytes transcribed in ${Date.now() - started} ms`);
+    const heardMs = Date.now() - started;
     if (heard.length === 0) {
       fail(deviceId, 'nothing_heard', 'Nothing was heard.', turnId);
       return;
@@ -347,6 +353,7 @@ export const createPagerAdapter = ({
     rendering.set(sessionId, (rendering.get(sessionId) ?? 0) + 1);
     let session;
     let repeat;
+    const asked = Date.now();
     try {
       session = await gateway.dispatch({
         sessionId,
@@ -380,7 +387,7 @@ export const createPagerAdapter = ({
       sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
       return;
     }
-    await deliverReply(runtime, agentId, turnId, turnReplyFor(session, key) ?? '');
+    await deliverReply(runtime, agentId, turnId, turnReplyFor(session, key) ?? '', { heardMs, agentMs: Date.now() - asked });
   };
 
   const finishListening = (runtime) => {

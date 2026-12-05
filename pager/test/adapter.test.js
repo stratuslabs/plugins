@@ -73,6 +73,29 @@ test('a voice turn: transcript, thinking, reply, speech, idle, dispatched once w
   await device.close();
 });
 
+test('each spoken turn logs one timing line: heard, agent, spoken and the total, with no words', async (t) => {
+  const logs = [];
+  const pager = await startPager({ logs });
+  t.after(() => pager.adapter.stop());
+  pager.gateway.reply = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    return 'A secret answer';
+  };
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  speak(device);
+  await device.next('speak.end');
+  await until(() => logs.some((line) => line.includes('agent answered in')));
+  const line = logs.find((entry) => entry.includes('agent answered in'));
+  const match = /^pager: pager-1 turn turn-0001: heard in (\d+) ms, agent answered in (\d+) ms, spoken in (\d+) ms \((\d+) ms after the device stopped listening\)$/.exec(line);
+  assert.ok(match, line);
+  const [heard, agent, spoken, total] = match.slice(1).map(Number);
+  assert.ok(agent >= 100, `agent ${agent} ms`);
+  assert.equal(total, heard + agent + spoken);
+  assert.ok(logs.every((entry) => !entry.includes('secret') && !entry.includes('heard 32000')), 'no transcript or reply text in the log');
+  await device.close();
+});
+
 test('a principal device with an owner names that person, so the agent knows who it is talking to', async (t) => {
   const { renderChannelSection } = await import('@stratusagent/core');
   const tokens = { one: newToken(), two: newToken() };

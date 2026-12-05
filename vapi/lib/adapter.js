@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { assistantFor, REFUSAL } from './assistant.js';
 import { bearerMatches, signatureValid, SIGNATURE_HEADER, TIMESTAMP_HEADER } from './auth.js';
 import { checkPhoneNumber } from './check.js';
-import { createPasscodeGate, MAX_MISSES } from './passcode.js';
+import { CALL_LIMIT, createPasscodeGate, MAX_MISSES } from './passcode.js';
 import { speak } from './speech.js';
 
 /**
@@ -86,14 +86,21 @@ const reply = (response, status, body) => {
   response.end(raw);
 };
 
-export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, warn = () => {}, fetch = globalThis.fetch, answer, now = Date.now }) => {
+export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, warn = () => {}, fetch = globalThis.fetch, answer, now = Date.now, callLimit = CALL_LIMIT }) => {
   const byNumber = new Map([...agents.values()].map((agent) => [agent.phoneNumberId, agent]));
   const gates = new Map(
     [...agents.values()]
       .filter((agent) => agent.passcode)
-      .map((agent) => [agent.id, createPasscodeGate({ code: agent.passcode, greeting: agent.firstMessage })]),
+      .map((agent) => [agent.id, createPasscodeGate({ code: agent.passcode, greeting: agent.firstMessage, limit: callLimit })]),
   );
+  // Calls this line ended, bounded like the passcode record so the two forget the same oldest calls.
   const ended = new Set();
+  const markEnded = (callId) => {
+    ended.add(callId);
+    while (ended.size > callLimit) {
+      ended.delete(ended.values().next().value);
+    }
+  };
   let server;
 
   /** Ends a call through its control URL after saying `text`. False when it couldn't. */
@@ -216,7 +223,7 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
           log(`vapi: call ${callId} to ${agent.id} missed the passcode ${MAX_MISSES} times; ending it.`);
           ending = await hangUp(agent, callId, body.call?.monitor?.controlUrl, result.text);
           if (ending) {
-            ended.add(callId);
+            markEnded(callId);
           }
         }
         speak(response, ending || ended.has(callId) ? '' : result.text, { stream });

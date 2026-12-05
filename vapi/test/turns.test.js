@@ -185,6 +185,44 @@ test('words the control URL could not say are dropped if the caller stopped mean
   assert.equal(spokenText((await next.done).text), 'Ready.');
 });
 
+test('words for the control URL go one request at a time: words owed while one is out are said after it', async () => {
+  const answers = [];
+  const fetch = fakeFetch((url) => (url === CONTROL_URL ? new Promise((resolve) => answers.push(resolve)) : { status: 200 }));
+  const { port, gateway } = await start({ timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.1 }, fetch });
+  await openLlm(port, llmRequest(greeted(user('Check every open PR.')))).done;
+  await gateway.finish(gateway.started[0], 'All three are green.');
+  await until(() => answers.length === 1, 'the first control say');
+  // A background task's result ends while that say is still out.
+  await gateway.speak(SESSION, 'The audit is done.');
+  await gateway.bus.emit({ type: 'session.completed', sessionId: SESSION });
+  await tick(20);
+  assert.deepEqual(controlSays(fetch).map((say) => say.content), ['All three are green.'], 'the second waits for the first');
+  answers[0]({ status: 200 });
+  await until(() => answers.length === 2, 'the second control say');
+  answers[1]({ status: 200 });
+  assert.deepEqual(controlSays(fetch).map((say) => say.content), ['All three are green.', 'The audit is done.']);
+});
+
+test('when a control say fails, words owed behind it wait with it, and the caller hears them all in order at their next request', async () => {
+  const answers = [];
+  const fetch = fakeFetch((url) => (url === CONTROL_URL ? new Promise((resolve) => answers.push(resolve)) : { status: 200 }));
+  const { port, gateway } = await start({ timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.1 }, fetch });
+  const asked = user('Check every open PR.');
+  await openLlm(port, llmRequest(greeted(asked))).done;
+  await gateway.finish(gateway.started[0], 'All three are green.');
+  await until(() => answers.length === 1, 'the first control say');
+  await gateway.speak(SESSION, 'The audit is done.');
+  await gateway.bus.emit({ type: 'session.completed', sessionId: SESSION });
+  await tick(20);
+  answers[0]({ status: 500 });
+  await tick(20);
+  assert.equal(controlSays(fetch).length, 1, 'nothing is said out of order after a failure');
+  const next = openLlm(port, llmRequest(greeted(asked, said(HANDOFF), user('Anything else?'))));
+  await until(() => gateway.started.length === 2, 'the next dispatch');
+  await gateway.finish(gateway.started[1], 'Nothing else.');
+  assert.equal(spokenText((await next.done).text), 'All three are green. The audit is done. Nothing else.');
+});
+
 test('text from the agent keeps the stream open past the handoff time', async () => {
   const { port, gateway } = await start({ timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 0.3 } });
   const call = openLlm(port, llmRequest(greeted(user('Walk me through it.'))));
@@ -430,6 +468,22 @@ test('a redelivered request for a failed turn hears the apology: once when it re
   assert.equal(spokenText(finished.text), TURN_FAILED, 'the earlier answer may never have reached Vapi');
   assert.equal(gateway.started.length, 1);
   assert.equal(failures(), 1, 'a repeat reads the failure, it does not fail again');
+});
+
+test('a caller who talks while a handed-off turn runs joins it, and when it fails hears one apology and the log has one line', async () => {
+  const gateway = scriptedGateway({ merge: true });
+  const { port, fetch, logs } = await start({ gateway, timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.1 } });
+  const asked = user('Deploy the fix.');
+  assert.equal(spokenText((await openLlm(port, llmRequest(greeted(asked))).done).text), HANDOFF);
+  const more = openLlm(port, llmRequest(greeted(asked, said(HANDOFF), user('And tell Quinn.'))));
+  await until(() => gateway.dispatched.length === 2, 'the second dispatch');
+  assert.equal(gateway.started.length, 1, 'the caller\'s words joined the running turn');
+  await gateway.fail(gateway.started[0], 'The provider is overloaded.');
+  const answer = spokenText((await more.done).text);
+  await tick(30);
+  const heard = [answer, ...controlSays(fetch).map((say) => say.content)].join(' ');
+  assert.equal(heard.split(TURN_FAILED).length - 1, 1, heard);
+  assert.equal(logs.filter((line) => line.includes(`a turn on call ${CALL_ID} to blair failed`)).length, 1, logs.join('\n'));
 });
 
 test('a turn the host refuses because it is stopping says so, restarting or shutting down, and logs no failure', async () => {

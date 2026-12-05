@@ -34,6 +34,16 @@ export const turnReplyFor = (session, key) => {
   return latestTurnReply({ messages: messages.slice(0, next < 0 ? undefined : next) });
 };
 
+/**
+ * The key of the turn a dispatch ran in: the turn's own, or, for a dispatch
+ * it took in while it ran, the first key its message carries (core's
+ * `turnKeyOf`). Every request that turn settles shares it.
+ */
+export const turnKeyFor = (session, key) => {
+  const keyed = (session?.messages ?? []).findLast((message) => carriesKey(message, key));
+  return keyed?.idempotencyKey ?? keyed?.absorbedKeys?.[0] ?? key;
+};
+
 /** The failure of the turn the keyed message started, when it failed. */
 export const turnFailureFor = (session, key) => {
   const messages = session?.messages ?? [];

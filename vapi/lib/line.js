@@ -3,7 +3,7 @@ import { isVapiControlUrl, sayOnCall } from './control.js';
 import { openReply } from './speech.js';
 import { createSpeakable } from './speakable.js';
 import { isStopPhrase } from './stop.js';
-import { turnFailureFor, turnReplyFor } from './turns.js';
+import { turnFailureFor, turnKeyFor, turnReplyFor } from './turns.js';
 
 /**
  * The agent's side of each call: caller turns in, the agent's words out.
@@ -135,6 +135,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         turns: 0,
         ended: false,
         toldFailure: undefined,
+        sayingNow: undefined,
       };
       calls.set(sessionId, call);
       // Oldest first, never one with an open request or a turn of its own still running: its
@@ -172,21 +173,35 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     }, call.agent.handOffAfterSeconds * 1000);
   };
 
-  /** Says owed words through the control URL; if that fails they are owed again, unless the caller stopped meanwhile. */
+  /**
+   * Says owed words through the control URL, one request at a time so the
+   * caller hears them in order: words owed while one is out go after it,
+   * unless a request has taken the line and says them first. If one fails,
+   * it is owed again with everything behind it, for the caller's next turn,
+   * unless the caller stopped meanwhile.
+   */
   const sayLater = (call) => {
-    if (call.owed.length === 0) return;
-    const sentences = call.owed;
-    const stops = call.stops;
-    call.owed = [];
-    const said = sayOnCall({ fetch, controlUrl: call.controlUrl, publicKey: call.agent.secrets.publicKey, content: sentences.join(' ') }).then((why) => {
-      if (why === undefined) return;
-      const kept = !call.ended && call.stops === stops;
-      if (kept) call.owed = [...sentences, ...call.owed];
-      const after = kept ? 'It is said at the caller\'s next turn.' : call.ended ? 'The call has ended.' : 'The caller has stopped since, so it is dropped.';
-      warn(`vapi: could not say the end of a turn on call ${call.callId} to ${call.agent.id} (${why}). ${after}`);
+    if (call.sayingNow !== undefined || call.owed.length === 0) return;
+    const said = (async () => {
+      while (call.owed.length > 0 && call.hold === undefined) {
+        const sentences = call.owed;
+        const stops = call.stops;
+        call.owed = [];
+        const why = await sayOnCall({ fetch, controlUrl: call.controlUrl, publicKey: call.agent.secrets.publicKey, content: sentences.join(' ') });
+        if (why !== undefined) {
+          const kept = !call.ended && call.stops === stops;
+          if (kept) call.owed = [...sentences, ...call.owed];
+          const after = kept ? 'It is said at the caller\'s next turn.' : call.ended ? 'The call has ended.' : 'The caller has stopped since, so it is dropped.';
+          warn(`vapi: could not say the end of a turn on call ${call.callId} to ${call.agent.id} (${why}). ${after}`);
+          return;
+        }
+      }
+    })().finally(() => {
+      call.sayingNow = undefined;
+      saying.delete(said);
     });
+    call.sayingNow = said;
     saying.add(said);
-    said.finally(() => saying.delete(said));
   };
 
   /** Words for the caller: to the request holding the line, kept for later, or dropped after an interruption. */
@@ -315,12 +330,15 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     const turnFailure = failure === undefined ? turnFailureFor(session, dispatch.key) : undefined;
     const failed = failure !== undefined || turnFailure !== undefined;
     const stopping = failure?.name === 'GatewayStoppingError';
-    // Whether this request tells the caller the turn failed. A live repeat resolves together with
-    // the request it repeats, so of those only the first to answer tells it. The caller hears only
-    // a short apology, so the reason goes to the log, once.
+    // Whether this request tells the caller the turn failed. Every request one turn settles
+    // resolves together with the same outcome: a live repeat of it, and caller words it took in
+    // while it ran. So the failure is told per turn, by the first of them to answer: a failed
+    // turn by its key, a thrown one by the error they all got. A finished repeat is a new
+    // request to answer. The caller hears only a short apology, so the reason goes to the log, once.
+    const failedTurn = failure === undefined ? turnKeyFor(session, dispatch.key) : typeof failure === 'object' && failure !== null ? failure : dispatch.key;
     const tellsFailure = () => {
-      if (repeat !== 'finished' && call.toldFailure === dispatch.key) return false;
-      call.toldFailure = dispatch.key;
+      if (repeat !== 'finished' && call.toldFailure === failedTurn) return false;
+      call.toldFailure = failedTurn;
       if (!stopping && repeat !== 'finished') warn(`vapi: a turn on call ${callId} to ${agent.id} failed: ${describe(failure ?? turnFailure)}`);
       return true;
     };

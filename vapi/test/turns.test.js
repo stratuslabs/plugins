@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { createVapiAdapter } from '../lib/adapter.js';
 import { parseVapiConfig } from '../lib/config.js';
-import { FILLER, HANDOFF, NOTHING_TO_STOP, STOPPED, TURN_FAILED } from '../lib/line.js';
+import { FILLER, HANDOFF, NOTHING_TO_STOP, RESTARTING, SHUTTING_DOWN, STOPPED, TURN_FAILED } from '../lib/line.js';
 import { CODE_NOTE, LINK } from '../lib/speakable.js';
 import { baseConfig, CALL_ID, CALLER, fakeFetch, fixture, openLlm, postLlm, scriptedGateway, SECRETS, spokenText, tick } from './helpers.js';
 
@@ -430,6 +430,22 @@ test('a redelivered request for a failed turn hears the apology: once when it re
   assert.equal(spokenText(finished.text), TURN_FAILED, 'the earlier answer may never have reached Vapi');
   assert.equal(gateway.started.length, 1);
   assert.equal(failures(), 1, 'a repeat reads the failure, it does not fail again');
+});
+
+test('a turn the host refuses because it is stopping says so, restarting or shutting down, and logs no failure', async () => {
+  for (const [restarting, words] of [[true, RESTARTING], [false, SHUTTING_DOWN]]) {
+    const gateway = scriptedGateway();
+    gateway.dispatch = async () => {
+      const error = new Error('The gateway is stopping and no longer accepts new work.');
+      error.name = 'GatewayStoppingError';
+      error.restarting = restarting;
+      throw error;
+    };
+    const { port, logs } = await start({ gateway });
+    const answer = await postLlm(port, llmRequest(greeted(user('Are you there?'))));
+    assert.equal(spokenText(answer.text), words);
+    assert.ok(!logs.some((line) => line.includes('failed')), logs.join('\n'));
+  }
 });
 
 test('a turn with no new words from the caller dispatches nothing', async () => {

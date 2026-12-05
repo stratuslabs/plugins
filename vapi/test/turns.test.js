@@ -168,6 +168,29 @@ test('text from the agent keeps the stream open past the handoff time', async ()
   assert.equal(spokenText((await call.done).text), 'Step 1. Step 2. Step 3. Step 4.');
 });
 
+test('a request that does not stream still hands off on time: text it can only buffer does not hold the deadline', async () => {
+  const { port, gateway, fetch } = await start({ timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.15 } });
+  const call = openLlm(port, { ...llmRequest(greeted(user('Walk me through it.'))), stream: false });
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const [turn] = gateway.started;
+  let answered;
+  call.done.then((done) => {
+    answered = done;
+  });
+  for (let step = 1; step <= 6 && answered === undefined; step += 1) {
+    await gateway.speak(turn, `Step ${step}. `);
+    await tick(60);
+  }
+  assert.ok(answered, 'answered before the turn ended');
+  const { content } = JSON.parse(answered.text).choices[0].message;
+  assert.match(content, /^Step 1\. Step 2\./);
+  assert.ok(content.endsWith(HANDOFF), content);
+  await gateway.speak(turn, 'Last step. ');
+  await gateway.finish(turn, '', { streamed: true });
+  await until(() => controlSays(fetch).length === 1, 'the rest through the control URL');
+  assert.equal(controlSays(fetch)[0].content, 'Last step.');
+});
+
 test('a caller talking over the reply closes the stream without stopping the turn, and the rest of that turn is not said later', async () => {
   const { port, gateway, fetch } = await start();
   const call = openLlm(port, llmRequest(greeted(user('Read me the list.'))));

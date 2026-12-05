@@ -271,3 +271,28 @@ test('a message.send denied on a call says how to let the summary through', asyn
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /approvals\.channels/);
 });
+
+test('a model request for a call that has ended takes no turn', async () => {
+  const { port, gateway } = await start();
+  await talk(port, gateway);
+  await postEvent(port, report());
+  await until(() => summaries(gateway).length === 1, 'the summary dispatch');
+  const before = gateway.dispatched.length;
+  const late = await postLlm(port, llmRequest([said('Hi.'), user('Move the launch review to Thursday.'), said("Done, it's on Thursday."), user('One more thing.')]));
+  assert.equal(late.status, 410);
+  assert.equal(gateway.dispatched.length, before);
+});
+
+test('a daemon stopping just after a report still asks for the summary it accepted', async () => {
+  const gateway = scriptedGateway();
+  gateway.seed(SESSION);
+  const routing = gateway.sessionRouting;
+  gateway.sessionRouting = async (sessionId) => {
+    await tick(50);
+    return routing(sessionId);
+  };
+  const { adapter, port } = await start({ gateway });
+  assert.equal((await postEvent(port, report())).status, 200);
+  await adapter.stop();
+  assert.equal(summaries(gateway).length, 1);
+});

@@ -34,7 +34,7 @@ import { turnFailureFor } from './turns.js';
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const EVENTS_PATH = '/vapi/events';
 export const MODEL_PATH = '/vapi/llm/chat/completions';
-/** Ended calls remembered, so a report Vapi sends again is not logged twice. */
+/** Ended calls remembered, so a report Vapi sends again is not logged twice and a late turn is refused. */
 export const REPORTED_LIMIT = 200;
 
 /** The one value the given fields agree on, or undefined when they're absent or disagree. */
@@ -86,6 +86,8 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
   );
   const ended = new Set();
   const reported = new Set();
+  // End-of-call work between Vapi's 200 and the summary's dispatch: stop() waits for it.
+  const starting = new Set();
   let server;
   let line;
   let host;
@@ -125,10 +127,10 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
   };
 
   /** Whether the call's session exists: some turn of it reached the agent, maybe before a restart. */
-  const sessionExists = async (sessionId, seen) => {
-    if (typeof host?.sessionRouting === 'function') {
+  const sessionExists = async (gateway, sessionId, seen) => {
+    if (typeof gateway?.sessionRouting === 'function') {
       try {
-        return (await host.sessionRouting(sessionId)) !== undefined;
+        return (await gateway.sessionRouting(sessionId)) !== undefined;
       } catch {
         // Fall back on what this process saw.
       }
@@ -136,11 +138,11 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
     return seen !== undefined && seen.turns > 0;
   };
 
-  const summarize = async (agent, callId, reason) => {
+  const summarize = async (gateway, agent, callId, reason, dispatched) => {
     const sessionId = sessionIdFor(agent.id, callId);
     const key = summaryKeyFor(callId);
     try {
-      const session = await host.dispatch({
+      const turn = gateway.dispatch({
         sessionId,
         agentId: agent.id,
         userMessage: summaryRequest({ reason, summaryTo: agent.summaryTo }),
@@ -148,6 +150,8 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
         idempotencyKey: key,
         replyOptional: true,
       });
+      dispatched();
+      const session = await turn;
       if (turnFailureFor(session, key) !== undefined) {
         warn(`vapi: the summary turn for call ${callId} to ${agent.id} failed, so no summary was posted. The call is in its session.`);
       }
@@ -157,18 +161,18 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
   };
 
   /** After the 200: one log line, the call forgotten, and the summary asked for. */
-  const afterCall = async (agent, callId, message) => {
+  const afterCall = async (gateway, agent, callId, message, dispatched) => {
     const seen = line?.end({ agent, callId });
     gates.get(agent.id)?.forget(callId);
     ended.delete(callId);
-    const exists = await sessionExists(sessionIdFor(agent.id, callId), seen);
+    const exists = await sessionExists(gateway, sessionIdFor(agent.id, callId), seen);
     const reason = reasonOf(message.endedReason ?? message.call?.endedReason);
     const turns = seen !== undefined
       ? `${seen.turns} caller turn${seen.turns === 1 ? '' : 's'}`
       : exists ? 'caller turns not counted (the call began before this daemon did)' : '0 caller turns';
     log(`vapi: call ${callId} to ${agent.id} ended after ${lengthOf(message)} (${reason}), ${turns}.`);
-    if (agent.summaryTo && exists && host) {
-      await summarize(agent, callId, reason);
+    if (agent.summaryTo && exists && gateway) {
+      await summarize(gateway, agent, callId, reason, dispatched);
     }
   };
 
@@ -198,9 +202,18 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
     if (reported.size > REPORTED_LIMIT) {
       reported.delete(reported.values().next().value);
     }
-    afterCall(agent, callId, message).catch((error) => {
-      warn(`vapi: the end of call ${callId} to ${agent.id} was not handled: ${error instanceof Error ? error.message : String(error)}`);
+    // Vapi won't send it again, so a stop() that comes now waits until the summary is asked for.
+    let dispatched;
+    const started = new Promise((resolve) => {
+      dispatched = resolve;
     });
+    starting.add(started);
+    started.then(() => starting.delete(started));
+    afterCall(host, agent, callId, message, dispatched)
+      .catch((error) => {
+        warn(`vapi: the end of call ${callId} to ${agent.id} was not handled: ${error instanceof Error ? error.message : String(error)}`);
+      })
+      .finally(dispatched);
   };
 
   const onEvent = (request, response, raw) => {
@@ -256,6 +269,11 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
     const callId = body.call?.id;
     if (typeof callId !== 'string' || callId.length === 0) {
       reply(response, 400);
+      return;
+    }
+    if (reported.has(callId)) {
+      // Vapi said this call is over: a request for it now is late, and takes no turn.
+      reply(response, 410);
       return;
     }
     const caller = agreed(body.customer?.number, body.call?.customer?.number);
@@ -360,6 +378,7 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
       }));
     },
     async stop() {
+      await Promise.allSettled([...starting]);
       unsubscribe?.();
       unsubscribe = undefined;
       host = undefined;

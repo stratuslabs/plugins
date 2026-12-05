@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
+import { REFUSAL } from '../lib/assistant.js';
 import { createVapiAdapter } from '../lib/adapter.js';
 import { parseVapiConfig } from '../lib/config.js';
 import { baseConfig, CALL_ID, CALLER, fakeFetch, fixture, openLlm, postEvent, postLlm, scriptedGateway, SECRETS, STRANGER, tick } from './helpers.js';
@@ -313,4 +314,23 @@ test('a report that arrives while the daemon is stopping is refused with 503, ne
   assert.equal((await postEvent(port, late)).status, 503);
   await stopping;
   assert.equal(summaries(gateway).length, 1, 'the report accepted before the stop still asks for its summary');
+});
+
+test('a call that comes in while the daemon is stopping is refused, not answered and then cut off', async () => {
+  const gateway = scriptedGateway();
+  gateway.seed(SESSION);
+  const routing = gateway.sessionRouting;
+  gateway.sessionRouting = async (sessionId) => {
+    await tick(100);
+    return routing(sessionId);
+  };
+  const { adapter, port } = await start({ gateway });
+  assert.equal((await postEvent(port, report())).status, 200);
+  const stopping = adapter.stop();
+  const call = fixture('assistant-request');
+  call.message.call.id = 'a-later-call';
+  const refused = await postEvent(port, call);
+  assert.equal(refused.status, 200);
+  assert.deepEqual(JSON.parse(refused.text), { error: REFUSAL });
+  await stopping;
 });

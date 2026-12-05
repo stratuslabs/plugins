@@ -125,6 +125,12 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
     }
     const caller = agreed(message.call?.customer?.number, message.customer?.number);
     const callId = typeof message.call?.id === 'string' ? message.call.id : 'with no id';
+    if (shuttingDown) {
+      // stop() may still be finishing ended calls: a new one would be cut off when it does.
+      log(`vapi: refused call ${callId} to ${agent.id}: the daemon is stopping.`);
+      reply(response, 200, { error: REFUSAL });
+      return;
+    }
     if (caller === undefined || !agent.allowFrom.has(caller)) {
       log(`vapi: refused call ${callId} to ${agent.id} from ${masked(caller)}, which is not on its allowFrom.`);
       reply(response, 200, { error: REFUSAL });

@@ -102,7 +102,17 @@ The keys are the channel's, stored by the daemon and never readable by the
 agent:
 
 ```sh
-stratus channel set vapi --agent blair webhookSecret llmKey publicKey apiKey passcode
+stratus channel set vapi --agent blair webhookSecret llmKey publicKey passcode
+```
+
+Name every secret the agent uses in that one command, because each run
+replaces everything stored for the agent on `vapi`. A blank value stores
+nothing, so leave out a name you have no value for: `passcode` without
+`passcode: true`, and the optional ones below unless you use them. With a
+private key and a Cloudflare Access token, for example:
+
+```sh
+stratus channel set vapi --agent blair webhookSecret llmKey publicKey passcode apiKey accessClientId accessClientSecret
 ```
 
 - `webhookSecret`: the secret of the HMAC credential on the phone number's

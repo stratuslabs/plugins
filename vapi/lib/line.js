@@ -166,15 +166,17 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     }, call.agent.handOffAfterSeconds * 1000);
   };
 
-  /** Says owed words through the control URL; they stay in the session if that fails. */
+  /** Says owed words through the control URL; if that fails they are owed again, unless the caller stopped meanwhile. */
   const sayLater = (call) => {
     if (call.owed.length === 0) return;
-    const content = call.owed.join(' ');
+    const sentences = call.owed;
+    const stops = call.stops;
     call.owed = [];
-    const said = sayOnCall({ fetch, controlUrl: call.controlUrl, publicKey: call.agent.secrets.publicKey, content }).then((why) => {
-      if (why !== undefined) {
-        warn(`vapi: could not say the end of a turn on call ${call.callId} to ${call.agent.id} (${why}). It stays in the session.`);
-      }
+    const said = sayOnCall({ fetch, controlUrl: call.controlUrl, publicKey: call.agent.secrets.publicKey, content: sentences.join(' ') }).then((why) => {
+      if (why === undefined) return;
+      const kept = call.stops === stops;
+      if (kept) call.owed = [...sentences, ...call.owed];
+      warn(`vapi: could not say the end of a turn on call ${call.callId} to ${call.agent.id} (${why}). ${kept ? 'It is said at the caller\'s next turn.' : 'The caller has stopped since, so it is dropped.'}`);
     });
     saying.add(said);
     said.finally(() => saying.delete(said));

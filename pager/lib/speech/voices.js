@@ -43,23 +43,27 @@ export const parseSayVoices = (stdout) => {
 const hashOf = (text) => createHash('sha256').update(text).digest().readUInt32BE(0);
 
 /**
- * Voices for a set of agents: the best tier for `language` (an exact locale
- * like `en_US` first, then any locale of the same language) goes first,
- * the next tier only to agents the best one ran out for. Agents are served
- * in the order given (the config's order, so the first device's default
- * agent gets the best voice), and within a tier each agent starts at its id's
- * hash and takes the first voice nobody took.
+ * Voices for a set of agents, from every voice of `language`'s language.
+ * Quality comes before accent: within a tier, the exact locale (like
+ * `en_US`) goes first, then the language's other locales (`en_GB`, `en_AU`),
+ * and only then the next tier down, so a standard British voice beats a
+ * robotic Eloquence American one. Agents are served in the order given (the
+ * config's order, so the first device's default agent gets the best voice),
+ * and within a group each agent starts at its id's hash and takes the first
+ * voice nobody took.
  */
 export const assignVoices = (voices, agentIds, language = 'en_US') => {
-  const exact = voices.filter((voice) => voice.locale === language);
   const lang = language.split('_')[0];
-  const candidates = (exact.length > 0 ? exact : voices.filter((voice) => voice.locale.split('_')[0] === lang))
-    .sort((a, b) => b.tier - a.tier || a.name.localeCompare(b.name));
+  // Higher rank is better: the tier, then the exact locale over another of the same language.
+  const rank = (voice) => voice.tier * 2 + (voice.locale === language ? 1 : 0);
+  const candidates = voices
+    .filter((voice) => voice.locale.split('_')[0] === lang)
+    .sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name));
   const assigned = new Map();
   if (candidates.length === 0) return assigned;
   const waiting = [...new Set(agentIds)];
-  for (const tier of [...new Set(candidates.map((voice) => voice.tier))]) {
-    const group = candidates.filter((voice) => voice.tier === tier);
+  for (const level of [...new Set(candidates.map(rank))]) {
+    const group = candidates.filter((voice) => rank(voice) === level);
     const taken = new Set();
     while (waiting.length > 0 && taken.size < group.length) {
       const agentId = waiting.shift();
@@ -74,8 +78,8 @@ export const assignVoices = (voices, agentIds, language = 'en_US') => {
       }
     }
   }
-  // More agents than voices: the rest share, from the best tier.
-  const best = candidates.filter((voice) => voice.tier === candidates[0].tier);
+  // More agents than voices: the rest share, from the best group.
+  const best = candidates.filter((voice) => rank(voice) === rank(candidates[0]));
   for (const agentId of waiting) {
     assigned.set(agentId, best[hashOf(agentId) % best.length]);
   }

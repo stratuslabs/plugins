@@ -277,9 +277,10 @@ Behind two functions in `lib/speech/`, one file per provider:
 Each agent can have its own voice (`agents.<id>.voice`): a `say` voice name
 for `local`, an OpenAI voice for `openai`, a voice id for `elevenlabs`. A
 `local` agent without one gets a voice picked from `say -v '?'`: Premium
-first, then Enhanced, then standard, in `speech.tts.language` (default
-`en_US`), a different one per agent while they last, chosen from a hash of
-the agent id. The pick is logged, and so is, once, how to install a
+first, then Enhanced, then standard, in `speech.tts.language`'s language
+(default `en_US`; within a tier the exact locale first, then the language's
+other locales), a different one per agent while they last, chosen from a
+hash of the agent id. The pick is logged, and so is, once, how to install a
 Premium voice when there is none.
 
 Every provider's speech is shaped for the pager's small speaker before it

@@ -139,7 +139,9 @@ voice. `speech.tts.model` overrides `eleven_flash_v2_5`, and
 
 An agent without a `voice` speaks with an installed `say` voice the plugin
 picks: Premium first, then Enhanced, then standard, a different one per
-agent while they last. The daemon log names each pick. For better voices,
+agent while they last. Within each of those, your exact locale comes first,
+then other accents of the same language, so a standard British voice wins
+over a robotic Eloquence American one. The daemon log names each pick. For better voices,
 add Premium ones in System Settings > Accessibility > Spoken Content >
 System voice > Manage Voices, then restart.
 

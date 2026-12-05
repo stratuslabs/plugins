@@ -38,14 +38,38 @@ test('voices: Premium first, a different one per agent, stable by agent id, the 
   const four = assignVoices(voices, ['blair', 'mia', 'atlas', 'scout']);
   assert.equal(new Set([...four.values()].map((voice) => voice.name)).size, 4);
   assert.deepEqual(['blair', 'mia', 'atlas', 'scout'].map((id) => four.get(id).tier), [3, 3, 2, 1], 'the best voices go first, in config order');
-  const five = assignVoices(voices, ['blair', 'mia', 'atlas', 'scout', 'nova']);
-  assert.equal(five.get('nova').tier, 0, 'Eloquence only once every better voice is taken');
+  const six = assignVoices(voices, ['blair', 'mia', 'atlas', 'scout', 'nova', 'pixel']);
+  assert.equal(six.get('nova').name, 'Daniel', 'another English locale before a lower tier');
+  assert.equal(six.get('pixel').tier, 0, 'Eloquence only once every better voice is taken');
   const plain = parseSayVoices(SAY_LIST.split('\n').filter((line) => !/Premium|Enhanced/.test(line)).join('\n'));
   const three = assignVoices(plain, ['blair', 'mia', 'atlas']);
   assert.equal(three.get('blair').name, 'Samantha (English (US))', 'the one good standard voice goes to the first agent');
-  assert.equal(assignVoices(voices, ['blair'], 'en_GB').get('blair').name, 'Daniel');
+  assert.equal(assignVoices(voices, ['blair'], 'en_GB').get('blair').tier, 3, 'quality before accent');
+  assert.equal(assignVoices(plain, ['blair'], 'en_GB').get('blair').name, 'Daniel', 'the exact locale first within a tier');
   assert.equal(assignVoices(voices, ['blair'], 'en_AU').get('blair').tier, 3, 'no en_AU voice: the best English one');
   assert.equal(assignVoices(voices, ['blair'], 'ja_JP').size, 0);
+});
+
+test('voices: a standard voice in another English locale beats a robotic Eloquence one', () => {
+  // HQ's real list: no Premium or Enhanced voices, and Samantha is the only standard en_US one.
+  const hq = parseSayVoices([
+    'Eddy (English (US)) en_US    # Hello! My name is Eddy.',
+    'Rocko (English (US)) en_US    # Hello! My name is Rocko.',
+    'Sandy (English (US)) en_US    # Hello! My name is Sandy.',
+    'Samantha (English (US)) en_US    # Hello! My name is Samantha.',
+    'Daniel              en_GB    # Hello! My name is Daniel.',
+    'Karen               en_AU    # Hello! My name is Karen.',
+    'Moira               en_IE    # Hello! My name is Moira.',
+  ].join('\n'));
+  const picked = assignVoices(hq, ['blair', 'mia', 'atlas']);
+  assert.equal(picked.get('blair').name, 'Samantha (English (US))', 'the exact locale still comes first within a tier');
+  for (const id of ['mia', 'atlas']) {
+    assert.equal(picked.get(id).tier, 1, `${id} gets a standard voice, not Eloquence`);
+    assert.notEqual(picked.get(id).locale, 'en_US');
+  }
+  assert.notEqual(picked.get('mia').name, picked.get('atlas').name);
+  const crowd = assignVoices(hq, ['blair', 'mia', 'atlas', 'scout', 'nova']);
+  assert.equal(crowd.get('nova').tier, 0, 'Eloquence only once every standard English voice is taken');
 });
 
 test('the picker lists voices once, logs each pick, and says how to get a Premium voice only when there is none', async () => {

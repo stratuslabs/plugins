@@ -57,16 +57,20 @@ export const createLocalStt = (settings, { run = runProgram, scratchBase } = {})
   }, scratchBase);
 };
 
-export const createLocalTts = (settings, { run = runProgram, scratchBase } = {}) => {
+/**
+ * `pickVoice(agentId)` names the voice for an agent whose config gives none
+ * (lib/speech/voices.js); without it, say's own default speaks.
+ */
+export const createLocalTts = (settings, { run = runProgram, scratchBase, pickVoice } = {}) => {
   const binary = settings.binary ?? 'say';
   const timeoutMs = settings.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  return async (text, { voice } = {}) => withScratch(async (dir) => {
+  return async (text, { agentId, voice } = {}) => withScratch(async (dir) => {
     // The text goes in a file, never on the command line, so a reply that
     // starts with a dash can't be read as an option.
     const input = join(dir, 'reply.txt');
     const output = join(dir, 'reply.wav');
     await writeFile(input, text, { mode: 0o600 });
-    const chosen = voice ?? settings.voice;
+    const chosen = voice ?? settings.voice ?? (pickVoice && agentId ? await pickVoice(agentId) : undefined);
     await run(binary, ['-o', output, `--data-format=LEI16@${SAMPLE_RATE}`, ...(chosen ? ['-v', chosen] : []), '-f', input], { timeoutMs });
     const { pcm, sampleRate } = pcmFromWav(await readFile(output));
     return resample(pcm, sampleRate, SAMPLE_RATE);

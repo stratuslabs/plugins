@@ -34,6 +34,7 @@ import {
 } from '@stratusagent/core';
 import { approvalPrompt, outcomeFor } from './prompts.js';
 import { createPagerServer } from './server.js';
+import { createSpeakerShaper } from './speech/shaping.js';
 import { clip, screenText, speakable, toAscii } from './text.js';
 import { BYTES_PER_SECOND, SAMPLE_RATE } from './wav.js';
 
@@ -299,24 +300,63 @@ export const createPagerAdapter = ({
       sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
       return;
     }
-    let pcm;
     const started = Date.now();
+    const settings = config.settings(agentId);
+    let source;
     try {
-      pcm = await speech.tts(speakable(forSpeech(reply)), { agentId, voice: config.settings(agentId).voice, sampleRate: SAMPLE_RATE });
+      source = await speech.tts(speakable(forSpeech(reply)), { agentId, voice: settings.voice, fallbackVoice: settings.fallbackVoice, sampleRate: SAMPLE_RATE });
     } catch (error) {
       warn(`pager: text-to-speech failed for ${deviceId} turn ${turnId}: ${errorText(error)}`);
       fail(deviceId, 'tts_failed', 'The reply could not be spoken.', turnId);
       sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
       return;
     }
-    const bytes = Math.min(pcm.length - (pcm.length % 2), MAX_SPEECH_BYTES);
+    // Whole (a Buffer: the total is known) or streamed (sent as it comes,
+    // so the pager talks before the reply is fully spoken). Either way it
+    // is shaped for the small speaker and cut at 60 s.
+    const whole = Buffer.isBuffer(source);
+    const iterator = whole ? [source][Symbol.iterator]() : source[Symbol.asyncIterator]();
+    const shape = createSpeakerShaper(config.speech?.speaker ?? {});
+    let sent = 0;
+    let speaking = false;
+    let firstAt;
+    try {
+      while (sent < MAX_SPEECH_BYTES) {
+        let next;
+        try {
+          next = await iterator.next();
+        } catch (error) {
+          warn(`pager: text-to-speech failed for ${deviceId} turn ${turnId}${speaking ? ' partway' : ''}: ${errorText(error)}`);
+          break;
+        }
+        if (next.done) break;
+        let chunk = shape(next.value);
+        if (sent + chunk.length > MAX_SPEECH_BYTES) chunk = chunk.subarray(0, MAX_SPEECH_BYTES - sent);
+        if (chunk.length === 0) continue;
+        const conn = live(runtime);
+        if (!conn) return;
+        if (!speaking) {
+          speaking = true;
+          firstAt = Date.now();
+          conn.send({ type: 'state', turnId, agentId, state: 'speaking' });
+          conn.send({ type: 'speak.start', turnId, ...(whole ? { bytes: Math.min(source.length - (source.length % 2), MAX_SPEECH_BYTES) } : {}) });
+        }
+        for (let offset = 0; offset < chunk.length; offset += SPEECH_CHUNK_BYTES) {
+          conn.sendBinary(chunk.subarray(offset, Math.min(offset + SPEECH_CHUNK_BYTES, chunk.length)));
+        }
+        sent += chunk.length;
+      }
+    } finally {
+      // Stopped early (the cap, a device gone): end the provider's stream.
+      await iterator.return?.();
+    }
+    if (!speaking) {
+      fail(deviceId, 'tts_failed', 'The reply could not be spoken.', turnId);
+      sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
+      return;
+    }
     const conn = live(runtime);
     if (!conn) return;
-    conn.send({ type: 'state', turnId, agentId, state: 'speaking' });
-    conn.send({ type: 'speak.start', turnId, bytes });
-    for (let offset = 0; offset < bytes; offset += SPEECH_CHUNK_BYTES) {
-      conn.sendBinary(pcm.subarray(offset, Math.min(offset + SPEECH_CHUNK_BYTES, bytes)));
-    }
     conn.send({ type: 'speak.end', turnId });
     conn.send({ type: 'state', turnId, agentId, state: 'idle' });
     // One line per spoken turn, timings only: where the wait went, without
@@ -325,7 +365,7 @@ export const createPagerAdapter = ({
     log(timing
       ? `pager: ${deviceId} turn ${turnId}: heard in ${timing.heardMs} ms, agent answered in ${timing.agentMs} ms, `
         + `spoken in ${spokeMs} ms (${timing.heardMs + timing.agentMs + spokeMs} ms after the device stopped listening)`
-      : `pager: ${deviceId} turn ${turnId}: ${bytes} bytes of speech in ${spokeMs} ms`);
+      : `pager: ${deviceId} turn ${turnId}: ${sent} bytes of speech, the first after ${firstAt - started} ms`);
   };
 
   const runTurn = async (runtime, { turnId, agentId, chunks }) => {

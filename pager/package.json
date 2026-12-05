@@ -130,6 +130,13 @@
                 },
                 "timeoutMs": {
                   "type": "integer"
+                },
+                "fallback": {
+                  "type": "string",
+                  "enum": [
+                    "local",
+                    "none"
+                  ]
                 }
               },
               "additionalProperties": false
@@ -142,6 +149,7 @@
                   "enum": [
                     "local",
                     "openai",
+                    "elevenlabs",
                     "fake"
                   ]
                 },
@@ -165,6 +173,25 @@
                 },
                 "timeoutMs": {
                   "type": "integer"
+                },
+                "fallback": {
+                  "type": "string",
+                  "enum": [
+                    "local",
+                    "none"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "speaker": {
+              "type": "object",
+              "properties": {
+                "highPassHz": {
+                  "type": "number"
+                },
+                "compress": {
+                  "type": "boolean"
                 }
               },
               "additionalProperties": false
@@ -219,6 +246,9 @@
           "additionalProperties": false
         },
         "voice": {
+          "type": "string"
+        },
+        "fallbackVoice": {
           "type": "string"
         }
       },

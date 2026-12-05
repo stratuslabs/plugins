@@ -86,7 +86,7 @@ or answered gets `error` `busy`.
 | `transcript` | `turnId`, `text` | What speech-to-text heard, at most 140 characters. Sent before dispatching, so the device can show "You: ...". An empty transcript gets `error` `nothing_heard` and no dispatch. |
 | `state` | `turnId`, `agentId`, `state: "thinking" \| "speaking" \| "idle"` | Progress. A turn always ends with `idle` or an `error`. |
 | `reply` | `turnId`, `agentId`, `screen` | The reply's screen text, at most 140 characters (empty for a turn that answered with nothing). |
-| `speak.start` | `turnId`, `bytes` | The reply's speech follows as binary frames of up to 16 000 bytes. `bytes` is the total, at most 1 920 000 (60 s). |
+| `speak.start` | `turnId`, `bytes?` | The reply's speech follows as binary frames of up to 16 000 bytes, sent with the first audio. `bytes` is the total, at most 1 920 000 (60 s), when it is known; streamed speech (ElevenLabs) leaves it out, and the device plays frames as they come until `speak.end`. |
 | `speak.end` | `turnId` | All speech for the turn has been sent. |
 | `alert` | `alertId`, `agentId`, `title`, `body`, `priority: "normal" \| "urgent"`, `at` | A message the device should show. `title` is at most 32 characters (the agent's name). `body` is at most 140, shaped like `screen`. Sent again at every `hello` until acknowledged. |
 | `approval.request` | `approvalId`, `agentId`, `title`, `detail`, `approveLabel`, `denyLabel` | Shown under `agentId`'s avatar and name. `title` at most 40, a plain question such as `Send a message?`. `detail` at most 100, the call's arguments with the one that matters first, such as `Quote is $1,520; destination: slack C0123`. Labels at most 12. |
@@ -260,12 +260,33 @@ Behind two functions in `lib/speech/`, one file per provider:
   requested as 24 kHz PCM and resampled to 16 kHz. The key is a transport
   secret of the pager channel, the daemon's own and never an agent's:
   `stratus channel set pager --agent <agentId> openaiKey`.
+- **`elevenlabs`** (text-to-speech only): ElevenLabs' streaming endpoint,
+  asking for `pcm_16000`, the pager's own format, so audio is forwarded as
+  it arrives. `agents.<id>.voice` is the ElevenLabs voice id, and the model
+  defaults to `eleven_flash_v2_5`. The key is a pager channel secret
+  (`elevenlabsKey`); one stored under any pager agent serves every agent
+  that has none of its own. If ElevenLabs fails before any audio (network,
+  quota, a bad voice id), the turn is spoken with local `say` instead
+  (`agents.<id>.fallbackVoice`, else a picked voice) and a warning is
+  logged; one that fails partway ends where it stopped. The fallback is on
+  by default on a Mac (`speech.tts.fallback`).
 - **`fake`**: for tests and the simulator. A WAV in `speech.stt.fixtures`
   with a `.txt` beside it is heard as that text; silence as nothing;
   anything else as a sentence giving its length. Speech is a short tone.
 
 Each agent can have its own voice (`agents.<id>.voice`): a `say` voice name
-for `local`, an OpenAI voice for `openai`.
+for `local`, an OpenAI voice for `openai`, a voice id for `elevenlabs`. A
+`local` agent without one gets a voice picked from `say -v '?'`: Premium
+first, then Enhanced, then standard, in `speech.tts.language` (default
+`en_US`), a different one per agent while they last, chosen from a hash of
+the agent id. The pick is logged, and so is, once, how to install a
+Premium voice when there is none.
+
+Every provider's speech is shaped for the pager's small speaker before it
+is sent: a high-pass filter at 250 Hz (the speaker can't reproduce bass,
+and at full volume bass only distorts it) and light compression.
+`speech.speaker` (`{ "highPassHz": 250, "compress": true }`) tunes or
+turns off either.
 
 ## Replies that fit a pager
 

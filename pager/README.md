@@ -102,13 +102,47 @@ Wi-Fi).
 | `approvers` | none | Devices that may answer approvals for every agent. `agents.<id>.approvers` replaces it for one agent. |
 | `speech.stt.provider` | `local` | `local` (whisper.cpp), `openai` or `fake`. |
 | `speech.stt.model` | required for `local` | Path to the whisper.cpp model. `speech.stt.binary` overrides `whisper-cli`; `speech.stt.language` defaults to `en`. |
-| `speech.tts.provider` | `local` | `local` (macOS `say`), `openai` or `fake`. |
+| `speech.tts.provider` | `local` | `local` (macOS `say`), `elevenlabs`, `openai` or `fake`. |
+| `speech.tts.fallback` | `local` on a Mac | For `elevenlabs`: speak a failed turn with `say` (`local`) or not at all (`none`). |
+| `speech.speaker` | `highPassHz 250, compress true` | Shaping for the pager's small speaker. |
 | `speech.*.timeoutMs` | 60 000 | How long one transcription or speech call may take. |
 | `alerts.queueLimit` | 50 | Unacknowledged alerts kept per device; the oldest go first. |
 | `agents.<id>.epaperAvatar` | none | 1-bit art drawn for e-paper, ideally 200×200. URL or absolute path. |
 | `agents.<id>.avatar` | none | Any image, converted for e-paper. Used when there is no `epaperAvatar`. |
 | `agents.<id>.avatarTuning` | `black 50, gamma 0.8, focus [0.5, 0.4], zoom 1, smallZoom 1.8, background black` | See Avatars in PROTOCOL.md. `background: "white"` puts a cut-out (a PNG with a transparent background) on a white page instead of solid ink. |
-| `agents.<id>.voice` | the system's | A `say` voice (`say -v '?'` lists them) or an OpenAI voice. |
+| `agents.<id>.voice` | picked | A `say` voice (`say -v '?'` lists them), an ElevenLabs voice id or an OpenAI voice. |
+| `agents.<id>.fallbackVoice` | picked | The `say` voice for a turn ElevenLabs couldn't speak. |
+
+### ElevenLabs voices
+
+Set `speech.tts.provider` to `elevenlabs` and give each agent an ElevenLabs
+voice id as its `voice`. Store your ElevenLabs key once, under any pager
+agent; every agent without its own uses it:
+
+```sh
+stratus channel set pager --agent blair elevenlabsKey
+```
+
+`stratus channel set` replaces everything stored for that agent on the
+pager, so name every secret it has in one run (`elevenlabsKey openaiKey`).
+
+Speech streams to the pager as it's made. If ElevenLabs fails before any
+audio (network, quota, a bad voice id), that turn is spoken with macOS `say`
+and the daemon log says why; `agents.<id>.fallbackVoice` picks the `say`
+voice. `speech.tts.model` overrides `eleven_flash_v2_5`, and
+`"fallback": "none"` turns the fallback off.
+
+### Local voices
+
+An agent without a `voice` speaks with an installed `say` voice the plugin
+picks: Premium first, then Enhanced, then standard, a different one per
+agent while they last. The daemon log names each pick. For better voices,
+add Premium ones in System Settings > Accessibility > Spoken Content >
+System voice > Manage Voices, then restart.
+
+Speech from every provider goes through a 250 Hz high-pass filter and light
+compression for the pager's small speaker. `speech.speaker` tunes it:
+`{ "highPassHz": 250, "compress": true }`.
 
 ### OpenAI speech
 

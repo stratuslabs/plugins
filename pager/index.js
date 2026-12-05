@@ -15,7 +15,8 @@ import { createDeviceStore } from './lib/store.js';
  * all the config holds. Speech runs locally by default (whisper.cpp and
  * macOS `say`); an OpenAI key, when used, is a transport secret of this
  * channel (`stratus channel set pager --agent <id> openaiKey`), never an
- * agent's credential.
+ * agent's credential. ElevenLabs (`speech.tts.provider: "elevenlabs"`) streams
+ * speech and falls back to local `say` when it fails.
  *
  * `options.fetch` replaces the HTTP client (avatars, OpenAI speech),
  * `options.run` the process runner (local speech), `options.speech` the
@@ -33,10 +34,15 @@ export const createPlugin = (config = {}, options = {}) => {
       const parsed = parsePagerConfig(config, options.platform ? { platform: options.platform } : {});
       const log = context.log ?? (() => {});
       const warn = context.warn ?? log;
-      const secretsFor = async (agentId) => (await context.channels.transportSecrets('pager'))?.[agentId] ?? {};
+      const allSecrets = async () => (await context.channels.transportSecrets('pager')) ?? {};
+      const secretsFor = async (agentId) => (await allSecrets())[agentId] ?? {};
       const speech = options.speech ?? (parsed.speech
         ? createSpeech(parsed.speech, {
           secretsFor,
+          allSecrets,
+          agentIds: parsed.agents,
+          log,
+          warn,
           ...(options.fetch ? { fetch: options.fetch } : {}),
           ...(options.run ? { run: options.run } : {}),
         })

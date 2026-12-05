@@ -1,0 +1,64 @@
+import { createPagerAdapter } from './lib/adapter.js';
+import { createAvatars } from './lib/avatars/index.js';
+import { parsePagerConfig } from './lib/config.js';
+import { createSpeech } from './lib/speech/index.js';
+import { createDeviceStore } from './lib/store.js';
+
+/**
+ * @stratusagent/plugin-pager (experimental): small handheld devices on the
+ * local network that talk to agents by push-to-talk, show their replies and
+ * alerts, and answer approvals. PROTOCOL.md is the contract with the
+ * device firmware.
+ *
+ * The devices in the config (lib/config.js) bind the channel: each lists
+ * the agents it carries, and proves itself with a token whose SHA-256 is
+ * all the config holds. Speech runs locally by default (whisper.cpp and
+ * macOS `say`); an OpenAI key, when used, is a transport secret of this
+ * channel (`stratus channel set pager --agent <id> openaiKey`), never an
+ * agent's credential.
+ *
+ * `options.fetch` replaces the HTTP client (avatars, OpenAI speech),
+ * `options.run` the process runner (local speech), `options.speech` the
+ * whole speech pair, and `options.pingIntervalMs` the keepalive. All for
+ * tests.
+ */
+export const createPlugin = (config = {}, options = {}) => {
+  let adapter;
+  return {
+    name: 'pager',
+    async setup(context) {
+      if (!context?.channels) {
+        throw new Error('This host hands plugins no channel handle (PluginContext.channels), so @stratusagent/plugin-pager cannot register.');
+      }
+      const parsed = parsePagerConfig(config, options.platform ? { platform: options.platform } : {});
+      const log = context.log ?? (() => {});
+      const warn = context.warn ?? log;
+      const secretsFor = async (agentId) => (await context.channels.transportSecrets('pager'))?.[agentId] ?? {};
+      const speech = options.speech ?? (parsed.speech
+        ? createSpeech(parsed.speech, {
+          secretsFor,
+          ...(options.fetch ? { fetch: options.fetch } : {}),
+          ...(options.run ? { run: options.run } : {}),
+        })
+        : undefined);
+      adapter = createPagerAdapter({
+        config: parsed,
+        speech,
+        avatars: createAvatars({
+          settingsFor: parsed.settings,
+          stateDirectory: context.stateDirectory,
+          warn,
+          ...(options.fetch ? { fetch: options.fetch } : {}),
+        }),
+        store: createDeviceStore({ stateDirectory: context.stateDirectory, queueLimit: parsed.queueLimit, warn }),
+        log,
+        warn,
+        ...(options.pingIntervalMs ? { pingIntervalMs: options.pingIntervalMs } : {}),
+      });
+      context.channels.register({ adapter, agents: parsed.agents });
+    },
+    async dispose() {
+      await adapter?.stop();
+    },
+  };
+};

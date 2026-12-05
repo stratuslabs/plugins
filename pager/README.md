@@ -1,0 +1,182 @@
+# @stratusagent/plugin-pager
+
+**Experimental.** A pager channel for Stratus: a small handheld device on
+your network talks to your agents by push-to-talk, shows their replies and
+alerts, and answers their approvals. The first device is a Waveshare
+ESP32-S3-ePaper-1.54 (200×200 e-paper, microphone, speaker, two buttons,
+Wi-Fi).
+
+- **Talk.** Hold the button and speak. The plugin transcribes it, sends it
+  to the agent the device has selected, and answers with the reply on the
+  screen and spoken aloud. Each (device, agent) pair is one ongoing
+  conversation.
+- **Alerts.** An agent's `message.send` or a schedule's report addressed to
+  the pager arrives as an alert, queued while the device is away.
+- **Approvals.** A call an agent needs approved shows on the device, if the
+  device is one of that agent's approvers. Approve or deny with a button.
+- **Avatars.** Each agent's image is converted to 1-bit art for the screen.
+
+[PROTOCOL.md](./PROTOCOL.md) is the contract with the device firmware.
+
+## Set up
+
+1. Install the plugin where the daemon can load it:
+
+   ```sh
+   npm install -g @stratusagent/plugin-pager
+   ```
+
+2. For local speech (the default), install whisper.cpp and download a
+   model. `base.en` is a good start:
+
+   ```sh
+   brew install whisper-cpp
+   mkdir -p ~/models && curl -L -o ~/models/ggml-base.en.bin \
+     https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+   ```
+
+   Text-to-speech uses macOS `say`, so `local` speech needs a Mac. Elsewhere,
+   use `openai` (below).
+
+3. Make a token for each device:
+
+   ```sh
+   stratus-pager token pager-1
+   ```
+
+   It prints the token once, to flash into the device, and the config entry
+   that holds only the token's SHA-256. Nothing stores the token itself.
+
+4. Add the plugin to `~/.stratus/config.json` and restart the daemon:
+
+   ```jsonc
+   {
+     "plugins": {
+       "@stratusagent/plugin-pager": {
+         "enabled": true,
+         "listen": { "host": "0.0.0.0", "port": 8787 },
+         "devices": {
+           "pager-1": {
+             "tokenSha256": "<from stratus-pager token>",
+             "agents": ["blair", "scout"],   // what it may talk to, in the order it cycles them
+             "defaultAgent": "blair"
+           }
+         },
+         "principals": ["pager-1"],          // your devices: their turns carry the user label
+         "approvers": ["pager-1"],           // who may answer approvals, for every agent
+         "speech": {
+           "stt": { "provider": "local", "model": "~/models/ggml-base.en.bin" },
+           "tts": { "provider": "local" }
+         },
+         "agents": {
+           "blair": {
+             "epaperAvatar": "https://example.com/blair-epaper.png",
+             "voice": "Samantha"
+           },
+           "scout": { "avatar": "/Users/you/avatars/scout.png" }
+         }
+       }
+     }
+   }
+   ```
+
+   The devices bind the channel: an agent a device lists is on the pager,
+   with or without an `agents` entry. The daemon log says
+   `pager: listening on ws://0.0.0.0:8787/v1/device` once it is up.
+
+5. Point the device at `ws://<this Mac's LAN address>:8787/v1/device` with
+   its id and token.
+
+### Settings
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `listen.host`, `listen.port` | `0.0.0.0`, `8787` | Where devices connect. Use the Mac's LAN address to listen on one network only. |
+| `devices.<id>.tokenSha256` | required | SHA-256 (hex) of the device's token. |
+| `devices.<id>.agents` | required | The agents the device may talk to, in cycling order. |
+| `devices.<id>.defaultAgent` | the first agent | Selected until the person picks another. |
+| `principals` | none | Devices whose turns carry the `user` label. Others are `unknown`. |
+| `admit` | `principals` | `principals`: only those devices may start a turn. `anyone`: any configured device may, labelled `unknown`. |
+| `approvers` | none | Devices that may answer approvals for every agent. `agents.<id>.approvers` replaces it for one agent. |
+| `speech.stt.provider` | `local` | `local` (whisper.cpp), `openai` or `fake`. |
+| `speech.stt.model` | required for `local` | Path to the whisper.cpp model. `speech.stt.binary` overrides `whisper-cli`; `speech.stt.language` defaults to `en`. |
+| `speech.tts.provider` | `local` | `local` (macOS `say`), `openai` or `fake`. |
+| `speech.*.timeoutMs` | 60 000 | How long one transcription or speech call may take. |
+| `alerts.queueLimit` | 50 | Unacknowledged alerts kept per device; the oldest go first. |
+| `agents.<id>.epaperAvatar` | none | 1-bit art drawn for e-paper, ideally 200×200. URL or absolute path. |
+| `agents.<id>.avatar` | none | Any image, converted for e-paper. Used when there is no `epaperAvatar`. |
+| `agents.<id>.avatarTuning` | `black 50, gamma 0.8, focus [0.5, 0.4], zoom 1, smallZoom 1.8` | See Avatars in PROTOCOL.md. |
+| `agents.<id>.voice` | the system's | A `say` voice (`say -v '?'` lists them) or an OpenAI voice. |
+
+### OpenAI speech
+
+Set a provider to `openai` and store a key for each agent on the pager. The
+key is the channel's own, like a bot token, never readable by the agent:
+
+```sh
+stratus channel set pager --agent blair openaiKey
+```
+
+`speech.stt.model` and `speech.tts.model` override `gpt-4o-mini-transcribe`
+and `gpt-4o-mini-tts`; `speech.*.baseUrl` points at another compatible
+endpoint.
+
+## Alerts from an agent
+
+A pager address is the device id:
+
+```json
+{ "destination": { "channel": "pager", "to": "pager-1" }, "text": "Your 10am moved to 11." }
+```
+
+The send is refused at once if the device doesn't exist or doesn't carry the
+agent. Alerts are kept on disk until the device acknowledges them.
+
+## Tune an avatar without a device
+
+```sh
+stratus-pager avatar ~/avatars/scout.png --size 40 --focus 0.47,0.37 --zoom 1.8 --out preview.png
+stratus-pager avatar ~/avatars/blair-epaper.png --epaper --size 200 --out preview.png
+```
+
+The preview is what the device will draw, scaled up, as ink on grey paper.
+
+## Try it without a device
+
+`pager-sim` is a device in a terminal. It speaks protocol v1 to the real
+plugin, prints every frame, and saves the reply's speech as a WAV:
+
+```sh
+PAGER_TOKEN=<token> pager-sim --device pager-1 --wav question.wav
+```
+
+The WAV must be 16 kHz, mono, 16-bit (`afconvert -f WAVE -d LEI16@16000 -c 1 in.m4a question.wav`
+on a Mac). At its prompt, `talk <file.wav> [agentId]` sends another turn,
+`select <agentId>` switches agents, and `a` or `d` answers the newest
+approval. `--answer approve` answers every approval, and `--exit-after-turn`
+exits after one turn, for scripts.
+
+## Security and privacy
+
+- **Plain `ws://` on a network you trust.** The token and the audio cross the
+  network unencrypted, so anyone who can watch that Wi-Fi can read them. Bind
+  `listen.host` to the LAN address, not a public one, and don't open the
+  port beyond your network. For more than a LAN, put a TLS-terminating proxy
+  in front; `wss://` with a pinned CA is planned for a later firmware.
+- A device proves itself before a WebSocket exists. Wrong tokens get 401,
+  and an address that keeps failing is refused for a minute.
+- Audio and transcripts are never logged and audio is never kept. The
+  transcript becomes the turn's message in the agent's session, like any
+  channel message. Temporary speech files are deleted when each call ends.
+- A pager approval is always allow once. It is recorded as the person's own
+  decision for the call only when every argument fit on the screen
+  unchanged, which is rare.
+
+## Limits in v1
+
+- Push-to-talk only, one turn at a time per device, whole utterance in and
+  whole reply out.
+- Replies are cut to about a minute of speech.
+- Alerts are always `normal` priority: nothing lets an agent mark one
+  urgent yet.
+- No images or files either way.

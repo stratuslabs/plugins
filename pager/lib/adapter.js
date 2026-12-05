@@ -1,0 +1,646 @@
+/**
+ * The pager channel: devices on the local network, each carrying a few
+ * agents, talking by push-to-talk. PROTOCOL.md is the contract with the
+ * firmware; this file is the plugin's side of it.
+ *
+ * - A voice turn: the device streams 16 kHz PCM between `listen.start` and
+ *   `listen.stop`; the plugin transcribes it, dispatches it to the agent
+ *   in the (device, agent) session, and answers with `reply` (screen text)
+ *   and the reply spoken (`speak.*`). One turn per device at a time.
+ * - Alerts: `message.send` and schedule reports to a pager address queue
+ *   an alert on disk and send it if the device is connected; the device
+ *   acknowledges each, and an unacknowledged one is sent again at the next
+ *   `hello`. A turn's reply the device was not there to hear is kept the
+ *   same way, as is the reply of a turn the daemon finished after a restart.
+ * - Approvals: any call parked on a human for an agent a device carries is
+ *   shown on that device when it is one of the agent's approvers, wherever
+ *   the call came from, and settled with `resolveApproval` from the device.
+ *   An approval settled anywhere else clears the prompt.
+ *
+ * Nothing here logs audio, tokens or transcripts: device ids, turn ids,
+ * byte counts and timings only.
+ */
+import { randomBytes } from 'node:crypto';
+import {
+  admitsSender,
+  channelSessionKey,
+  CONVERSATION_METADATA_KEY,
+  leastTrusted,
+  SENDER_TRUST_METADATA_KEY,
+  senderTrustFor,
+  turnFailureFor,
+  turnReplyFor,
+} from '@stratusagent/core';
+import { approvalPrompt, outcomeFor } from './prompts.js';
+import { createPagerServer } from './server.js';
+import { clip, screenText, speakable, toAscii } from './text.js';
+import { BYTES_PER_SECOND, SAMPLE_RATE } from './wav.js';
+
+export const CHANNEL = 'pager';
+/** The session key's team segment: one namespace, since a device id is unique here. */
+export const TEAM = 'local';
+export const PROTOCOL = 1;
+export const MAX_UTTERANCE_BYTES = 30 * BYTES_PER_SECOND; // 960 000
+export const MAX_SPEECH_BYTES = 60 * BYTES_PER_SECOND; // 1 920 000
+/** Speech is sent in pieces of this many bytes (half a second); the device buffers. */
+export const SPEECH_CHUNK_BYTES = 16_000;
+/** About a minute of speech: text past this is not sent to text-to-speech. */
+export const SPEECH_TEXT_LIMIT = 1_200;
+export const TURN_ID = /^[A-Za-z0-9_-]{8,32}$/;
+const TRANSCRIPT_LIMIT = 140;
+const NAME_LIMIT = 32;
+const MAX_AVATAR_SIZES = 4;
+
+/**
+ * Said ahead of every transcript, so the agent knows how its answer will
+ * be heard. Core has no channel-supplied reply guidance; this is the same
+ * place a channel already writes what the agent should know about a
+ * message (Slack's attachment notes, Vapi's call note).
+ */
+export const PAGER_NOTE = '(Spoken into a handheld pager and transcribed, so expect transcription slips. '
+  + 'Your reply is read aloud, and its first 140 characters are shown on a small black-and-white screen. '
+  + 'Answer in one to three short spoken sentences, with no markdown, lists, links or code. '
+  + 'If something needs more, offer to send it to a text channel.)';
+
+const errorText = (error) => (error instanceof Error ? error.message : String(error));
+
+/** Text cut to about a minute of speech, at a sentence end when there is one. */
+const forSpeech = (text) => {
+  if (text.length <= SPEECH_TEXT_LIMIT) return text;
+  const head = text.slice(0, SPEECH_TEXT_LIMIT);
+  const end = Math.max(head.lastIndexOf('. '), head.lastIndexOf('? '), head.lastIndexOf('! '));
+  return end > SPEECH_TEXT_LIMIT / 2 ? head.slice(0, end + 1) : head;
+};
+
+export const createPagerAdapter = ({
+  config,
+  speech,
+  avatars,
+  store,
+  log = () => {},
+  warn = () => {},
+  now = () => new Date(),
+  newId = () => randomBytes(9).toString('base64url'),
+  pingIntervalMs,
+  drainTimeoutMs = 5_000,
+}) => {
+  let gateway;
+  let server;
+  let unsubscribe;
+  let stopping = false;
+  let reloading = Promise.resolve();
+  let boundPort;
+  const devices = new Map(); // deviceId -> { config, conn, avatarSizes, listen, busy }
+  for (const device of config.devices.values()) {
+    devices.set(device.id, { config: device, conn: undefined, avatarSizes: [], listen: undefined, busy: undefined });
+  }
+  const approvals = new Map(); // requestId -> { devices: Set, frame, shownInFull }
+  const rendering = new Map(); // sessionId -> turns this adapter is waiting on
+  const inFlight = new Set();
+
+  const track = (promise) => {
+    const tracked = Promise.resolve(promise).catch((error) => warn(`pager: ${errorText(error)}`));
+    inFlight.add(tracked);
+    void tracked.finally(() => inFlight.delete(tracked));
+    return tracked;
+  };
+
+  const sessionFor = (agentId, deviceId) => channelSessionKey({ channel: CHANNEL, agentId, team: TEAM, conversation: deviceId });
+  const onRoster = (agentId) => gateway?.agents().find((agent) => agent.id === agentId);
+  const nameOf = (agentId) => onRoster(agentId)?.name ?? agentId;
+  const carried = (runtime) => runtime.config.agents.filter((agentId) => onRoster(agentId) !== undefined);
+
+  const metadataFor = (deviceId, senderTrust) => ({
+    channel: CHANNEL,
+    pagerDevice: deviceId,
+    [SENDER_TRUST_METADATA_KEY]: senderTrust,
+    [CONVERSATION_METADATA_KEY]: { kind: 'direct' },
+  });
+
+  /** A socket wrapped so a closed one is never written to. */
+  const wrap = (socket) => ({
+    socket,
+    open: () => socket.readyState === 1,
+    send(frame) {
+      if (socket.readyState === 1) socket.send(JSON.stringify(frame));
+    },
+    sendBinary(bytes) {
+      if (socket.readyState === 1) socket.send(bytes, { binary: true });
+    },
+    close(code, reason) {
+      try {
+        socket.close(code, reason);
+      } catch {
+        socket.terminate?.();
+      }
+    },
+  });
+
+  /** Sends to whichever connection the device has now; false when it has none. */
+  const sendTo = (deviceId, frame) => {
+    const conn = devices.get(deviceId)?.conn;
+    if (!conn?.open()) return false;
+    conn.send(frame);
+    return true;
+  };
+
+  const fail = (deviceId, code, message, turnId) => sendTo(deviceId, { type: 'error', code, message: clip(message, 140), ...(turnId ? { turnId } : {}) });
+
+  // --- roster -------------------------------------------------------------
+
+  const agentEntry = async (agentId, sizes) => {
+    const definition = onRoster(agentId);
+    if (!definition) return undefined;
+    const theme = definition.avatar
+      ? { seed: toAscii(definition.avatar.seed), hue: definition.avatar.hue, palette: definition.avatar.palette, style: definition.avatar.style }
+      : {};
+    const art = await avatars.bitmapsFor(agentId, sizes);
+    return {
+      id: agentId,
+      name: clip(definition.name ?? agentId, NAME_LIMIT),
+      avatar: { ...theme, ...(art ? { bitmaps: art.bitmaps, hash: art.hash } : {}) },
+    };
+  };
+
+  const rosterFor = async (runtime) =>
+    (await Promise.all(carried(runtime).map((agentId) => agentEntry(agentId, runtime.avatarSizes)))).filter(Boolean);
+
+  // --- alerts -------------------------------------------------------------
+
+  /** Queues an alert for a device and sends it when the device is here. */
+  const queueAlert = async (deviceId, agentId, text, { priority = 'normal' } = {}) => {
+    const alert = {
+      alertId: newId(),
+      agentId,
+      title: clip(nameOf(agentId), NAME_LIMIT),
+      body: screenText(text),
+      priority,
+      at: now().toISOString(),
+    };
+    const dropped = await store.enqueue(deviceId, alert);
+    if (dropped.length > 0) {
+      warn(`pager: ${deviceId}'s alert queue is full (${config.queueLimit}), so its ${dropped.length} oldest unacknowledged alert(s) were dropped`);
+    }
+    sendTo(deviceId, { type: 'alert', ...alert });
+    return alert;
+  };
+
+  // --- approvals ----------------------------------------------------------
+
+  const onApprovalRequested = (event) => {
+    const forAgent = event.delegatedFrom?.agentId;
+    const targets = [];
+    for (const runtime of devices.values()) {
+      // The device carries the agent the call is for, or the one whose
+      // conversation delegated it, and answers that agent's approvals.
+      const via = [event.agentId, forAgent].find((agentId) => agentId && runtime.config.agents.includes(agentId)
+        && config.approversFor(agentId).has(runtime.config.id));
+      if (via) targets.push({ runtime, via });
+    }
+    if (targets.length === 0) return;
+    const prompt = approvalPrompt({
+      agentName: nameOf(event.agentId),
+      forName: forAgent ? nameOf(forAgent) : undefined,
+      toolName: event.call?.toolName ?? 'a tool',
+      input: event.call?.input,
+      origin: event.origin,
+    });
+    const entry = { devices: new Map(targets.map(({ runtime, via }) => [runtime.config.id, via])), prompt };
+    approvals.set(event.requestId, entry);
+    for (const { runtime, via } of targets) {
+      sendTo(runtime.config.id, requestFrame(event.requestId, entry, via));
+    }
+  };
+
+  const requestFrame = (requestId, entry, agentId) => ({
+    type: 'approval.request',
+    approvalId: requestId,
+    agentId,
+    title: entry.prompt.title,
+    detail: entry.prompt.detail,
+    approveLabel: entry.prompt.approveLabel,
+    denyLabel: entry.prompt.denyLabel,
+  });
+
+  const onApprovalResolved = (event) => {
+    const entry = approvals.get(event.requestId);
+    if (!entry) return;
+    approvals.delete(event.requestId);
+    for (const deviceId of entry.devices.keys()) {
+      sendTo(deviceId, { type: 'approval.resolved', approvalId: event.requestId, outcome: outcomeFor(event, `${CHANNEL}:${deviceId}`) });
+    }
+  };
+
+  const onApprovalAnswer = (runtime, frame) => {
+    const deviceId = runtime.config.id;
+    const { approvalId, decision } = frame;
+    if (typeof approvalId !== 'string' || (decision !== 'approve' && decision !== 'deny')) {
+      return;
+    }
+    const entry = approvals.get(approvalId);
+    if (!entry) {
+      // Settled already, or asked by a daemon that has restarted: take it
+      // off the screen rather than leave a decision that can't land.
+      sendTo(deviceId, { type: 'approval.resolved', approvalId, outcome: 'elsewhere' });
+      return;
+    }
+    if (!entry.devices.has(deviceId)) {
+      fail(deviceId, 'agent_not_allowed', 'This device is not an approver for that agent.');
+      return;
+    }
+    const settled = gateway.resolveApproval({
+      requestId: approvalId,
+      answer: decision === 'approve' ? 'once' : 'deny',
+      actor: `${CHANNEL}:${deviceId}`,
+      shownInFull: entry.prompt.shownInFull,
+    });
+    if (!settled) {
+      approvals.delete(approvalId);
+      sendTo(deviceId, { type: 'approval.resolved', approvalId, outcome: 'elsewhere' });
+    }
+    // Settled: tool.approval-resolved tells every device that was asked.
+  };
+
+  // --- voice turns --------------------------------------------------------
+
+  const deliverReply = async (runtime, agentId, turnId, reply) => {
+    const deviceId = runtime.config.id;
+    if (!runtime.conn?.open()) {
+      // Gone before the answer was ready: kept for it as an alert.
+      if (reply.trim().length > 0) await queueAlert(deviceId, agentId, reply);
+      return;
+    }
+    sendTo(deviceId, { type: 'reply', turnId, agentId, screen: screenText(reply) });
+    if (reply.trim().length === 0) {
+      sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
+      return;
+    }
+    let pcm;
+    const started = Date.now();
+    try {
+      pcm = await speech.tts(speakable(forSpeech(reply)), { agentId, voice: config.settings(agentId).voice, sampleRate: SAMPLE_RATE });
+    } catch (error) {
+      warn(`pager: text-to-speech failed for ${deviceId} turn ${turnId}: ${errorText(error)}`);
+      fail(deviceId, 'tts_failed', 'The reply could not be spoken.', turnId);
+      sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
+      return;
+    }
+    const bytes = Math.min(pcm.length - (pcm.length % 2), MAX_SPEECH_BYTES);
+    const conn = runtime.conn;
+    if (!conn?.open()) return;
+    conn.send({ type: 'state', turnId, agentId, state: 'speaking' });
+    conn.send({ type: 'speak.start', turnId, bytes });
+    for (let offset = 0; offset < bytes; offset += SPEECH_CHUNK_BYTES) {
+      conn.sendBinary(pcm.subarray(offset, Math.min(offset + SPEECH_CHUNK_BYTES, bytes)));
+    }
+    conn.send({ type: 'speak.end', turnId });
+    conn.send({ type: 'state', turnId, agentId, state: 'idle' });
+    log(`pager: ${deviceId} turn ${turnId}: ${bytes} bytes of speech in ${Date.now() - started} ms`);
+  };
+
+  const runTurn = async (runtime, { turnId, agentId, chunks }) => {
+    const deviceId = runtime.config.id;
+    const pcm = Buffer.concat(chunks);
+    const key = `${CHANNEL}:${deviceId}:${turnId}`;
+    const started = Date.now();
+    let heard;
+    try {
+      heard = ((await speech.stt(pcm, { agentId, sampleRate: SAMPLE_RATE })).text ?? '').trim();
+    } catch (error) {
+      warn(`pager: speech-to-text failed for ${deviceId} turn ${turnId} (${pcm.length} bytes): ${errorText(error)}`);
+      fail(deviceId, 'stt_failed', 'Speech-to-text failed.', turnId);
+      return;
+    }
+    log(`pager: ${deviceId} turn ${turnId}: ${pcm.length} bytes transcribed in ${Date.now() - started} ms`);
+    if (heard.length === 0) {
+      fail(deviceId, 'nothing_heard', 'Nothing was heard.', turnId);
+      return;
+    }
+    sendTo(deviceId, { type: 'transcript', turnId, text: clip(heard, TRANSCRIPT_LIMIT) });
+    sendTo(deviceId, { type: 'state', turnId, agentId, state: 'thinking' });
+
+    const sessionId = sessionFor(agentId, deviceId);
+    rendering.set(sessionId, (rendering.get(sessionId) ?? 0) + 1);
+    let session;
+    let repeat;
+    try {
+      session = await gateway.dispatch({
+        sessionId,
+        agentId,
+        userMessage: `${PAGER_NOTE}\n\n${heard}`,
+        addressed: true,
+        metadata: metadataFor(deviceId, senderTrustFor(config.senderPolicy, deviceId)),
+        turnId: key,
+        idempotencyKey: key,
+        onRepeat: (which) => {
+          repeat = which;
+        },
+      });
+    } catch (error) {
+      warn(`pager: ${deviceId} turn ${turnId} failed: ${errorText(error)}`);
+      fail(deviceId, 'turn_failed', 'The agent could not answer.', turnId);
+      sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
+      return;
+    } finally {
+      const left = (rendering.get(sessionId) ?? 1) - 1;
+      if (left > 0) rendering.set(sessionId, left);
+      else rendering.delete(sessionId);
+    }
+    if (repeat === 'live') {
+      // Another dispatch of this same turn is waiting on it and answers.
+      return;
+    }
+    const failure = turnFailureFor(session, key);
+    if (failure !== undefined) {
+      fail(deviceId, 'turn_failed', failure, turnId);
+      sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
+      return;
+    }
+    await deliverReply(runtime, agentId, turnId, turnReplyFor(session, key) ?? '');
+  };
+
+  const finishListening = (runtime) => {
+    const listening = runtime.listen;
+    runtime.listen = undefined;
+    runtime.busy = listening.turnId;
+    track(runTurn(runtime, listening).finally(() => {
+      if (runtime.busy === listening.turnId) runtime.busy = undefined;
+    }));
+  };
+
+  const onListenStart = (runtime, frame) => {
+    const deviceId = runtime.config.id;
+    const { turnId, agentId } = frame;
+    if (typeof turnId !== 'string' || !TURN_ID.test(turnId)) {
+      fail(deviceId, 'turn_failed', 'turnId must be 8 to 32 letters, digits, - or _.');
+      return;
+    }
+    if (typeof agentId !== 'string' || !carried(runtime).includes(agentId)) {
+      fail(deviceId, 'agent_not_allowed', 'This device does not carry that agent.', turnId);
+      return;
+    }
+    if (!admitsSender(config.senderPolicy, deviceId)) {
+      fail(deviceId, 'agent_not_allowed', 'This device may not start conversations: it is not one of the principals.', turnId);
+      return;
+    }
+    if (runtime.listen || runtime.busy) {
+      fail(deviceId, 'busy', 'Still on the last turn.', turnId);
+      return;
+    }
+    runtime.listen = { turnId, agentId, chunks: [], bytes: 0 };
+    track(store.setActiveAgent(deviceId, agentId));
+  };
+
+  const onAudio = (runtime, data) => {
+    const listening = runtime.listen;
+    if (!listening) return;
+    const room = MAX_UTTERANCE_BYTES - listening.bytes;
+    const piece = data.length > room ? data.subarray(0, room) : data;
+    listening.chunks.push(Buffer.from(piece));
+    listening.bytes += piece.length;
+    if (listening.bytes >= MAX_UTTERANCE_BYTES) {
+      // 30 s is the cap: what came is the utterance.
+      finishListening(runtime);
+    }
+  };
+
+  // --- frames -------------------------------------------------------------
+
+  const onHello = async (runtime, conn, frame) => {
+    const deviceId = runtime.config.id;
+    const sizes = Array.isArray(frame.avatarSizes) ? frame.avatarSizes : [];
+    runtime.avatarSizes = [...new Set(sizes.filter((size) => Number.isInteger(size) && size > 0 && size <= 200))].slice(0, MAX_AVATAR_SIZES);
+    const state = await store.get(deviceId);
+    const agents = await rosterFor(runtime);
+    if (runtime.conn !== conn) return;
+    const ids = agents.map((agent) => agent.id);
+    const activeAgentId = ids.includes(state.activeAgentId) ? state.activeAgentId
+      : ids.includes(runtime.config.defaultAgent) ? runtime.config.defaultAgent : ids[0];
+    conn.send({ type: 'welcome', protocol: PROTOCOL, agents, activeAgentId, time: now().toISOString() });
+    // Still pending: put back on the screen a prompt a dropped connection lost.
+    for (const [requestId, entry] of approvals) {
+      const via = entry.devices.get(deviceId);
+      if (via) conn.send(requestFrame(requestId, entry, via));
+    }
+    for (const alert of state.alerts) {
+      conn.send({ type: 'alert', ...alert });
+    }
+  };
+
+  const onFrame = (runtime, conn, data) => {
+    let frame;
+    try {
+      frame = JSON.parse(data.toString('utf8'));
+    } catch {
+      return;
+    }
+    if (frame === null || typeof frame !== 'object' || typeof frame.type !== 'string') return;
+    const deviceId = runtime.config.id;
+    switch (frame.type) {
+      case 'hello':
+        track(onHello(runtime, conn, frame));
+        return;
+      case 'agent.select':
+        if (typeof frame.agentId === 'string' && carried(runtime).includes(frame.agentId)) {
+          track(store.setActiveAgent(deviceId, frame.agentId));
+        } else {
+          fail(deviceId, 'agent_not_allowed', 'This device does not carry that agent.');
+        }
+        return;
+      case 'listen.start':
+        onListenStart(runtime, frame);
+        return;
+      case 'listen.stop':
+        if (runtime.listen && runtime.listen.turnId === frame.turnId) finishListening(runtime);
+        return;
+      case 'listen.cancel':
+        if (runtime.listen && runtime.listen.turnId === frame.turnId) runtime.listen = undefined;
+        return;
+      case 'approval.answer':
+        onApprovalAnswer(runtime, frame);
+        return;
+      case 'alert.ack':
+        if (typeof frame.alertId === 'string') track(store.acknowledge(deviceId, frame.alertId));
+        return;
+      case 'status':
+      default:
+        // Informational, or a type from a later protocol: ignored.
+    }
+  };
+
+  const onConnection = (device, socket, remote) => {
+    const runtime = devices.get(device.id);
+    if (stopping || !runtime) {
+      socket.close(1001, 'stopping');
+      return;
+    }
+    const previous = runtime.conn;
+    const conn = wrap(socket);
+    runtime.conn = conn;
+    // Audio from the old socket is half an utterance nobody will finish.
+    runtime.listen = undefined;
+    if (previous) previous.close(4000, 'replaced by a new connection');
+    log(`pager: ${device.id} connected from ${remote}`);
+    socket.on('message', (data, isBinary) => {
+      if (runtime.conn !== conn) return;
+      const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+      if (isBinary) onAudio(runtime, bytes);
+      else onFrame(runtime, conn, bytes);
+    });
+    socket.on('close', () => {
+      if (runtime.conn === conn) {
+        runtime.conn = undefined;
+        runtime.listen = undefined;
+        log(`pager: ${device.id} disconnected`);
+      }
+    });
+    socket.on('error', (error) => warn(`pager: ${device.id}'s connection: ${errorText(error)}`));
+  };
+
+  // --- what the gateway hears from us -------------------------------------
+
+  /**
+   * A pager turn finished that no dispatch here was waiting on: one the
+   * daemon recovered after a restart. Its reply goes to the device as an
+   * alert, since nothing else would ever show it.
+   */
+  const reportUnrendered = async (sessionId) => {
+    const routing = await gateway.sessionRouting(sessionId);
+    const metadata = routing?.metadata;
+    if (metadata?.channel !== CHANNEL || typeof metadata.pagerDevice !== 'string' || routing.unaddressed === true) return;
+    if (!devices.has(metadata.pagerDevice) || typeof routing.reply !== 'string' || routing.reply.trim().length === 0) return;
+    await queueAlert(metadata.pagerDevice, routing.agentId, routing.reply);
+  };
+
+  const onBusEvent = (event) => {
+    if (stopping || !event) return;
+    if (event.type === 'tool.approval-requested') {
+      onApprovalRequested(event);
+      return;
+    }
+    if (event.type === 'tool.approval-resolved') {
+      onApprovalResolved(event);
+      return;
+    }
+    if (event.type === 'session.completed' && typeof event.sessionId === 'string'
+      && event.sessionId.startsWith(`${CHANNEL}:`) && !rendering.has(event.sessionId) && gateway.sessionRouting) {
+      track(reportUnrendered(event.sessionId));
+    }
+  };
+
+  /** The agent hears its own alert in the device's session, when another session sent it. */
+  const hearOwnPost = (address, deviceId, text) => {
+    const speaker = address.speaker;
+    if (!speaker || !gateway.observe) return;
+    const sessionId = sessionFor(address.agentId, deviceId);
+    if (sessionId === speaker.sessionId) return;
+    track(gateway.observe({
+      sessionId,
+      agentId: address.agentId,
+      message: `(Your own alert to this pager, sent from another session): ${text}`,
+      metadata: metadataFor(deviceId, leastTrusted('agent', speaker.trust)),
+    }));
+  };
+
+  /** Every connected device's roster, sent again. */
+  const sendRosters = async () => {
+    for (const runtime of devices.values()) {
+      const conn = runtime.conn;
+      if (stopping || !conn?.open()) continue;
+      const agents = await rosterFor(runtime);
+      if (runtime.conn === conn) conn.send({ type: 'roster', agents });
+    }
+  };
+
+  const agentsCarried = () => [...new Set([...devices.values()].flatMap((runtime) => carried(runtime)))];
+
+  return {
+    name: CHANNEL,
+
+    /** The port the server listens on, once started (useful with port 0). */
+    get port() {
+      return boundPort;
+    },
+
+    async start(host) {
+      gateway = host;
+      stopping = false;
+      unsubscribe = host.bus.subscribe(onBusEvent);
+      if (devices.size === 0) {
+        warn('pager: no devices are configured, so nothing listens. Add one under devices (stratus-pager token <deviceId> prints its entry).');
+        return;
+      }
+      // Avatars are fetched while devices can already connect, so a slow
+      // image host never holds up the daemon's start; each connected
+      // device gets its roster again once they are in.
+      const withArt = agentsCarried().some((agentId) => config.settings(agentId).epaperAvatar || config.settings(agentId).avatar);
+      track(avatars.refresh(agentsCarried()).then(() => (withArt ? sendRosters() : undefined)));
+      server = createPagerServer({
+        host: config.listen.host,
+        port: config.listen.port,
+        devices: config.devices,
+        onConnection,
+        warn,
+        ...(pingIntervalMs ? { pingIntervalMs } : {}),
+      });
+      try {
+        ({ port: boundPort } = await server.start());
+        log(`pager: listening on ws://${config.listen.host}:${boundPort}/v1/device for ${devices.size} device(s)`);
+      } catch (error) {
+        server = undefined;
+        warn(`pager: could not listen on ${config.listen.host}:${config.listen.port}: ${errorText(error)}`);
+      }
+    },
+
+    async stop() {
+      stopping = true;
+      unsubscribe?.();
+      unsubscribe = undefined;
+      for (const runtime of devices.values()) {
+        runtime.conn?.close(1001, 'stopping');
+        runtime.conn = undefined;
+        runtime.listen = undefined;
+      }
+      await server?.stop();
+      server = undefined;
+      await Promise.race([
+        Promise.allSettled([...inFlight]),
+        new Promise((resolve) => setTimeout(resolve, drainTimeoutMs).unref?.()),
+      ]);
+      await store.settle();
+    },
+
+    /** A soul edited or removed: fetch avatars again and send every device its roster. */
+    reload() {
+      reloading = reloading.catch(() => {}).then(async () => {
+        if (stopping || !gateway) return;
+        await avatars.refresh(agentsCarried());
+        await sendRosters();
+      });
+      return reloading;
+    },
+
+    /**
+     * A pager address is a device id. The device must exist and carry the
+     * agent; anything else is refused now, not at the first post.
+     */
+    async resolveOutbound(address) {
+      const deviceId = String(address.to ?? '').trim();
+      const runtime = devices.get(deviceId);
+      if (!runtime) {
+        const known = [...devices.keys()];
+        throw new Error(`pager: there is no device ${JSON.stringify(deviceId)}${known.length > 0 ? `; the devices are ${known.join(', ')}` : ''}.`);
+      }
+      if (!runtime.config.agents.includes(address.agentId)) {
+        throw new Error(`pager: ${deviceId} does not carry ${address.agentId}, so ${address.agentId} cannot post to it.`);
+      }
+      return {
+        post: async (text) => {
+          const alert = await queueAlert(deviceId, address.agentId, text);
+          hearOwnPost(address, deviceId, text);
+          return { channel: CHANNEL, ts: alert.alertId };
+        },
+      };
+    },
+  };
+};

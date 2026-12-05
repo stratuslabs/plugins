@@ -191,7 +191,8 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     if (call.ended) return;
     for (const sentence of sentences) {
       if (call.hold && call.hold.reply.write(sentence)) {
-        armHandoff(call, call.hold);
+        // Only words that went out keep the caller listening: a reply that doesn't stream holds them till it ends.
+        if (call.hold.stream) armHandoff(call, call.hold);
       } else if (!call.dropping) {
         call.owed.push(sentence);
       }
@@ -203,7 +204,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     if (call.hold) {
       release(call, call.hold);
     }
-    const hold = { reply: openReply(response, { stream }) };
+    const hold = { reply: openReply(response, { stream }), stream };
     call.hold = hold;
     call.dropping = false;
     response.on('close', () => {

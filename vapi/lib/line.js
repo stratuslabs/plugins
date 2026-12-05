@@ -134,6 +134,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         inFlight: 0,
         turns: 0,
         ended: false,
+        toldFailure: undefined,
       };
       calls.set(sessionId, call);
       // Oldest first, never one with an open request or a turn of its own still running: its
@@ -306,34 +307,36 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     } finally {
       call.inFlight -= 1;
     }
-    const turnFailure = failure === undefined && repeat !== 'finished' ? turnFailureFor(session, dispatch.key) : undefined;
+    // A finished repeat reads its turn's outcome from the session, a failure too.
+    const turnFailure = failure === undefined ? turnFailureFor(session, dispatch.key) : undefined;
     const failed = failure !== undefined || turnFailure !== undefined;
     const stopping = failure?.name === 'GatewayStoppingError';
-    // The caller hears only a short apology, so the reason goes to the log.
-    const logFailure = () => {
-      if (failed && !stopping) warn(`vapi: a turn on call ${callId} to ${agent.id} failed: ${describe(failure ?? turnFailure)}`);
+    // Whether this request tells the caller the turn failed. A live repeat resolves together with
+    // the request it repeats, so of those only the first to answer tells it. The caller hears only
+    // a short apology, so the reason goes to the log, once.
+    const tellsFailure = () => {
+      if (repeat !== 'finished' && call.toldFailure === dispatch.key) return false;
+      call.toldFailure = dispatch.key;
+      if (!stopping && repeat !== 'finished') warn(`vapi: a turn on call ${callId} to ${agent.id} failed: ${describe(failure ?? turnFailure)}`);
+      return true;
     };
     if (call.hold !== hold) {
       // Handed off, talked over, or taken by a newer request: not this one's to
       // answer. A caller told it would hear back hears a failure too, unless
       // they stopped it.
-      if (hold.handedOff && failed && call.stops === stops) {
-        logFailure();
+      if (hold.handedOff && failed && call.stops === stops && tellsFailure()) {
         deliver(call, [TURN_FAILED]);
         if (!call.hold) sayLater(call);
       }
       return;
     }
     deliver(call, call.speech.flush());
-    logFailure();
-    if (failure !== undefined) {
-      hold.reply.write(stopping ? (failure.restarting === true ? RESTARTING : SHUTTING_DOWN) : TURN_FAILED);
+    if (failed) {
+      if (tellsFailure()) hold.reply.write(stopping ? (failure.restarting === true ? RESTARTING : SHUTTING_DOWN) : TURN_FAILED);
     } else if (repeat === 'finished') {
       const speech = createSpeakable();
       const reply = turnReplyFor(session, dispatch.key);
       for (const sentence of [...speech.push(reply ?? ''), ...speech.flush()]) hold.reply.write(sentence);
-    } else if (failed) {
-      hold.reply.write(TURN_FAILED);
     }
     release(call, hold);
   };

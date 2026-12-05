@@ -361,6 +361,24 @@ test('a failed turn is answered with a short apology, and the failure is logged'
   assert.ok(logs.some((line) => line.includes(`a turn on call ${CALL_ID} to blair failed: The provider is overloaded.`)), logs.join('\n'));
 });
 
+test('a redelivered request for a failed turn hears the apology: once when it repeats the live turn, again when it repeats the finished one', async () => {
+  const { port, gateway, fetch, logs } = await start({ timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.1 } });
+  const body = llmRequest(greeted(user('Deploy the fix.')));
+  const failures = () => logs.filter((line) => line.includes(`a turn on call ${CALL_ID} to blair failed`)).length;
+  assert.equal(spokenText((await openLlm(port, body).done).text), HANDOFF);
+  const live = openLlm(port, body);
+  await until(() => gateway.dispatched.length === 2, 'the live repeat');
+  await gateway.fail(gateway.started[0], 'The provider is overloaded.');
+  assert.equal(spokenText((await live.done).text), TURN_FAILED, 'the handed-off request and its live repeat share one outcome');
+  assert.equal(controlSays(fetch).length, 0);
+  assert.equal(failures(), 1);
+
+  const finished = await postLlm(port, body);
+  assert.equal(spokenText(finished.text), TURN_FAILED, 'the earlier answer may never have reached Vapi');
+  assert.equal(gateway.started.length, 1);
+  assert.equal(failures(), 1, 'a repeat reads the failure, it does not fail again');
+});
+
 test('a turn with no new words from the caller dispatches nothing', async () => {
   const { port, gateway } = await start();
   const response = await postLlm(port, llmRequest([said('Hi.')]));

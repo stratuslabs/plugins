@@ -97,6 +97,12 @@ const newWords = (messages, after, heard) => {
 /** What a caller message gained since it was dispatched, when Vapi resends it longer. */
 const added = (now, before) => (now.startsWith(before) ? now.slice(before.length).trim() : now);
 
+/** A failure as one line for the log: a thrown error or a failed turn's error. */
+const describe = (failure) => {
+  const text = typeof failure === 'string' ? failure : typeof failure?.message === 'string' ? failure.message : String(failure);
+  return text.replace(/\s+/g, ' ').trim();
+};
+
 export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, callLimit = CALL_LIMIT }) => {
   const calls = new Map(); // sessionId -> call state
   const saying = new Set();
@@ -124,10 +130,11 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         inFlight: 0,
       };
       calls.set(sessionId, call);
-      if (calls.size > callLimit) {
-        // Never one with a turn of its own still running: its words are owed.
-        const idle = [...calls.values()].find((other) => other !== call && other.hold === undefined && other.inFlight === 0);
-        if (idle) calls.delete(idle.sessionId);
+      // Oldest first, never one with an open request or a turn of its own still running: its
+      // words are owed. A call kept that way is forgotten at a later new call, once it has settled.
+      for (const other of calls.values()) {
+        if (calls.size <= callLimit) break;
+        if (other !== call && other.hold === undefined && other.inFlight === 0) calls.delete(other.sessionId);
       }
     }
     return call;
@@ -291,23 +298,27 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     } finally {
       call.inFlight -= 1;
     }
-    const failed = failure !== undefined || (repeat !== 'finished' && turnFailureFor(session, dispatch.key) !== undefined);
+    const turnFailure = failure === undefined && repeat !== 'finished' ? turnFailureFor(session, dispatch.key) : undefined;
+    const failed = failure !== undefined || turnFailure !== undefined;
+    const stopping = failure?.name === 'GatewayStoppingError';
+    // The caller hears only a short apology, so the reason goes to the log.
+    const logFailure = () => {
+      if (failed && !stopping) warn(`vapi: a turn on call ${callId} to ${agent.id} failed: ${describe(failure ?? turnFailure)}`);
+    };
     if (call.hold !== hold) {
       // Handed off, talked over, or taken by a newer request: not this one's to
       // answer. A caller told it would hear back hears a failure too, unless
       // they stopped it.
       if (hold.handedOff && failed && call.stops === stops) {
+        logFailure();
         deliver(call, [TURN_FAILED]);
         if (!call.hold) sayLater(call);
       }
       return;
     }
     deliver(call, call.speech.flush());
+    logFailure();
     if (failure !== undefined) {
-      const stopping = failure?.name === 'GatewayStoppingError';
-      if (!stopping) {
-        warn(`vapi: a turn on call ${callId} to ${agent.id} failed: ${failure instanceof Error ? failure.message : String(failure)}`);
-      }
       hold.reply.write(stopping ? (failure.restarting === true ? RESTARTING : SHUTTING_DOWN) : TURN_FAILED);
     } else if (repeat === 'finished') {
       const speech = createSpeakable();

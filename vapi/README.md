@@ -234,10 +234,13 @@ service token never leaves Cloudflare's edge:
    `voice.example.com` whose policy has the **Service Auth** action and
    includes that token.
 3. Store the token's two values with the plugin's other secrets, so it adds
-   them to every model request Vapi sends:
+   them to every model request Vapi sends. They go in the same
+   `channel set` as the rest (see Secrets), with every value entered again:
+   a run naming only these two would replace the others and the line would
+   never come online.
 
    ```sh
-   stratus channel set vapi --agent blair accessClientId accessClientSecret
+   stratus channel set vapi --agent blair webhookSecret llmKey publicKey passcode accessClientId accessClientSecret
    ```
 
 4. Add the same two values as `CF-Access-Client-Id` and

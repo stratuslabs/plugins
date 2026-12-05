@@ -15,10 +15,9 @@ afterEach(async () => {
 });
 
 /** An adapter on a loopback port with a gateway the test drives; `timing` in seconds. */
-const start = async ({ agent = {}, secrets = {}, timing = {}, gateway = scriptedGateway() } = {}) => {
+const start = async ({ agent = {}, secrets = {}, timing = {}, gateway = scriptedGateway(), fetch = fakeFetch() } = {}) => {
   const parsed = parseVapiConfig(baseConfig(agent), { blair: { ...SECRETS, ...secrets } });
   Object.assign(parsed.agents.get('blair'), timing);
-  const fetch = fakeFetch();
   const logs = [];
   const adapter = createVapiAdapter({ ...parsed, log: (line) => logs.push(line), warn: (line) => logs.push(line), fetch: fetch.fetch });
   await adapter.start(gateway);
@@ -153,6 +152,37 @@ test('a slow turn gets a filler, then hands off; what it says after that is spok
   assert.equal(say.content, 'All three are green.');
   assert.notEqual(say.endCallAfterSpoken, true);
   assert.equal(say.authorization, `Bearer ${SECRETS.publicKey}`);
+});
+
+test('words the control URL could not say are said at the caller\'s next request, before its answer', async () => {
+  const fetch = fakeFetch((url) => (url === CONTROL_URL ? { status: 500 } : { status: 200 }));
+  const { port, gateway, logs } = await start({ timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.1 }, fetch });
+  const asked = user('Check every open PR.');
+  assert.equal(spokenText((await openLlm(port, llmRequest(greeted(asked))).done).text), HANDOFF);
+  await gateway.finish(gateway.started[0], 'All three are green.');
+  await until(() => logs.some((line) => line.includes('could not say')), 'the failed control say');
+  assert.equal(controlSays(fetch).length, 1);
+  const next = openLlm(port, llmRequest(greeted(asked, said(HANDOFF), user('Anything else?'))));
+  await until(() => gateway.started.length === 2, 'the next dispatch');
+  await gateway.finish(gateway.started[1], 'Nothing else.');
+  assert.equal(spokenText((await next.done).text), 'All three are green. Nothing else.');
+});
+
+test('words the control URL could not say are dropped if the caller stopped meanwhile', async () => {
+  let answer;
+  const fetch = fakeFetch((url) => (url === CONTROL_URL ? new Promise((resolve) => { answer = resolve; }) : { status: 200 }));
+  const { port, gateway } = await start({ timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.1 }, fetch });
+  const asked = user('Check every open PR.');
+  await openLlm(port, llmRequest(greeted(asked))).done;
+  await gateway.finish(gateway.started[0], 'All three are green.');
+  await until(() => answer !== undefined, 'the control say');
+  await postLlm(port, llmRequest(greeted(asked, said(HANDOFF), user('stop'))));
+  answer({ status: 500 });
+  await tick(10);
+  const next = openLlm(port, llmRequest(greeted(asked, said(HANDOFF), user('stop'), said(NOTHING_TO_STOP), user('What now?'))));
+  await until(() => gateway.started.length === 2, 'the next dispatch');
+  await gateway.finish(gateway.started[1], 'Ready.');
+  assert.equal(spokenText((await next.done).text), 'Ready.');
 });
 
 test('text from the agent keeps the stream open past the handoff time', async () => {

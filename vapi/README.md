@@ -6,9 +6,10 @@ the number, speech-to-text, turn-taking and text-to-speech. With a
 every caller turn comes to this plugin, so the agent answers with its own
 soul, memory and tools.
 
-> **Status: in progress.** Calls are checked and the agent talks on them.
-> The summary after a call is still to come, and none of this has been tried
-> on a real Vapi number yet.
+> **Status: not yet tried on a real Vapi number.** Calls are checked, the
+> agent talks on them, and it posts a summary afterward. Everything here is
+> tested against payloads written from Vapi's documentation, not recorded
+> from a live call.
 
 ## How a call is checked
 
@@ -45,6 +46,37 @@ soul, memory and tools.
   once.
 - A request Vapi sends again never runs a second turn.
 
+## After the call
+
+When Vapi reports that the call ended, the plugin writes one line to the
+daemon's log: the call id, how long it lasted, Vapi's ended reason and the
+number of caller turns. The line never carries anything that was said.
+
+With `summaryTo`, the agent then gets one more message in the call's
+session: the call has ended, so post a summary of it, with the decisions and
+anything left to do, to that conversation with `message.send`. The session
+holds every caller turn and every reply, so the agent writes the summary
+from its own record. Vapi's transcript is never read. A turn that was still
+running when the call ended finishes first, so the summary covers it.
+Nothing more is said on the call once it has ended.
+
+The agent posts the summary with its own `message.send`, and nobody can
+approve anything on a call. If its approvals would ask before posting
+there, the post is denied and the log says so. List the summary's channel
+in the agent's `approvals.channels` (see
+[Channels your agents may read and post in](https://github.com/stratuslabs/agent/blob/main/docs/guides/approvals.md#channels-your-agents-may-read-and-post-in)):
+
+```jsonc
+"approvals": {
+  "agents": { "blair": { "channels": ["slack:T0123ABCD/C0123ABCD"] } }
+}
+```
+
+The report may never arrive: Vapi sends it once and doesn't retry unless the
+phone number's server has a `backoffPlan` (API only). If the daemon was down
+or unreachable when the call ended, there's no summary for that call. Its
+session is still there.
+
 The listener serves only `POST /vapi/events` and
 `POST /vapi/llm/chat/completions`, on 127.0.0.1 by default. How Vapi reaches
 it (a tunnel or a proxy with HTTPS) is up to your deployment.
@@ -66,7 +98,8 @@ it (a tunnel or a proxy with HTTPS) is up to your deployment.
           "firstMessage": "Hi, it's Blair.",
           "voice": { "provider": "11labs", "voiceId": "<voice id>" },
           "transcriber": { "provider": "deepgram" },
-          "maxDurationSeconds": 3600
+          "maxDurationSeconds": 3600,
+          "summaryTo": { "channel": "slack", "to": "C0123ABCD", "thread": "1700000000.000100" }
         }
       }
     }
@@ -92,6 +125,7 @@ default, it isn't merged). `listen` and `publicUrl` are for the whole plugin.
 | `agents.<id>.fillerAfterSeconds` | `3` | Silence before the caller hears "One moment." `0` for never |
 | `agents.<id>.handOffAfterSeconds` | `12` | Silence before the turn goes on without the caller waiting. Less than `timeoutSeconds` |
 | `agents.<id>.vapiLogs` | `false` | Keep Vapi's call logs and transcript. Off by default: the agent's session is the record |
+| `agents.<id>.summaryTo` | none | Where the agent posts a summary after each call: `channel`, `to` and, optionally, `thread`, as `message.send` takes them. Without it there's no summary |
 
 Caller ID can be spoofed, so the allowlist alone isn't authentication. Use
 the passcode.
@@ -132,3 +166,93 @@ The plugin never changes your Vapi settings. In Vapi's dashboard:
 
 With `apiKey` stored, the daemon's log says at start whether the number
 sends its calls to the plugin.
+
+### When the daemon can't answer
+
+If the listener is down or unreachable, Vapi's request for an assistant
+fails and the call ends in silence. A `call.ending` hook on the phone number
+makes Vapi say something instead
+([phone number hooks](https://docs.vapi.ai/phone-numbers/phone-number-hooks)).
+Hooks are set through Vapi's API, not the dashboard:
+
+```sh
+curl -X PATCH "https://api.vapi.ai/phone-number/<phone number id>" \
+  -H "Authorization: Bearer <your Vapi private key>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "hooks": [{
+      "on": "call.ending",
+      "filters": [{ "type": "oneOf", "key": "call.endedReason", "oneOf": ["assistant-request-failed"] }],
+      "do": { "type": "say", "exact": "Blair isn't reachable right now. Please try again later." }
+    }]
+  }'
+```
+
+A call that is cut off because the daemon stopped isn't resumed. Call back
+and you get a new session.
+
+## Reaching the listener through a Cloudflare Tunnel
+
+The plugin listens on loopback. Vapi needs a public HTTPS address that
+carries its requests to that one port, streaming. One way to do that from a
+machine that shouldn't open a listening port is a named
+[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/)
+for one hostname, behind Cloudflare Access, so a request without your
+service token never leaves Cloudflare's edge:
+
+1. Create the tunnel and its hostname, and map that hostname to the plugin
+   only:
+
+   ```sh
+   cloudflared tunnel create stratus-voice
+   cloudflared tunnel route dns stratus-voice voice.example.com
+   ```
+
+   ```yaml
+   # ~/.cloudflared/config.yml
+   tunnel: <tunnel id>
+   credentials-file: /path/to/<tunnel id>.json
+   ingress:
+     - hostname: voice.example.com
+       path: ^/vapi/
+       service: http://127.0.0.1:4131
+     - service: http_status:404
+   ```
+
+2. In Cloudflare Zero Trust, create a service token (Access controls,
+   Service credentials, Service Tokens) and an Access application for
+   `voice.example.com` whose policy has the **Service Auth** action and
+   includes that token.
+3. Store the token's two values with the plugin's other secrets, so it adds
+   them to every model request Vapi sends:
+
+   ```sh
+   stratus channel set vapi --agent blair accessClientId accessClientSecret
+   ```
+
+4. Add the same two values as `CF-Access-Client-Id` and
+   `CF-Access-Client-Secret` headers on the phone number's Server URL in
+   Vapi, so the events reach the plugin too.
+5. Set `publicUrl` to `https://voice.example.com`.
+
+Not yet checked: whether Cloudflare passes the plugin's streamed answers
+through without buffering them. If replies arrive all at once, that's the
+first thing to look at.
+
+## Calling in
+
+Only a number on the agent's `allowFrom` gets through. Anyone else hears
+"Sorry, this line can't take your call." and no turn runs. Caller ID can
+be spoofed, so set `passcode: true` and store a code: the caller hears
+"Please enter your passcode, then press pound.", types the code and `#`,
+and only then hears the greeting. Three tries without the right code end
+the call. The code never reaches the agent.
+
+## What Vapi keeps
+
+Vapi hears the call: the audio, its transcription and the spoken replies
+pass through it. Recording, packet capture and live listening are off for
+every call the plugin answers. Vapi's call logs and transcript are off too,
+since the agent's session is the record of the call. Set `vapiLogs: true`
+to keep them, for example while debugging a first call, and turn it off
+again afterward.

@@ -31,6 +31,10 @@ import { turnFailureFor, turnReplyFor } from './turns.js';
  * phrase aborts the session's turns and tasks instead of being dispatched.
  * No approval can be given on a call: one asked from a call's session is
  * denied as undeliverable.
+ *
+ * When Vapi says the call is over (`end`), the call is forgotten: nothing
+ * more is said on it, whether a handed-off turn ends later or the summary
+ * turn speaks. Its words stay in the session.
  */
 
 export const FILLER = 'One moment.';
@@ -122,6 +126,8 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         streamed: false,
         stops: 0,
         inFlight: 0,
+        turns: 0,
+        ended: false,
       };
       calls.set(sessionId, call);
       if (calls.size > callLimit) {
@@ -174,6 +180,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
 
   /** Words for the caller: to the request holding the line, kept for later, or dropped after an interruption. */
   const deliver = (call, sentences) => {
+    if (call.ended) return;
     for (const sentence of sentences) {
       if (call.hold && call.hold.reply.write(sentence)) {
         armHandoff(call, call.hold);
@@ -255,6 +262,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
       call.introduced = true;
       dispatch = { key, userMessage };
       call.last = { index, lastText, ...dispatch };
+      call.turns += 1;
     } else if (call.last && call.last.index === index) {
       if (call.last.stop) {
         stopCall(call, response, stream);
@@ -336,7 +344,9 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
   const denyApproval = (event) => {
     const fromCall = event.metadata?.channel === 'vapi' || event.delegatedFrom?.metadata?.channel === 'vapi';
     if (!fromCall) return;
-    warn(`vapi: ${event.agentId} asked to run ${event.call?.toolName ?? 'a tool'} that needs approval on a call. Nobody can approve on a phone, so it was denied.`);
+    const tool = event.call?.toolName;
+    const hint = tool === 'message.send' ? ' To let a call post its summary, list summaryTo\'s channel in the agent\'s approvals.channels.' : '';
+    warn(`vapi: ${event.agentId} asked to run ${tool ?? 'a tool'} that needs approval on a call. Nobody can approve on a phone, so it was denied.${hint}`);
     gateway.resolveApproval({ requestId: event.requestId, answer: 'deny', reason: 'undeliverable' });
   };
 
@@ -375,9 +385,27 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     }
   };
 
+  /**
+   * The call is over: forget it, and say nothing more on it. Returns how many
+   * caller turns this process dispatched for it, or undefined when it never
+   * saw the call (a restart since, or nothing got past the checks).
+   */
+  const end = ({ agent, callId }) => {
+    const sessionId = sessionIdFor(agent.id, callId);
+    const call = calls.get(sessionId);
+    if (!call) return undefined;
+    call.ended = true;
+    call.owed = [];
+    call.speech.discard();
+    if (call.hold) release(call, call.hold);
+    calls.delete(sessionId);
+    return { turns: call.turns };
+  };
+
   return {
     turn,
     onEvent,
+    end,
     async stop() {
       stopped = true;
       for (const call of calls.values()) {

@@ -3,9 +3,11 @@ import { assistantFor, REFUSAL } from './assistant.js';
 import { bearerMatches, signatureValid, SIGNATURE_HEADER, TIMESTAMP_HEADER } from './auth.js';
 import { checkPhoneNumber } from './check.js';
 import { sayOnCall } from './control.js';
-import { createLine, masked } from './line.js';
+import { createLine, masked, sessionIdFor } from './line.js';
 import { createPasscodeGate, MAX_MISSES } from './passcode.js';
 import { speak } from './speech.js';
+import { lengthOf, reasonOf, summaryKeyFor, summaryRequest } from './summary.js';
+import { turnFailureFor } from './turns.js';
 
 /**
  * The vapi channel adapter: one loopback listener for every agent with a
@@ -14,7 +16,10 @@ import { speak } from './speech.js';
  * - `/vapi/events`: Vapi's server messages, signed with the agent's
  *   `webhookSecret`. An `assistant-request` is answered with the transient
  *   assistant when the caller is on the agent's `allowFrom`, and with a
- *   spoken refusal otherwise. Other messages are acknowledged.
+ *   spoken refusal otherwise. An `end-of-call-report` for an allowed call
+ *   is logged in one line, the call is forgotten, and an agent with
+ *   `summaryTo` is asked for a summary (lib/summary.js). Other messages
+ *   are acknowledged.
  * - `/vapi/llm/chat/completions`: each caller turn, carrying the agent's
  *   `llmKey`. The caller is checked again, then the passcode gate, and only
  *   then does the turn reach the agent (lib/line.js).
@@ -29,6 +34,8 @@ import { speak } from './speech.js';
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const EVENTS_PATH = '/vapi/events';
 export const MODEL_PATH = '/vapi/llm/chat/completions';
+/** Ended calls remembered, so a report Vapi sends again is not logged twice. */
+export const REPORTED_LIMIT = 200;
 
 /** The one value the given fields agree on, or undefined when they're absent or disagree. */
 const agreed = (...values) => {
@@ -78,8 +85,10 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
       .map((agent) => [agent.id, createPasscodeGate({ code: agent.passcode, greeting: agent.firstMessage })]),
   );
   const ended = new Set();
+  const reported = new Set();
   let server;
   let line;
+  let host;
   let unsubscribe;
 
   /** Ends a call through its control URL after saying `text`. False when it couldn't. */
@@ -115,6 +124,85 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
     reply(response, 200, { assistant: assistantFor(agent, { publicUrl }) });
   };
 
+  /** Whether the call's session exists: some turn of it reached the agent, maybe before a restart. */
+  const sessionExists = async (sessionId, seen) => {
+    if (typeof host?.sessionRouting === 'function') {
+      try {
+        return (await host.sessionRouting(sessionId)) !== undefined;
+      } catch {
+        // Fall back on what this process saw.
+      }
+    }
+    return seen !== undefined && seen.turns > 0;
+  };
+
+  const summarize = async (agent, callId, reason) => {
+    const sessionId = sessionIdFor(agent.id, callId);
+    const key = summaryKeyFor(callId);
+    try {
+      const session = await host.dispatch({
+        sessionId,
+        agentId: agent.id,
+        userMessage: summaryRequest({ reason, summaryTo: agent.summaryTo }),
+        metadata: { channel: 'vapi', call: callId, senderTrust: 'user', conversation: { kind: 'direct' } },
+        idempotencyKey: key,
+        replyOptional: true,
+      });
+      if (turnFailureFor(session, key) !== undefined) {
+        warn(`vapi: the summary turn for call ${callId} to ${agent.id} failed, so no summary was posted. The call is in its session.`);
+      }
+    } catch (error) {
+      warn(`vapi: could not ask ${agent.id} for a summary of call ${callId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  /** After the 200: one log line, the call forgotten, and the summary asked for. */
+  const afterCall = async (agent, callId, message) => {
+    const seen = line?.end({ agent, callId });
+    gates.get(agent.id)?.forget(callId);
+    ended.delete(callId);
+    const exists = await sessionExists(sessionIdFor(agent.id, callId), seen);
+    const reason = reasonOf(message.endedReason ?? message.call?.endedReason);
+    const turns = seen !== undefined
+      ? `${seen.turns} caller turn${seen.turns === 1 ? '' : 's'}`
+      : exists ? 'caller turns not counted (the call began before this daemon did)' : '0 caller turns';
+    log(`vapi: call ${callId} to ${agent.id} ended after ${lengthOf(message)} (${reason}), ${turns}.`);
+    if (agent.summaryTo && exists && host) {
+      await summarize(agent, callId, reason);
+    }
+  };
+
+  const onEndOfCall = (response, message, signers) => {
+    const numberId = agreed(message.call?.phoneNumberId, message.phoneNumber?.id);
+    const agent = numberId === undefined ? undefined : byNumber.get(numberId);
+    if (!agent) {
+      reply(response, 200, {});
+      return;
+    }
+    if (!signers.includes(agent)) {
+      reply(response, 401);
+      return;
+    }
+    // Vapi waits on nothing here: answer first, then do the work.
+    reply(response, 200, {});
+    const callId = message.call?.id;
+    const caller = agreed(message.call?.customer?.number, message.customer?.number);
+    if (typeof callId !== 'string' || callId.length === 0 || caller === undefined || !agent.allowFrom.has(caller)) {
+      // A refused call was logged when it was refused; it has no session.
+      return;
+    }
+    if (reported.has(callId)) {
+      return;
+    }
+    reported.add(callId);
+    if (reported.size > REPORTED_LIMIT) {
+      reported.delete(reported.values().next().value);
+    }
+    afterCall(agent, callId, message).catch((error) => {
+      warn(`vapi: the end of call ${callId} to ${agent.id} was not handled: ${error instanceof Error ? error.message : String(error)}`);
+    });
+  };
+
   const onEvent = (request, response, raw) => {
     const signers = [...agents.values()].filter((agent) => signatureValid({
       secret: agent.secrets.webhookSecret,
@@ -137,6 +225,10 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
     const message = body?.message;
     if (message?.type === 'assistant-request') {
       onAssistantRequest(response, message, signers);
+      return;
+    }
+    if (message?.type === 'end-of-call-report') {
+      onEndOfCall(response, message, signers);
       return;
     }
     reply(response, 200, {});
@@ -239,6 +331,7 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
         log('vapi: no agent has a phone number and its secrets, so the line is not listening.');
         return;
       }
+      host = gateway;
       line = createLine({ gateway, fetch, log, warn, ...(callLimit ? { callLimit } : {}) });
       unsubscribe = gateway.bus.subscribe(line.onEvent);
       server = createServer((request, response) => {
@@ -269,6 +362,7 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
     async stop() {
       unsubscribe?.();
       unsubscribe = undefined;
+      host = undefined;
       const stopping = line;
       line = undefined;
       await stopping?.stop();

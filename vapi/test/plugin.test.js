@@ -16,7 +16,7 @@ test('the config schema follows the host\'s block shape: per-agent settings at t
   const { properties, additionalProperties } = manifest.stratus.config;
   assert.equal(additionalProperties, false);
   assert.equal(properties.agents, undefined, 'the host takes agents out and checks each entry against the top-level schema');
-  for (const key of ['listen', 'publicUrl', 'phoneNumberId', 'allowFrom', 'passcode', 'firstMessage', 'voice', 'transcriber', 'maxDurationSeconds', 'timeoutSeconds', 'vapiLogs', 'fillerAfterSeconds', 'handOffAfterSeconds']) {
+  for (const key of ['listen', 'publicUrl', 'phoneNumberId', 'allowFrom', 'passcode', 'firstMessage', 'voice', 'transcriber', 'maxDurationSeconds', 'timeoutSeconds', 'vapiLogs', 'fillerAfterSeconds', 'handOffAfterSeconds', 'summaryTo']) {
     assert.ok(properties[key], key);
   }
 });

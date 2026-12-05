@@ -24,6 +24,7 @@
  *       fillerAfterSeconds?: 3,                // silence before "One moment." (0: never)
  *       handOffAfterSeconds?: 12,              // silence before the turn goes on without the caller waiting
  *       vapiLogs?: false,                      // keep Vapi's call logs and transcript
+ *       summaryTo?: { channel: 'slack', to: 'C…', thread?: '…' },  // where the agent posts a summary after the call
  *     }
  *   }
  * }
@@ -84,6 +85,31 @@ const optional = (value, type, where) => {
     fail(`${where} must be ${type === 'object' ? 'an object' : `a ${type}`}.`);
   }
   return value;
+};
+
+/** Where the agent posts a call's summary: a message.send destination, never another call. */
+const summaryToOf = (value, where) => {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    fail(`${where} must be where the agent posts a summary after a call, like { "channel": "slack", "to": "C0123ABCD" }.`);
+  }
+  const extra = Object.keys(value).filter((key) => !['channel', 'to', 'thread'].includes(key));
+  if (extra.length > 0) {
+    fail(`${where} takes channel, to and thread only (got ${extra.join(', ')}).`);
+  }
+  const text = (field) => typeof value[field] === 'string' && value[field].trim().length > 0 && !/[\u0000-\u001f]/.test(value[field]);
+  if (!text('channel') || value.channel === 'vapi') {
+    fail(`${where}.channel must name a text channel the agent can post in, like "slack".`);
+  }
+  if (!text('to')) {
+    fail(`${where}.to must be the conversation the summary goes to, like a Slack channel id.`);
+  }
+  if (value.thread !== undefined && !text('thread')) {
+    fail(`${where}.thread, when given, must be the id of the thread the summary goes under.`);
+  }
+  return { channel: value.channel, to: value.to, ...(value.thread !== undefined ? { thread: value.thread } : {}) };
 };
 
 const allowFromOf = (value, where) => {
@@ -162,6 +188,7 @@ export const parseVapiConfig = (config = {}, secrets = {}) => {
       vapiLogs: optional(entry.vapiLogs, 'boolean', `${where}.vapiLogs`) ?? false,
       fillerAfterSeconds: numberRange(entry.fillerAfterSeconds, DEFAULT_FILLER_AFTER_SECONDS, 0, 60, `${where}.fillerAfterSeconds`),
       handOffAfterSeconds: numberRange(entry.handOffAfterSeconds, DEFAULT_HAND_OFF_AFTER_SECONDS, 1, 300, `${where}.handOffAfterSeconds`),
+      summaryTo: summaryToOf(entry.summaryTo, `${where}.summaryTo`),
     };
     if (agent.fillerAfterSeconds > 0 && agent.fillerAfterSeconds >= agent.handOffAfterSeconds) {
       fail(`${where}.fillerAfterSeconds must be less than handOffAfterSeconds, or 0 for no filler.`);

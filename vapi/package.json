@@ -89,6 +89,25 @@
           "type": "number",
           "minimum": 1,
           "maximum": 300
+        },
+        "summaryTo": {
+          "type": "object",
+          "properties": {
+            "channel": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "channel",
+            "to"
+          ],
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

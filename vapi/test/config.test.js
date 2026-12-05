@@ -138,3 +138,15 @@ test('secrets for an agent the config does not name carry nothing', () => {
   const parsed = parseVapiConfig(baseConfig(), { ...secrets(), atlas: { ...SECRETS } });
   assert.deepEqual([...parsed.agents.keys()], ['blair']);
 });
+
+test('the filler and the handoff default to 3 and 12 seconds, and must come in that order, before Vapi gives up', () => {
+  const blair = parseVapiConfig(baseConfig(), secrets()).agents.get('blair');
+  assert.equal(blair.fillerAfterSeconds, 3);
+  assert.equal(blair.handOffAfterSeconds, 12);
+  assert.equal(parseVapiConfig(baseConfig({ fillerAfterSeconds: 0 }), secrets()).agents.get('blair').fillerAfterSeconds, 0, '0 means no filler');
+  assert.throws(() => parseVapiConfig(baseConfig({ fillerAfterSeconds: 12 }), secrets()), /fillerAfterSeconds must be less than handOffAfterSeconds/);
+  assert.throws(() => parseVapiConfig(baseConfig({ handOffAfterSeconds: 20 }), secrets()), /handOffAfterSeconds must be less than timeoutSeconds \(20\)/);
+  assert.throws(() => parseVapiConfig(baseConfig({ handOffAfterSeconds: 25, timeoutSeconds: 0 }), secrets()), /less than timeoutSeconds \(20\)/);
+  assert.equal(parseVapiConfig(baseConfig({ handOffAfterSeconds: 25, timeoutSeconds: 40 }), secrets()).agents.get('blair').handOffAfterSeconds, 25);
+  assert.throws(() => parseVapiConfig(baseConfig({ handOffAfterSeconds: 0 }), secrets()), /handOffAfterSeconds must be a number from 1 to 300/);
+});

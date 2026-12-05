@@ -2,6 +2,8 @@ import { createServer } from 'node:http';
 import { assistantFor, REFUSAL } from './assistant.js';
 import { bearerMatches, signatureValid, SIGNATURE_HEADER, TIMESTAMP_HEADER } from './auth.js';
 import { checkPhoneNumber } from './check.js';
+import { sayOnCall } from './control.js';
+import { createLine, masked } from './line.js';
 import { createPasscodeGate, MAX_MISSES } from './passcode.js';
 import { speak } from './speech.js';
 
@@ -15,41 +17,23 @@ import { speak } from './speech.js';
  *   spoken refusal otherwise. Other messages are acknowledged.
  * - `/vapi/llm/chat/completions`: each caller turn, carrying the agent's
  *   `llmKey`. The caller is checked again, then the passcode gate, and only
- *   then does the turn reach `answer`.
+ *   then does the turn reach the agent (lib/line.js).
  *
  * Every request is authenticated before its body is parsed, and a request
  * authenticated as one agent never reaches another agent's number. How
  * Vapi reaches this listener (a tunnel, a proxy, Fly's edge) is the
  * deployment's business: the listener only ever sees loopback traffic by
  * default.
- *
- * `answer({ agentId, callId, caller, messages, after, call, stream })`
- * returns the text to speak for a caller turn. `after` is the index in
- * `messages` where the call's own turns start (past the passcode entry).
  */
 
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const EVENTS_PATH = '/vapi/events';
 export const MODEL_PATH = '/vapi/llm/chat/completions';
-export const CONTROL_TIMEOUT_MS = 5_000;
-
-/** The last four digits only: enough to tell callers apart in a log, not to dial them. */
-const masked = (number) => (typeof number === 'string' && number.length > 4 ? `…${number.slice(-4)}` : 'an unknown number');
 
 /** The one value the given fields agree on, or undefined when they're absent or disagree. */
 const agreed = (...values) => {
   const present = values.filter((value) => typeof value === 'string' && value.length > 0);
   return present.length > 0 && present.every((value) => value === present[0]) ? present[0] : undefined;
-};
-
-/** Only Vapi's own control hosts get the public key. */
-const vapiControlUrl = (value) => {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password && (url.hostname === 'vapi.ai' || url.hostname.endsWith('.vapi.ai'));
-  } catch {
-    return false;
-  }
 };
 
 const readBody = (request) => new Promise((resolve, reject) => {
@@ -86,7 +70,7 @@ const reply = (response, status, body) => {
   response.end(raw);
 };
 
-export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, warn = () => {}, fetch = globalThis.fetch, answer, now = Date.now }) => {
+export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, warn = () => {}, fetch = globalThis.fetch, now = Date.now }) => {
   const byNumber = new Map([...agents.values()].map((agent) => [agent.phoneNumberId, agent]));
   const gates = new Map(
     [...agents.values()]
@@ -95,29 +79,17 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
   );
   const ended = new Set();
   let server;
+  let line;
+  let unsubscribe;
 
   /** Ends a call through its control URL after saying `text`. False when it couldn't. */
   const hangUp = async (agent, callId, controlUrl, text) => {
-    if (!vapiControlUrl(controlUrl)) {
-      warn(`vapi: call ${callId} to ${agent.id} has no Vapi control URL, so it can't be ended from here. It is told goodbye and every turn stays refused.`);
+    const why = await sayOnCall({ fetch, controlUrl, publicKey: agent.secrets.publicKey, content: text, endCall: true });
+    if (why !== undefined) {
+      warn(`vapi: call ${callId} to ${agent.id} could not be ended from here (${why}). It is told goodbye and every turn stays refused.`);
       return false;
     }
-    try {
-      const response = await fetch(controlUrl, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${agent.secrets.publicKey}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ type: 'say', content: text, endCallAfterSpoken: true }),
-        signal: AbortSignal.timeout(CONTROL_TIMEOUT_MS),
-      });
-      if (!response.ok) {
-        warn(`vapi: ending call ${callId} to ${agent.id} failed, Vapi answered ${response.status}. Every turn stays refused.`);
-        return false;
-      }
-      return true;
-    } catch (error) {
-      warn(`vapi: ending call ${callId} to ${agent.id} failed (${error instanceof Error ? error.message : String(error)}). Every turn stays refused.`);
-      return false;
-    }
+    return true;
   };
 
   const onAssistantRequest = (response, message, signers) => {
@@ -224,8 +196,11 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
       }
       after = result.after;
     }
-    const text = await answer({ agentId: agent.id, callId, caller, messages, after, call: body.call, stream });
-    speak(response, text, { stream });
+    if (!line) {
+      reply(response, 503);
+      return;
+    }
+    await line.turn({ agent, callId, caller, controlUrl: body.call?.monitor?.controlUrl, messages, after, stream, response });
   };
 
   const handle = async (request, response) => {
@@ -259,11 +234,13 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
     name: 'vapi',
     checked: Promise.resolve(),
     address: () => server?.address() ?? undefined,
-    async start() {
+    async start(gateway) {
       if (agents.size === 0) {
         log('vapi: no agent has a phone number and its secrets, so the line is not listening.');
         return;
       }
+      line = createLine({ gateway, fetch, log, warn });
+      unsubscribe = gateway.bus.subscribe(line.onEvent);
       server = createServer((request, response) => {
         handle(request, response).catch((error) => {
           warn(`vapi: a request failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -290,6 +267,11 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
       }));
     },
     async stop() {
+      unsubscribe?.();
+      unsubscribe = undefined;
+      const stopping = line;
+      line = undefined;
+      await stopping?.stop();
       const closing = server;
       server = undefined;
       if (!closing) {

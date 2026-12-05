@@ -1,0 +1,274 @@
+import assert from 'node:assert/strict';
+import { afterEach, test } from 'node:test';
+import { createVapiAdapter } from '../lib/adapter.js';
+import { parseVapiConfig } from '../lib/config.js';
+import { FILLER, HANDOFF, NOTHING_TO_STOP, STOPPED, TURN_FAILED } from '../lib/line.js';
+import { CODE_NOTE, LINK } from '../lib/speakable.js';
+import { baseConfig, CALL_ID, CALLER, fakeFetch, fixture, openLlm, postLlm, scriptedGateway, SECRETS, spokenText, tick } from './helpers.js';
+
+const SESSION = `vapi:blair:${CALL_ID}`;
+const CONTROL_URL = fixture('llm-request').call.monitor.controlUrl;
+
+const running = [];
+afterEach(async () => {
+  await Promise.all(running.splice(0).map((adapter) => adapter.stop()));
+});
+
+/** An adapter on a loopback port with a gateway the test drives; `timing` in seconds. */
+const start = async ({ agent = {}, secrets = {}, timing = {}, gateway = scriptedGateway() } = {}) => {
+  const parsed = parseVapiConfig(baseConfig(agent), { blair: { ...SECRETS, ...secrets } });
+  Object.assign(parsed.agents.get('blair'), timing);
+  const fetch = fakeFetch();
+  const logs = [];
+  const adapter = createVapiAdapter({ ...parsed, log: (line) => logs.push(line), warn: (line) => logs.push(line), fetch: fetch.fetch });
+  await adapter.start(gateway);
+  running.push(adapter);
+  return { adapter, port: adapter.address().port, gateway, fetch, logs };
+};
+
+const llmRequest = (messages) => ({ ...fixture('llm-request'), messages });
+const greeted = (...turns) => [{ role: 'assistant', content: 'Hi.' }, ...turns];
+const user = (content) => ({ role: 'user', content });
+const said = (content) => ({ role: 'assistant', content });
+
+/** Waits until `check` holds, up to a second. */
+const until = async (check, what = 'the condition') => {
+  for (let waited = 0; waited < 1000; waited += 5) {
+    if (check()) return;
+    await tick(5);
+  }
+  assert.fail(`timed out waiting for ${what}`);
+};
+
+const controlSays = (fetch) => fetch.calls
+  .filter((call) => call.url === CONTROL_URL)
+  .map((call) => ({ ...JSON.parse(call.init.body), authorization: call.init.headers.authorization }));
+
+test('an allowed turn is dispatched once into the call\'s session as the caller\'s words, and its reply streams back as it comes', async () => {
+  const { port, gateway } = await start();
+  const call = openLlm(port, llmRequest(greeted(user('What is on the board?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const [turn] = gateway.started;
+  assert.equal(turn.input.sessionId, SESSION);
+  assert.equal(turn.input.agentId, 'blair');
+  assert.deepEqual(turn.input.metadata, { channel: 'vapi', call: CALL_ID, senderTrust: 'user', conversation: { kind: 'direct' } });
+  assert.equal(typeof turn.input.idempotencyKey, 'string');
+  assert.equal(typeof turn.input.onAbsorbed, 'function', 'speech during a running turn may join it');
+  assert.equal(turn.input.signal, undefined, 'a closed stream must not abort the turn');
+  assert.match(turn.input.userMessage, /What is on the board\?$/);
+
+  await gateway.speak(turn, 'Two cards are open. ');
+  await until(() => call.text() === 'Two cards are open.', 'the first sentence');
+  await gateway.speak(turn, 'Both wait on you.');
+  await gateway.finish(turn, 'Two cards are open. Both wait on you.', { streamed: true });
+  const done = await call.done;
+  assert.equal(done.status, 200);
+  assert.equal(spokenText(done.text), 'Two cards are open. Both wait on you.');
+  assert.match(done.text, /data: \[DONE\]\n\n$/);
+  assert.equal(gateway.dispatched.length, 1);
+});
+
+test('the call\'s first turn carries the phone-call note with the greeting, never the caller\'s whole number; later turns are just the words', async () => {
+  const { port, gateway } = await start({ agent: { firstMessage: "Hi Dylan, it's Blair." }, gateway: scriptedGateway({ autoReply: 'Sure.' }) });
+  await postLlm(port, llmRequest(greeted(user('Plan the week with me.'))));
+  await postLlm(port, llmRequest(greeted(user('Plan the week with me.'), said('Sure.'), user('Start with Monday.'))));
+  const [first, second] = gateway.dispatched.map((input) => input.userMessage);
+  assert.match(first, /phone call/i);
+  assert.match(first, /Hi Dylan, it's Blair\./);
+  assert.match(first, /0100/);
+  assert.ok(!first.includes(CALLER), 'the whole number stays out of the session');
+  assert.match(first, /Plan the week with me\.$/);
+  assert.equal(second, 'Start with Monday.');
+});
+
+test('a redelivered request never runs a second turn: a live repeat takes over the stream, a finished one gets that turn\'s reply', async () => {
+  const { port, gateway } = await start();
+  const body = llmRequest(greeted(user('Is the release out?')));
+  const first = openLlm(port, body);
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const second = openLlm(port, body);
+  await until(() => gateway.dispatched.length === 2, 'the repeat');
+  assert.equal(gateway.started.length, 1);
+  assert.equal(gateway.dispatched[1].idempotencyKey, gateway.dispatched[0].idempotencyKey);
+  await gateway.finish(gateway.started[0], 'Not yet.');
+  assert.equal(spokenText((await second.done).text), 'Not yet.');
+  assert.equal(spokenText((await first.done).text), '', 'the older stream is ended, not left hanging');
+
+  const third = await postLlm(port, body);
+  assert.equal(spokenText(third.text), 'Not yet.');
+  assert.equal(gateway.started.length, 1);
+});
+
+test('each new caller turn gets its own key', async () => {
+  const { port, gateway } = await start({ gateway: scriptedGateway({ autoReply: 'Okay.' }) });
+  await postLlm(port, llmRequest(greeted(user('One.'))));
+  await postLlm(port, llmRequest(greeted(user('One.'), said('Okay.'), user('Two.'))));
+  await postLlm(port, llmRequest(greeted(user('One.'), said('Okay.'), user('Two.'), said('Okay.'), user('Two.'))));
+  const keys = new Set(gateway.dispatched.map((input) => input.idempotencyKey));
+  assert.equal(keys.size, 3, 'the same words said again later are a new turn');
+});
+
+test('a caller message that grows after its turn went out sends only what it gained', async () => {
+  const { port, gateway } = await start({ gateway: scriptedGateway({ autoReply: 'Okay.' }) });
+  await postLlm(port, llmRequest(greeted(user('Move the card'))));
+  await postLlm(port, llmRequest(greeted(user('Move the card to Done.'))));
+  assert.equal(gateway.started.length, 2);
+  assert.equal(gateway.dispatched[1].userMessage, 'to Done.');
+  assert.notEqual(gateway.dispatched[1].idempotencyKey, gateway.dispatched[0].idempotencyKey);
+});
+
+test('with a passcode, the keypad entry never reaches the agent', async () => {
+  const { port, gateway } = await start({ agent: { passcode: true }, secrets: { passcode: '2468' }, gateway: scriptedGateway({ autoReply: 'Hello.' }) });
+  const entered = fixture('llm-request');
+  await postLlm(port, entered);
+  assert.equal(gateway.dispatched.length, 0);
+  await postLlm(port, { ...entered, messages: [...entered.messages, said("Thanks, you're through."), user('Hello there.')] });
+  assert.equal(gateway.dispatched.length, 1);
+  assert.doesNotMatch(gateway.dispatched[0].userMessage, /Keypad|2468/);
+  assert.match(gateway.dispatched[0].userMessage, /Hello there\.$/);
+});
+
+test('markdown in the reply is spoken as plain sentences', async () => {
+  const { port, gateway } = await start();
+  const call = openLlm(port, llmRequest(greeted(user('Where is it?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  await gateway.finish(gateway.started[0], '**Merged.** The PR is at https://github.com/example/repo/pull/1.\n```sh\ngit pull\n```');
+  assert.equal(spokenText((await call.done).text), `Merged. The PR is at ${LINK}. ${CODE_NOTE}`);
+});
+
+test('a slow turn gets a filler, then hands off; what it says after that is spoken through the control URL when it ends', async () => {
+  const { port, gateway, fetch } = await start({ timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 0.2 } });
+  const call = openLlm(port, llmRequest(greeted(user('Check every open PR.'))));
+  await until(() => call.text() === FILLER, 'the filler');
+  const handedOff = await call.done;
+  assert.equal(spokenText(handedOff.text), `${FILLER} ${HANDOFF}`);
+  assert.match(handedOff.text, /data: \[DONE\]\n\n$/);
+  assert.equal(controlSays(fetch).length, 0);
+
+  const [turn] = gateway.started;
+  await gateway.finish(turn, 'All **three** are green.');
+  await until(() => controlSays(fetch).length === 1, 'the control say');
+  const [say] = controlSays(fetch);
+  assert.equal(say.type, 'say');
+  assert.equal(say.content, 'All three are green.');
+  assert.notEqual(say.endCallAfterSpoken, true);
+  assert.equal(say.authorization, `Bearer ${SECRETS.publicKey}`);
+});
+
+test('text from the agent keeps the stream open past the handoff time', async () => {
+  const { port, gateway } = await start({ timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 0.3 } });
+  const call = openLlm(port, llmRequest(greeted(user('Walk me through it.'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const [turn] = gateway.started;
+  for (let step = 1; step <= 4; step += 1) {
+    await gateway.speak(turn, `Step ${step}. `);
+    await tick(60);
+  }
+  await gateway.finish(turn, '', { streamed: true });
+  assert.equal(spokenText((await call.done).text), 'Step 1. Step 2. Step 3. Step 4.');
+});
+
+test('a caller talking over the reply closes the stream without stopping the turn, and the rest of that turn is not said later', async () => {
+  const { port, gateway, fetch } = await start();
+  const call = openLlm(port, llmRequest(greeted(user('Read me the list.'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const [turn] = gateway.started;
+  await gateway.speak(turn, 'First item. ');
+  await until(() => call.text() === 'First item.', 'the first item');
+  call.close();
+  await call.done;
+  await tick(20);
+  await gateway.speak(turn, 'Second item. ');
+  await gateway.finish(turn, '', { streamed: true });
+  await tick(20);
+  assert.equal(gateway.aborted.length, 0);
+  assert.equal(controlSays(fetch).length, 0);
+});
+
+test('a spoken stop aborts the call\'s turn and tasks, is not dispatched, and what the turn had left is never said', async () => {
+  const { port, gateway, fetch } = await start();
+  const call = openLlm(port, llmRequest(greeted(user('Clean up the board.'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const stop = await postLlm(port, llmRequest(greeted(user('Clean up the board.'), user('Stop.'))));
+  assert.equal(spokenText(stop.text), STOPPED);
+  assert.deepEqual(gateway.aborted.map((entry) => entry.sessionId), [SESSION]);
+  assert.deepEqual(gateway.stoppedTasks.map((entry) => entry.sessionId), [SESSION]);
+  assert.equal(gateway.dispatched.length, 1);
+  await call.done;
+  await gateway.speak(gateway.started[0], 'Moved two cards. ');
+  await gateway.fail(gateway.started[0], 'Stopped by the caller.');
+  await tick(20);
+  assert.equal(controlSays(fetch).length, 0);
+});
+
+test('a stop with nothing running just says okay', async () => {
+  const gateway = scriptedGateway();
+  gateway.abortTurns = (sessionId, reason) => {
+    gateway.aborted.push({ sessionId, reason });
+    return 0;
+  };
+  const { port } = await start({ gateway });
+  const stop = await postLlm(port, llmRequest(greeted(user('stop'))));
+  assert.equal(spokenText(stop.text), NOTHING_TO_STOP);
+  assert.equal(gateway.dispatched.length, 0);
+});
+
+test('an approval asked from a call is denied as undeliverable; one asked anywhere else is left alone', async () => {
+  const { gateway } = await start();
+  const ask = (extra) => gateway.bus.emit({ type: 'tool.approval-requested', sessionId: 's', agentId: 'blair', requestId: `r-${gateway.approvals.length}-${Math.random()}`, call: { id: 'c', toolName: 'shell.run', input: {} }, risk: 'dangerous', ...extra });
+  await ask({ metadata: { channel: 'vapi', call: CALL_ID } });
+  await ask({ metadata: { channel: 'slack', slackChannel: 'C1' } });
+  await ask({ metadata: {}, delegatedFrom: { agentId: 'blair', sessionId: SESSION, metadata: { channel: 'vapi', call: CALL_ID } } });
+  await ask({});
+  assert.equal(gateway.approvals.length, 2);
+  for (const decision of gateway.approvals) {
+    assert.equal(decision.answer, 'deny');
+    assert.equal(decision.reason, 'undeliverable');
+  }
+});
+
+test('a turn the line did not start, like a background task\'s result, is said through the control URL, or streamed into a turn that is open', async () => {
+  const { port, gateway, fetch } = await start({ gateway: scriptedGateway({ autoReply: 'On it.' }) });
+  await postLlm(port, llmRequest(greeted(user('Run the audit in the background.'))));
+  await gateway.speak(SESSION, 'The audit finished with no findings.');
+  await gateway.bus.emit({ type: 'session.completed', sessionId: SESSION });
+  await until(() => controlSays(fetch).length === 1, 'the control say');
+  assert.equal(controlSays(fetch)[0].content, 'The audit finished with no findings.');
+
+  const slow = scriptedGateway();
+  const second = await start({ gateway: slow });
+  const call = openLlm(second.port, llmRequest(greeted(user('Anything else?'))));
+  await until(() => slow.started.length === 1, 'the dispatch');
+  await slow.speak(SESSION, 'Another task is done. ');
+  await until(() => call.text() === 'Another task is done.', 'the streamed result');
+  await slow.finish(slow.started[0], 'Nothing else.');
+  assert.equal(spokenText((await call.done).text), 'Another task is done. Nothing else.');
+  assert.equal(controlSays(second.fetch).length, 0);
+});
+
+test('a failed turn is answered with a short apology', async () => {
+  const { port, gateway } = await start();
+  const call = openLlm(port, llmRequest(greeted(user('Do the thing.'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  await gateway.fail(gateway.started[0]);
+  assert.equal(spokenText((await call.done).text), TURN_FAILED);
+});
+
+test('a turn with no new words from the caller dispatches nothing', async () => {
+  const { port, gateway } = await start();
+  const response = await postLlm(port, llmRequest([said('Hi.')]));
+  assert.equal(response.status, 200);
+  assert.equal(spokenText(response.text), '');
+  assert.equal(gateway.dispatched.length, 0);
+});
+
+test('stop ends open streams and unsubscribes from the bus', async () => {
+  const { adapter, port, gateway } = await start();
+  const call = openLlm(port, llmRequest(greeted(user('Long one.'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  await adapter.stop();
+  running.splice(running.indexOf(adapter), 1);
+  await call.done;
+  await gateway.bus.emit({ type: 'tool.approval-requested', sessionId: 's', agentId: 'blair', requestId: 'late', call: { id: 'c', toolName: 'x', input: {} }, risk: 'safe', metadata: { channel: 'vapi' } });
+  assert.equal(gateway.approvals.length, 0);
+});

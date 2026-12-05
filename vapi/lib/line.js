@@ -1,0 +1,367 @@
+import { createHash } from 'node:crypto';
+import { isVapiControlUrl, sayOnCall } from './control.js';
+import { openReply } from './speech.js';
+import { createSpeakable } from './speakable.js';
+import { isStopPhrase } from './stop.js';
+import { turnFailureFor, turnReplyFor } from './turns.js';
+
+/**
+ * The agent's side of each call: caller turns in, the agent's words out.
+ *
+ * Every caller turn that gets past the request checks is dispatched into
+ * the call's session (`vapi:<agent>:<call id>`) with an idempotency key from
+ * the call, the turn's position and its words, so a request Vapi sends
+ * again never runs a second turn. The dispatch opts into merged turns:
+ * speech while a turn runs joins it, or the one after it.
+ *
+ * What the agent says reaches the caller by one rule, whoever started the
+ * turn: the call's text, read off the bus and made speakable a sentence at
+ * a time, goes to the model request that holds the line. A new request
+ * takes the line over (Vapi has given up on the old one). With no request
+ * holding it:
+ * - after a handoff, or for a turn nobody here started (a background
+ *   task's result), the words are kept and said through the call's
+ *   control URL when the turn ends;
+ * - after the caller talked over the reply (Vapi closed the request), the
+ *   rest of that turn stays in the session, unsaid.
+ *
+ * A request that holds the line hears a filler after `fillerAfterSeconds`
+ * of silence and hands off after `handOffAfterSeconds` without a word from
+ * the agent, so Vapi never times out waiting. A turn that is only a stop
+ * phrase aborts the session's turns and tasks instead of being dispatched.
+ * No approval can be given on a call: one asked from a call's session is
+ * denied as undeliverable.
+ */
+
+export const FILLER = 'One moment.';
+export const HANDOFF = "I'm working on that and I'll tell you when it's done.";
+export const STOPPED = "Okay, I've stopped.";
+export const NOTHING_TO_STOP = 'Okay.';
+export const TURN_FAILED = "Sorry, I couldn't finish that.";
+export const RESTARTING = "I'm restarting. Please call back in a minute.";
+export const SHUTTING_DOWN = "I'm shutting down, so I can't answer that now.";
+/** Calls remembered at once; the oldest without an open request is forgotten first. */
+export const CALL_LIMIT = 200;
+
+export const sessionIdFor = (agentId, callId) => `vapi:${agentId}:${callId}`;
+
+/** The last four digits only: enough to tell callers apart, not to dial them. */
+export const masked = (number) => (typeof number === 'string' && number.length > 4 ? `…${number.slice(-4)}` : 'an unknown number');
+
+const textOf = (content) => {
+  if (typeof content === 'string') {
+    return content;
+  }
+  if (Array.isArray(content)) {
+    return content.map((part) => (part && typeof part.text === 'string' ? part.text : '')).join('\n');
+  }
+  return '';
+};
+
+/** The note the call's first dispatch starts with: the plugin's words, not the caller's. */
+export const callNote = ({ caller, greeting }) => [
+  `(A phone call, through Vapi, from the caller on this line's allow list: the number ending ${masked(caller).replace('…', '')}.`,
+  'Their speech reaches you as text, so expect transcription slips, and your reply is spoken aloud.',
+  'Answer in short spoken sentences, with no markdown, lists, links or code. If something needs a link, code or a file, send it to a text channel with message.send and say that you did.',
+  'For work that takes more than a few seconds, start it as a background task if you can and say you will report back.',
+  'Nothing can be approved on a call: a tool that needs approval is denied.',
+  ...(greeting ? [`You have already greeted them with: "${greeting}"`] : []),
+].join(' ') + ')';
+
+/**
+ * The caller's new words in a request: the user messages after the agent
+ * last spoke and after the last turn dispatched for this call, past `after`
+ * (where the passcode gate let the call through). `index` is the last user
+ * message's position, which with the words makes the turn's key.
+ */
+const newWords = (messages, after, heard) => {
+  let lastAssistant = -1;
+  let lastUser = -1;
+  messages.forEach((message, index) => {
+    if (index < after) return;
+    if (message?.role === 'assistant') lastAssistant = index;
+    if (message?.role === 'user') lastUser = index;
+  });
+  if (lastUser < 0 || lastUser < lastAssistant) {
+    return { index: lastUser, words: [] };
+  }
+  const start = Math.max(after, lastAssistant + 1, heard + 1);
+  const words = messages
+    .slice(start, lastUser + 1)
+    .filter((message) => message?.role === 'user')
+    .map((message) => textOf(message.content).trim())
+    .filter((text) => text.length > 0);
+  return { index: lastUser, words, lastText: textOf(messages[lastUser].content).trim() };
+};
+
+/** What a caller message gained since it was dispatched, when Vapi resends it longer. */
+const added = (now, before) => (now.startsWith(before) ? now.slice(before.length).trim() : now);
+
+export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {} }) => {
+  const calls = new Map(); // sessionId -> call state
+  const saying = new Set();
+  let stopped = false;
+
+  const callFor = ({ agent, callId, caller }) => {
+    const sessionId = sessionIdFor(agent.id, callId);
+    let call = calls.get(sessionId);
+    if (!call) {
+      call = {
+        agent,
+        callId,
+        caller,
+        sessionId,
+        controlUrl: undefined,
+        heard: -1,
+        last: undefined,
+        introduced: false,
+        hold: undefined,
+        dropping: false,
+        owed: [],
+        speech: createSpeakable(),
+        streamed: false,
+      };
+      calls.set(sessionId, call);
+      if (calls.size > CALL_LIMIT) {
+        const idle = [...calls.values()].find((other) => other !== call && other.hold === undefined);
+        if (idle) calls.delete(idle.sessionId);
+      }
+    }
+    return call;
+  };
+
+  const clearTimers = (hold) => {
+    clearTimeout(hold.filler);
+    clearTimeout(hold.handoff);
+  };
+
+  /** Ends a request's answer; the line is free unless a newer request holds it. */
+  const release = (call, hold) => {
+    clearTimers(hold);
+    hold.reply.end();
+    if (call.hold === hold) {
+      call.hold = undefined;
+    }
+  };
+
+  const armHandoff = (call, hold) => {
+    clearTimeout(hold.handoff);
+    hold.handoff = setTimeout(() => {
+      if (call.hold !== hold) return;
+      hold.reply.write(HANDOFF);
+      log(`vapi: call ${call.callId} to ${call.agent.id} handed off after ${call.agent.handOffAfterSeconds}s without a word; the rest is said through the control URL.`);
+      release(call, hold);
+    }, call.agent.handOffAfterSeconds * 1000);
+  };
+
+  /** Says owed words through the control URL; they stay in the session if that fails. */
+  const sayLater = (call) => {
+    if (call.owed.length === 0) return;
+    const content = call.owed.join(' ');
+    call.owed = [];
+    const said = sayOnCall({ fetch, controlUrl: call.controlUrl, publicKey: call.agent.secrets.publicKey, content }).then((why) => {
+      if (why !== undefined) {
+        warn(`vapi: could not say the end of a turn on call ${call.callId} to ${call.agent.id} (${why}). It stays in the session.`);
+      }
+    });
+    saying.add(said);
+    said.finally(() => saying.delete(said));
+  };
+
+  /** Words for the caller: to the request holding the line, kept for later, or dropped after an interruption. */
+  const deliver = (call, sentences) => {
+    for (const sentence of sentences) {
+      if (call.hold && call.hold.reply.write(sentence)) {
+        armHandoff(call, call.hold);
+      } else if (!call.dropping) {
+        call.owed.push(sentence);
+      }
+    }
+  };
+
+  /** A request takes the line: an older one is ended, and words owed are said first. */
+  const holdLine = (call, response, stream, { timed = true } = {}) => {
+    if (call.hold) {
+      release(call, call.hold);
+    }
+    const hold = { reply: openReply(response, { stream }) };
+    call.hold = hold;
+    call.dropping = false;
+    response.on('close', () => {
+      if (!hold.reply.ended && call.hold === hold) {
+        // Vapi gave up on this request: the caller talked over the reply.
+        // The turn goes on; what it says from here stays in the session.
+        clearTimers(hold);
+        call.hold = undefined;
+        call.dropping = true;
+      }
+    });
+    const owed = call.owed;
+    call.owed = [];
+    for (const sentence of owed) hold.reply.write(sentence);
+    if (timed) {
+      if (stream && call.agent.fillerAfterSeconds > 0) {
+        hold.filler = setTimeout(() => {
+          if (call.hold === hold && !hold.reply.spoke) hold.reply.write(FILLER);
+        }, call.agent.fillerAfterSeconds * 1000);
+      }
+      armHandoff(call, hold);
+    }
+    return hold;
+  };
+
+  const stopCall = (call, response, stream) => {
+    const reason = 'Stopped by the caller on the phone.';
+    const turns = gateway.abortTurns?.(call.sessionId, reason) ?? 0;
+    const tasks = gateway.stopTasks?.(call.sessionId, `vapi caller ${masked(call.caller)}`)?.open ?? 0;
+    call.speech.discard();
+    call.owed = [];
+    const hold = holdLine(call, response, stream, { timed: false });
+    hold.reply.write(turns + tasks > 0 ? STOPPED : NOTHING_TO_STOP);
+    release(call, hold);
+    // What the stopped turn still says is not for the caller.
+    call.dropping = turns > 0;
+    log(`vapi: the caller stopped ${turns} turn(s) and ${tasks} task(s) on call ${call.callId} to ${call.agent.id}.`);
+  };
+
+  /** One caller turn, after the request checks. Ends `response` when its answer is done. */
+  const turn = async ({ agent, callId, caller, controlUrl, messages, after, stream, response }) => {
+    const call = callFor({ agent, callId, caller });
+    if (isVapiControlUrl(controlUrl)) {
+      call.controlUrl = controlUrl;
+    }
+    const { index, words, lastText } = newWords(messages, after, call.heard);
+    if (words.length === 0 && call.last?.index === index && lastText !== call.last.lastText && added(lastText, call.last.lastText).length > 0) {
+      // The caller's last message grew after its turn went out: the new part is a turn of its own.
+      words.push(added(lastText, call.last.lastText));
+    }
+    let dispatch;
+    if (words.length > 0) {
+      const spoken = words.join('\n');
+      call.heard = index;
+      if (isStopPhrase(spoken)) {
+        stopCall(call, response, stream);
+        return;
+      }
+      const key = `vapi:${callId}:${index}:${createHash('sha256').update(spoken).digest('hex').slice(0, 16)}`;
+      const userMessage = call.introduced ? spoken : `${callNote({ caller, greeting: agent.firstMessage })}\n\n${spoken}`;
+      call.introduced = true;
+      dispatch = { key, userMessage };
+      call.last = { index, lastText, ...dispatch };
+    } else if (call.last && call.last.index === index) {
+      // The same request again: its turn is live or done, and the gateway says which.
+      dispatch = call.last;
+    } else {
+      const hold = holdLine(call, response, stream, { timed: false });
+      release(call, hold);
+      return;
+    }
+
+    const hold = holdLine(call, response, stream);
+    let repeat;
+    let session;
+    let failure;
+    try {
+      session = await gateway.dispatch({
+        sessionId: call.sessionId,
+        agentId: agent.id,
+        userMessage: dispatch.userMessage,
+        metadata: { channel: 'vapi', call: callId, senderTrust: 'user', conversation: { kind: 'direct' } },
+        idempotencyKey: dispatch.key,
+        onRepeat: (kind) => {
+          repeat = kind;
+        },
+        onAbsorbed: () => {},
+      });
+    } catch (error) {
+      failure = error;
+    }
+    if (call.hold !== hold) {
+      // Handed off, talked over, or taken by a newer request: not this one's to answer.
+      return;
+    }
+    deliver(call, call.speech.flush());
+    if (failure !== undefined) {
+      const stopping = failure?.name === 'GatewayStoppingError';
+      if (!stopping) {
+        warn(`vapi: a turn on call ${callId} to ${agent.id} failed: ${failure instanceof Error ? failure.message : String(failure)}`);
+      }
+      hold.reply.write(stopping ? (failure.restarting === true ? RESTARTING : SHUTTING_DOWN) : TURN_FAILED);
+    } else if (repeat === 'finished') {
+      const speech = createSpeakable();
+      const reply = turnReplyFor(session, dispatch.key);
+      for (const sentence of [...speech.push(reply ?? ''), ...speech.flush()]) hold.reply.write(sentence);
+    } else if (turnFailureFor(session, dispatch.key) !== undefined) {
+      hold.reply.write(TURN_FAILED);
+    }
+    release(call, hold);
+  };
+
+  /** A turn on a call's session ended: what it still held is said, or let go after an interruption. */
+  const turnEnded = (call) => {
+    deliver(call, call.speech.flush());
+    call.streamed = false;
+    if (call.dropping) {
+      call.dropping = false;
+      call.owed = [];
+      return;
+    }
+    if (!call.hold) {
+      sayLater(call);
+    }
+  };
+
+  const denyApproval = (event) => {
+    const fromCall = event.metadata?.channel === 'vapi' || event.delegatedFrom?.metadata?.channel === 'vapi';
+    if (!fromCall) return;
+    warn(`vapi: ${event.agentId} asked to run ${event.call?.toolName ?? 'a tool'} that needs approval on a call. Nobody can approve on a phone, so it was denied.`);
+    gateway.resolveApproval({ requestId: event.requestId, answer: 'deny', reason: 'undeliverable' });
+  };
+
+  const onEvent = (event) => {
+    if (stopped || !event) return;
+    if (event.type === 'tool.approval-requested') {
+      denyApproval(event);
+      return;
+    }
+    const call = typeof event.sessionId === 'string' ? calls.get(event.sessionId) : undefined;
+    if (!call) return;
+    switch (event.type) {
+      case 'provider.delta':
+        if (event.delta?.type === 'text') {
+          call.streamed = true;
+          deliver(call, call.speech.push(event.delta.text));
+        } else if (event.delta?.type === 'reset') {
+          // A provider abandoned this response: what was said is said, the rest goes.
+          call.speech.discard();
+          call.streamed = false;
+        }
+        return;
+      case 'provider.response':
+        if (!call.streamed) {
+          const text = (event.parts ?? []).filter((part) => part?.type === 'text').map((part) => part.text).join('');
+          deliver(call, call.speech.push(text));
+        }
+        deliver(call, call.speech.flush());
+        call.streamed = false;
+        return;
+      case 'session.completed':
+      case 'session.failed':
+        turnEnded(call);
+        return;
+      default:
+    }
+  };
+
+  return {
+    turn,
+    onEvent,
+    async stop() {
+      stopped = true;
+      for (const call of calls.values()) {
+        if (call.hold) release(call, call.hold);
+      }
+      await Promise.allSettled([...saying]);
+    },
+  };
+};

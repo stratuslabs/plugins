@@ -201,6 +201,42 @@ test('a spoken stop aborts the call\'s turn and tasks, is not dispatched, and wh
   assert.equal(controlSays(fetch).length, 0);
 });
 
+test('a turn that fails after its handoff is apologized for through the control URL', async () => {
+  const { port, gateway, fetch } = await start({ timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.1 } });
+  const call = openLlm(port, llmRequest(greeted(user('Deploy the fix.'))));
+  assert.equal(spokenText((await call.done).text), HANDOFF);
+  await gateway.fail(gateway.started[0]);
+  await until(() => controlSays(fetch).length === 1, 'the apology');
+  assert.equal(controlSays(fetch)[0].content, TURN_FAILED);
+});
+
+test('a turn stopped after its handoff gets no apology', async () => {
+  const { port, gateway, fetch } = await start({ timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.1 } });
+  const call = openLlm(port, llmRequest(greeted(user('Deploy the fix.'))));
+  await call.done;
+  const stop = await postLlm(port, llmRequest(greeted(user('Deploy the fix.'), said(HANDOFF), user('stop'))));
+  assert.equal(spokenText(stop.text), STOPPED);
+  await gateway.fail(gateway.started[0], 'Stopped by the caller.');
+  await tick(30);
+  assert.equal(controlSays(fetch).length, 0);
+});
+
+test('a stop that only stopped background tasks drops what the call says until that turn ends', async () => {
+  const gateway = scriptedGateway();
+  gateway.abortTurns = () => 0;
+  gateway.stopTasks = (sessionId, stoppedBy) => {
+    gateway.stoppedTasks.push({ sessionId, stoppedBy });
+    return { open: 1, stopped: Promise.resolve(['task-1']) };
+  };
+  const { port, fetch } = await start({ gateway });
+  const stop = await postLlm(port, llmRequest(greeted(user('Stop.'))));
+  assert.equal(spokenText(stop.text), STOPPED);
+  await gateway.speak(SESSION, 'The audit task was cancelled.');
+  await gateway.bus.emit({ type: 'session.completed', sessionId: SESSION });
+  await tick(30);
+  assert.equal(controlSays(fetch).length, 0);
+});
+
 test('a stop with nothing running just says okay', async () => {
   const gateway = scriptedGateway();
   gateway.abortTurns = (sessionId, reason) => {

@@ -120,6 +120,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {} }) 
         owed: [],
         speech: createSpeakable(),
         streamed: false,
+        stops: 0,
       };
       calls.set(sessionId, call);
       if (calls.size > CALL_LIMIT) {
@@ -148,6 +149,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {} }) 
     clearTimeout(hold.handoff);
     hold.handoff = setTimeout(() => {
       if (call.hold !== hold) return;
+      hold.handedOff = true;
       hold.reply.write(HANDOFF);
       log(`vapi: call ${call.callId} to ${call.agent.id} handed off after ${call.agent.handOffAfterSeconds}s without a word; the rest is said through the control URL.`);
       release(call, hold);
@@ -214,13 +216,14 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {} }) 
     const reason = 'Stopped by the caller on the phone.';
     const turns = gateway.abortTurns?.(call.sessionId, reason) ?? 0;
     const tasks = gateway.stopTasks?.(call.sessionId, `vapi caller ${masked(call.caller)}`)?.open ?? 0;
+    call.stops += 1;
     call.speech.discard();
     call.owed = [];
     const hold = holdLine(call, response, stream, { timed: false });
     hold.reply.write(turns + tasks > 0 ? STOPPED : NOTHING_TO_STOP);
     release(call, hold);
-    // What the stopped turn still says is not for the caller.
-    call.dropping = turns > 0;
+    // What the stopped turn, or a stopped task's notice, still says is not for the caller.
+    call.dropping = turns + tasks > 0;
     log(`vapi: the caller stopped ${turns} turn(s) and ${tasks} task(s) on call ${call.callId} to ${call.agent.id}.`);
   };
 
@@ -258,6 +261,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {} }) 
     }
 
     const hold = holdLine(call, response, stream);
+    const stops = call.stops;
     let repeat;
     let session;
     let failure;
@@ -276,8 +280,15 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {} }) 
     } catch (error) {
       failure = error;
     }
+    const failed = failure !== undefined || (repeat !== 'finished' && turnFailureFor(session, dispatch.key) !== undefined);
     if (call.hold !== hold) {
-      // Handed off, talked over, or taken by a newer request: not this one's to answer.
+      // Handed off, talked over, or taken by a newer request: not this one's to
+      // answer. A caller told it would hear back hears a failure too, unless
+      // they stopped it.
+      if (hold.handedOff && failed && call.stops === stops) {
+        deliver(call, [TURN_FAILED]);
+        if (!call.hold) sayLater(call);
+      }
       return;
     }
     deliver(call, call.speech.flush());
@@ -291,7 +302,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {} }) 
       const speech = createSpeakable();
       const reply = turnReplyFor(session, dispatch.key);
       for (const sentence of [...speech.push(reply ?? ''), ...speech.flush()]) hold.reply.write(sentence);
-    } else if (turnFailureFor(session, dispatch.key) !== undefined) {
+    } else if (failed) {
       hold.reply.write(TURN_FAILED);
     }
     release(call, hold);

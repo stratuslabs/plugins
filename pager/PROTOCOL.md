@@ -207,7 +207,10 @@ nothing cached, the agent has no bitmaps.
 
 **Conversion.** The reference pipeline:
 
-1. Flatten any alpha onto black (onto white for `epaperAvatar`).
+1. Flatten any alpha onto black (onto white for `epaperAvatar`). With
+   `avatarTuning.background: "white"`, a cut-out's transparent parts end on
+   white paper instead: the subject alone sets the auto-contrast, and the
+   transparency becomes paper after the tone steps, before dithering.
 2. Crop to a square centred on `focus` (fractions of width and height,
    default `[0.5, 0.4]`). The side is `min(w, h) / zoom`, kept inside the
    image. `zoom` is `zoom` (default 1.0) above 64 px and `smallZoom`

@@ -45,7 +45,7 @@ const PER_AGENT_ONLY = ['epaperAvatar', 'avatar', 'avatarTuning', 'voice'];
 const STT_PROVIDERS = ['local', 'openai', 'fake'];
 const TTS_PROVIDERS = ['local', 'openai', 'fake'];
 
-export const DEFAULT_TUNING = Object.freeze({ black: 50, gamma: 0.8, focus: [0.5, 0.4], zoom: 1, smallZoom: 1.8 });
+export const DEFAULT_TUNING = Object.freeze({ black: 50, gamma: 0.8, focus: [0.5, 0.4], zoom: 1, smallZoom: 1.8, background: 'black' });
 
 const fail = (message) => {
   throw new Error(`plugin-pager: ${message}`);
@@ -105,7 +105,7 @@ export const parseTuning = (value, where) => {
   if (!isObject(value)) {
     fail(`${where} must be an object.`);
   }
-  const known = new Set(['black', 'gamma', 'focus', 'zoom', 'smallZoom']);
+  const known = new Set(['black', 'gamma', 'focus', 'zoom', 'smallZoom', 'background']);
   for (const key of Object.keys(value)) {
     if (!known.has(key)) {
       fail(`${where} has no setting named ${JSON.stringify(key)}.`);
@@ -116,6 +116,12 @@ export const parseTuning = (value, where) => {
   if (value.gamma !== undefined) tuning.gamma = number(value.gamma, `${where}.gamma`, { min: 0, max: 10, exclusiveMin: true });
   if (value.zoom !== undefined) tuning.zoom = number(value.zoom, `${where}.zoom`, { min: 1, max: 10 });
   if (value.smallZoom !== undefined) tuning.smallZoom = number(value.smallZoom, `${where}.smallZoom`, { min: 1, max: 10 });
+  if (value.background !== undefined) {
+    if (value.background !== 'black' && value.background !== 'white') {
+      fail(`${where}.background must be "black" or "white"; got ${JSON.stringify(value.background)}.`);
+    }
+    tuning.background = value.background;
+  }
   if (value.focus !== undefined) {
     if (!Array.isArray(value.focus) || value.focus.length !== 2) {
       fail(`${where}.focus must be [x, y], each a fraction from 0 to 1.`);

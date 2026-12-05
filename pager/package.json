@@ -207,6 +207,13 @@
             },
             "smallZoom": {
               "type": "number"
+            },
+            "background": {
+              "type": "string",
+              "enum": [
+                "black",
+                "white"
+              ]
             }
           },
           "additionalProperties": false

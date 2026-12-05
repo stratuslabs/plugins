@@ -6,7 +6,7 @@
  *   SHA-256. The token is not stored anywhere.
  *
  * pager-setup avatar <file-or-url> [--size 128] [--black 50] [--gamma 0.8]
- *   [--focus 0.5,0.4] [--zoom 1.0] [--small-zoom 1.8] [--epaper] --out preview.png
+ *   [--focus 0.5,0.4] [--zoom 1.0] [--small-zoom 1.8] [--background white] [--epaper] --out preview.png
  *   Converts an image the way the plugin does and writes the 1-bit result,
  *   scaled up, as dark ink on light grey paper, so an avatar can be tuned
  *   without a device. --epaper treats the image as art drawn for e-paper.
@@ -21,7 +21,7 @@ import { tokenHash } from '../lib/server.js';
 
 const USAGE = `Usage:
   pager-setup token <deviceId>
-  pager-setup avatar <file-or-url> [--size 128] [--black 50] [--gamma 0.8] [--focus 0.5,0.4] [--zoom 1.0] [--small-zoom 1.8] [--epaper] --out preview.png`;
+  pager-setup avatar <file-or-url> [--size 128] [--black 50] [--gamma 0.8] [--focus 0.5,0.4] [--zoom 1.0] [--small-zoom 1.8] [--background white] [--epaper] --out preview.png`;
 
 const die = (message) => {
   process.stderr.write(`pager-setup: ${message}\n`);
@@ -63,6 +63,7 @@ const avatar = async (args) => {
       case '--zoom': tuning.zoom = num(); break;
       case '--small-zoom': tuning.smallZoom = num(); break;
       case '--focus': tuning.focus = value().split(',').map(Number); break;
+      case '--background': tuning.background = value(); break;
       case '--epaper': options.epaper = true; break;
       case '--out': options.out = value(); break;
       default:

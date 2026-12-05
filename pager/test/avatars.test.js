@@ -108,6 +108,15 @@ test('a color avatar: alpha onto black, only sizes up to 200, each packed', asyn
   assert.equal(bit(packed, 40, 20, 18), false, 'the disc stays white');
 });
 
+test('a cut-out with background white sits on paper instead of ink', async () => {
+  const source = await png(100, 100, (x, y) => ((x - 50) ** 2 + (y - 45) ** 2 < 500 ? [40, 40, 40, 255] : [0, 0, 0, 0]));
+  const dark = (await convertAvatar(source, { kind: 'color', sizes: [40], tuning: DEFAULT_TUNING })).get(40);
+  const light = (await convertAvatar(source, { kind: 'color', sizes: [40], tuning: { ...DEFAULT_TUNING, background: 'white' } })).get(40);
+  assert.equal(bit(dark, 40, 0, 0), true, 'the default: transparency is ink');
+  assert.equal(bit(light, 40, 0, 0), false, 'white: transparency is paper');
+  assert.equal(bit(light, 40, 20, 18), true, 'the dark subject is still ink');
+});
+
 test('an e-paper avatar at 200: alpha onto white, a 2x export box-downscaled, thresholded without dithering', async () => {
   // Left half ink, right half paper, top 40 rows transparent.
   const source = await png(400, 400, (x, y) => (y < 40 ? [0, 0, 0, 0] : x < 200 ? [0, 0, 0, 255] : [255, 255, 255, 255]));

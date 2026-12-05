@@ -10,7 +10,8 @@
  *   thresholded at 128, undithered; an exact integer upscale of 200x200 is
  *   box-downscaled first. Sizes below 200 go through the color pipeline
  *   from the crop on.
- * - `color`: any image, through the reference pipeline: alpha onto black,
+ * - `color`: any image, through the reference pipeline: alpha onto black
+ *   (with `background: "white"`, a cut-out's transparency ends on paper),
  *   a square crop around `focus`, Rec. 601 gray, Lanczos resize,
  *   auto-contrast cutting 1% at each end, levels at `black`, gamma, and
  *   Atkinson dithering at 128.
@@ -55,14 +56,19 @@ export const cropBox = (width, height, focus, zoom) => {
 /**
  * Auto-contrast cutting `cutoff` percent of pixels at each end of the
  * histogram, the way PIL's `ImageOps.autocontrast(cutoff=1)` does, then
- * stretching what is left to 0-255. A flat image is left alone.
+ * stretching what is left to 0-255. A flat image is left alone. With
+ * `counted`, only the pixels it says yes to make the histogram (a cut-out's
+ * subject, not its transparent backdrop); the stretch applies to all.
  */
-export const autoContrast = (values, cutoff = 1) => {
+export const autoContrast = (values, cutoff = 1, counted = () => true) => {
   const histogram = new Array(256).fill(0);
-  for (const value of values) {
+  let total = 0;
+  values.forEach((value, index) => {
+    if (!counted(index)) return;
     histogram[Math.max(0, Math.min(255, Math.round(value)))] += 1;
-  }
-  const cut = Math.floor((values.length * cutoff) / 100);
+    total += 1;
+  });
+  const cut = Math.floor((total * cutoff) / 100);
   let remaining = cut;
   for (let level = 0; level < 256 && remaining > 0; level += 1) {
     const taken = Math.min(histogram[level], remaining);
@@ -155,9 +161,20 @@ export const pack = (ink, width, height) => {
   return out;
 };
 
-/** Steps 4 to 7 on gray floats: auto-contrast, levels, gamma, Atkinson. */
-export const toneAndDither = (gray, size, tuning) =>
-  atkinson(gamma(levels(autoContrast(gray, 1), tuning.black), tuning.gamma), size, size, 128);
+/** Steps 4 to 6 on gray floats: auto-contrast (over `counted` pixels), levels, gamma. */
+export const tone = (gray, tuning, counted) => gamma(levels(autoContrast(gray, 1, counted), tuning.black), tuning.gamma);
+
+/** Steps 4 to 7: the tone steps, then Atkinson. */
+export const toneAndDither = (gray, size, tuning) => atkinson(tone(gray, tuning), size, size, 128);
+
+/**
+ * Transparency made paper after toning: each pixel moves toward white by
+ * how transparent it is.
+ */
+export const ontoPaper = (toned, alpha) => Float64Array.from(toned, (value, index) => {
+  const opacity = Math.max(0, Math.min(255, alpha[index])) / 255;
+  return value * opacity + 255 * (1 - opacity);
+});
 
 /**
  * The source decoded once: oriented, its first frame, alpha flattened onto
@@ -174,6 +191,17 @@ export const decode = async (source, background) => {
   return { data, width: info.width, height: info.height, channels: info.channels };
 };
 
+/** The source's alpha channel alone (255 where it has none), oriented like `decode`. */
+export const decodeAlpha = async (source) => {
+  const { data, info } = await sharp(source, { pages: 1, limitInputPixels: MAX_INPUT_PIXELS })
+    .autoOrient()
+    .ensureAlpha()
+    .extractChannel(3)
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height, channels: 1 };
+};
+
 /** Steps 2 and 3: the crop, then a Lanczos resize to `size`, as gray floats. */
 export const cropAndResize = async (image, size, tuning) => {
   const box = cropBox(image.width, image.height, tuning.focus, zoomFor(size, tuning));
@@ -185,8 +213,21 @@ export const cropAndResize = async (image, size, tuning) => {
   return luma(data, info.channels);
 };
 
-/** The color pipeline for one size, from a decoded image. */
-const colorBitmap = async (image, size, tuning) => pack(toneAndDither(await cropAndResize(image, size, tuning), size, tuning), size, size);
+/**
+ * The color pipeline for one size, from a decoded image; with `alpha`, its
+ * transparent parts end on paper instead of ink.
+ */
+const colorBitmap = async (image, size, tuning, alpha) => {
+  const gray = await cropAndResize(image, size, tuning);
+  if (!alpha) {
+    return pack(toneAndDither(gray, size, tuning), size, size);
+  }
+  // The subject is toned on its own, so its range sets the contrast and
+  // not the backdrop it was cut from; then the backdrop becomes paper.
+  const opacity = await cropAndResize(alpha, size, tuning);
+  const toned = ontoPaper(tone(gray, tuning, (index) => opacity[index] >= 128), opacity);
+  return pack(atkinson(toned, size, size, 128), size, size);
+};
 
 /**
  * Bitmaps for each size, packed. `kind` is `epaper` or `color`. Sizes above
@@ -215,9 +256,12 @@ export const convertAvatar = async (source, { kind, sizes, tuning }) => {
     }
     return bitmaps;
   }
+  // Transparency is the background: ink by default, so a dark backdrop and
+  // a cut-out read alike, or paper when the operator asks for white.
   const image = await decode(source, '#000000');
+  const alpha = tuning.background === 'white' ? await decodeAlpha(source) : undefined;
   for (const size of wanted) {
-    bitmaps.set(size, await colorBitmap(image, size, tuning));
+    bitmaps.set(size, await colorBitmap(image, size, tuning, alpha));
   }
   return bitmaps;
 };

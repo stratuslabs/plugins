@@ -107,7 +107,7 @@ Wi-Fi).
 | `alerts.queueLimit` | 50 | Unacknowledged alerts kept per device; the oldest go first. |
 | `agents.<id>.epaperAvatar` | none | 1-bit art drawn for e-paper, ideally 200×200. URL or absolute path. |
 | `agents.<id>.avatar` | none | Any image, converted for e-paper. Used when there is no `epaperAvatar`. |
-| `agents.<id>.avatarTuning` | `black 50, gamma 0.8, focus [0.5, 0.4], zoom 1, smallZoom 1.8` | See Avatars in PROTOCOL.md. |
+| `agents.<id>.avatarTuning` | `black 50, gamma 0.8, focus [0.5, 0.4], zoom 1, smallZoom 1.8, background black` | See Avatars in PROTOCOL.md. `background: "white"` puts a cut-out (a PNG with a transparent background) on a white page instead of solid ink. |
 | `agents.<id>.voice` | the system's | A `say` voice (`say -v '?'` lists them) or an OpenAI voice. |
 
 ### OpenAI speech
@@ -142,6 +142,9 @@ pager-setup avatar ~/avatars/blair-epaper.png --epaper --size 200 --out preview.
 ```
 
 The preview is what the device will draw, scaled up, as ink on grey paper.
+
+For a white background, cut the subject out first (on a Mac, Finder's
+Quick Actions > Remove Background), then preview with `--background white`.
 
 ## Try it without a device
 

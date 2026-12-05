@@ -65,6 +65,7 @@ test('mistakes name the setting', () => {
   refuses(base({ agents: { blair: { avatarTuning: { black: 300 } } } }), /avatarTuning.black must be a number from 0 to 254/);
   refuses(base({ agents: { blair: { avatarTuning: { focus: [2, 0] } } } }), /focus\[0\] must be a number from 0 to 1/);
   refuses(base({ agents: { blair: { avatarTuning: { gamma: 0 } } } }), /gamma must be a number above 0/);
+  refuses(base({ agents: { blair: { avatarTuning: { background: 'grey' } } } }), /avatarTuning.background must be "black" or "white"/);
   refuses(base({ listen: { port: 70000 } }), /listen.port must be a port number/);
   refuses(base({ alerts: { queueLimit: 0 } }), /alerts.queueLimit must be a whole number from 1 to 1000/);
   refuses(base({ speech: { stt: { provider: 'cloud' } } }), /speech.stt.provider must be one of local, openai, fake/);

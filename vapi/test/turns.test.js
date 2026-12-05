@@ -201,13 +201,14 @@ test('a spoken stop aborts the call\'s turn and tasks, is not dispatched, and wh
   assert.equal(controlSays(fetch).length, 0);
 });
 
-test('a turn that fails after its handoff is apologized for through the control URL', async () => {
-  const { port, gateway, fetch } = await start({ timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.1 } });
+test('a turn that fails after its handoff is apologized for through the control URL, and the failure is logged', async () => {
+  const { port, gateway, fetch, logs } = await start({ timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.1 } });
   const call = openLlm(port, llmRequest(greeted(user('Deploy the fix.'))));
   assert.equal(spokenText((await call.done).text), HANDOFF);
-  await gateway.fail(gateway.started[0]);
+  await gateway.fail(gateway.started[0], 'The provider is overloaded.');
   await until(() => controlSays(fetch).length === 1, 'the apology');
   assert.equal(controlSays(fetch)[0].content, TURN_FAILED);
+  assert.ok(logs.some((line) => line.includes(`a turn on call ${CALL_ID} to blair failed: The provider is overloaded.`)), logs.join('\n'));
 });
 
 test('a turn stopped after its handoff gets no apology', async () => {
@@ -283,6 +284,41 @@ test('past the call limit, a call whose handed-off turn is still running is not 
   await second.done;
 });
 
+test('past the call limit, calls kept while they were busy are forgotten once they settle', async () => {
+  const gateway = scriptedGateway();
+  const parsed = parseVapiConfig(baseConfig(), { blair: { ...SECRETS } });
+  Object.assign(parsed.agents.get('blair'), { fillerAfterSeconds: 0 });
+  const fetch = fakeFetch();
+  const adapter = createVapiAdapter({ ...parsed, fetch: fetch.fetch, callLimit: 1 });
+  await adapter.start(gateway);
+  running.push(adapter);
+  const { port } = adapter.address();
+  const onCall = (id, words) => {
+    const body = llmRequest(greeted(user(words)));
+    body.call = { ...body.call, id, monitor: { controlUrl: `https://phone.aws.vapi.ai/${id}/control` } };
+    return body;
+  };
+  const first = openLlm(port, onCall('call-a', 'First.'));
+  const second = openLlm(port, onCall('call-b', 'Second.'));
+  await until(() => gateway.started.length === 2, 'both dispatches');
+  await gateway.finish(gateway.started[0], 'One.');
+  await gateway.finish(gateway.started[1], 'Two.');
+  await first.done;
+  await second.done;
+  const third = openLlm(port, onCall('call-c', 'Third.'));
+  await until(() => gateway.started.length === 3, 'the third dispatch');
+  await gateway.finish(gateway.started[2], 'Three.');
+  await third.done;
+  const saidOn = (id) => fetch.calls.filter((call) => call.url === `https://phone.aws.vapi.ai/${id}/control`).length;
+  for (const id of ['call-a', 'call-b', 'call-c']) {
+    await gateway.speak(`vapi:blair:${id}`, 'A late result.');
+    await gateway.bus.emit({ type: 'session.completed', sessionId: `vapi:blair:${id}` });
+  }
+  await until(() => saidOn('call-c') === 1, 'the newest call\'s result');
+  await tick(20);
+  assert.deepEqual([saidOn('call-a'), saidOn('call-b')], [0, 0]);
+});
+
 test('an approval asked from a call is denied as undeliverable; one asked anywhere else is left alone', async () => {
   const { gateway } = await start();
   const ask = (extra) => gateway.bus.emit({ type: 'tool.approval-requested', sessionId: 's', agentId: 'blair', requestId: `r-${gateway.approvals.length}-${Math.random()}`, call: { id: 'c', toolName: 'shell.run', input: {} }, risk: 'dangerous', ...extra });
@@ -316,12 +352,13 @@ test('a turn the line did not start, like a background task\'s result, is said t
   assert.equal(controlSays(second.fetch).length, 0);
 });
 
-test('a failed turn is answered with a short apology', async () => {
-  const { port, gateway } = await start();
+test('a failed turn is answered with a short apology, and the failure is logged', async () => {
+  const { port, gateway, logs } = await start();
   const call = openLlm(port, llmRequest(greeted(user('Do the thing.'))));
   await until(() => gateway.started.length === 1, 'the dispatch');
-  await gateway.fail(gateway.started[0]);
+  await gateway.fail(gateway.started[0], 'The provider is overloaded.');
   assert.equal(spokenText((await call.done).text), TURN_FAILED);
+  assert.ok(logs.some((line) => line.includes(`a turn on call ${CALL_ID} to blair failed: The provider is overloaded.`)), logs.join('\n'));
 });
 
 test('a turn with no new words from the caller dispatches nothing', async () => {

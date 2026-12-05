@@ -12,7 +12,7 @@ afterEach(async () => {
 });
 
 /** Starts an adapter on an ephemeral loopback port, with a gateway whose every turn says "Agent says hi." */
-const start = async ({ agent = {}, secrets = {}, fetch = fakeFetch().fetch, gateway = fakeGateway() } = {}) => {
+const start = async ({ agent = {}, secrets = {}, fetch = fakeFetch().fetch, gateway = fakeGateway(), callLimit } = {}) => {
   const parsed = parseVapiConfig(baseConfig(agent), { blair: { ...SECRETS, ...secrets } });
   const logs = [];
   const adapter = createVapiAdapter({
@@ -20,6 +20,7 @@ const start = async ({ agent = {}, secrets = {}, fetch = fakeFetch().fetch, gate
     log: (line) => logs.push(line),
     warn: (line) => logs.push(line),
     fetch,
+    callLimit,
   });
   await adapter.start(gateway);
   running.push(adapter);
@@ -210,6 +211,30 @@ test(`${MAX_MISSES} wrong codes end the call through the control URL with the pu
   assert.equal(command.type, 'say');
   assert.equal(command.endCallAfterSpoken, true);
   assert.equal(turns.length, 0);
+});
+
+test('the ended-call record forgets the oldest call with the passcode record, so a forgotten call is gated and ended afresh', async () => {
+  const fetch = fakeFetch();
+  const { port } = await start({ agent: { passcode: true }, secrets: { passcode: '2468' }, fetch: fetch.fetch, callLimit: 1 });
+  const missAll = async (callId, first) => {
+    const messages = [{ role: 'assistant', content: 'code?' }];
+    let last;
+    for (let miss = 1; miss <= MAX_MISSES; miss += 1) {
+      messages.push({ role: 'user', content: `User's Keypad Entry: ${first + miss}` });
+      const body = llmRequest({ messages: [...messages] });
+      body.call.id = callId;
+      last = await postLlm(port, body);
+      messages.push({ role: 'assistant', content: 'again' });
+    }
+    return last;
+  };
+  await missAll('call-a', 1000);
+  await missAll('call-b', 2000);
+  const control = () => fetch.calls.filter((call) => call.url.endsWith('/control')).length;
+  assert.equal(control(), 2);
+  const again = await missAll('call-a', 3000);
+  assert.equal(control(), 3, 'call-a fell out of both records, so its next three misses end it again');
+  assert.equal(spokenText(again.text), '');
 });
 
 test('the public key is never sent to a control URL that is not Vapi\'s', async () => {

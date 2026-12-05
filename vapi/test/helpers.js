@@ -87,13 +87,22 @@ export const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms
  * dispatch with idempotency keys (a repeat of a live key gets `live`, of a
  * finished one `finished` and the session), a bus, abortTurns, stopTasks
  * and resolveApproval. A test drives each started turn: `speak` streams
- * text on the bus, `finish` completes it with a reply, `fail` fails it.
- * With `autoReply`, every turn says that and finishes at once.
+ * text on the bus, `finish` completes it with a reply, `fail` fails it,
+ * stamping the failure on the turn's message as core does. With
+ * `autoReply`, every turn says that and finishes at once. With `merge`, a
+ * dispatch that opts into merged turns while one runs on its session joins
+ * it the way core steers one in: its key goes on the turn's message
+ * (`absorbedKeys`), and it settles with the turn, before the turn's own
+ * caller.
  */
-export const scriptedGateway = ({ autoReply } = {}) => {
+export const scriptedGateway = ({ autoReply, merge = false } = {}) => {
   const handlers = new Set();
   const turns = new Map();
   const sessions = new Map();
+  const settle = (turn) => {
+    turn.settled = true;
+    for (const part of turn.steered ?? []) part.settled = true;
+  };
   const gateway = {
     dispatched: [],
     started: [],
@@ -121,7 +130,22 @@ export const scriptedGateway = ({ autoReply } = {}) => {
         input.onRepeat?.('finished');
         return Promise.resolve(sessions.get(input.sessionId));
       }
-      const turn = { input, settled: false };
+      const running = merge && input.onAbsorbed ? gateway.started.find((turn) => turn.input.sessionId === input.sessionId && !turn.settled) : undefined;
+      if (running) {
+        const session = sessions.get(input.sessionId);
+        const opening = session.messages.find((message) => message.idempotencyKey === running.input.idempotencyKey);
+        opening.absorbedKeys = [...(opening.absorbedKeys ?? []), input.idempotencyKey];
+        session.messages.push({ role: 'user', content: input.userMessage, steered: true });
+        const part = { input, settled: false };
+        part.promise = new Promise((resolve, reject) => {
+          part.resolve = resolve;
+          part.reject = reject;
+        });
+        running.steered.push(part);
+        turns.set(input.idempotencyKey, part);
+        return part.promise;
+      }
+      const turn = { input, settled: false, steered: [] };
       turn.promise = new Promise((resolve, reject) => {
         turn.resolve = resolve;
         turn.reject = reject;
@@ -147,8 +171,9 @@ export const scriptedGateway = ({ autoReply } = {}) => {
       const session = sessions.get(sessionId);
       if (reply) session.messages.push({ role: 'assistant', content: reply });
       session.status = 'completed';
-      turn.settled = true;
+      settle(turn);
       await gateway.bus.emit({ type: 'session.completed', sessionId });
+      for (const part of turn.steered) part.resolve(session);
       turn.resolve(session);
     },
     async fail(turn, error = 'The model failed.') {
@@ -156,8 +181,11 @@ export const scriptedGateway = ({ autoReply } = {}) => {
       const session = sessions.get(sessionId);
       session.status = 'failed';
       session.lastError = error;
-      turn.settled = true;
+      const opening = session.messages.find((message) => message.idempotencyKey === turn.input.idempotencyKey);
+      if (opening) opening.turnError = error;
+      settle(turn);
       await gateway.bus.emit({ type: 'session.failed', sessionId, error });
+      for (const part of turn.steered) part.resolve(session);
       turn.resolve(session);
     },
     abortTurns(sessionId, reason) {

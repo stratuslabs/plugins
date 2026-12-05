@@ -303,6 +303,8 @@ export const parsePagerConfig = (raw = {}, { platform = process.platform } = {})
     settings: (agentId) => agentSettings.get(agentId) ?? blank,
     /** The devices that may answer this agent's approvals: its own list, else the fleet's. */
     approversFor: (agentId) => agentSettings.get(agentId)?.approvers ?? approvers,
+    /** The agent ids that have an entry under `agents`, as written. */
+    agentEntries: [...agentSettings.keys()],
     /** The policy core's admission helpers read: device ids are this channel's sender ids. */
     senderPolicy: { principals: [...principals], admit },
   };

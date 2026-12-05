@@ -161,7 +161,7 @@ export const startPager = async ({ config = {}, gateway = fakeGateway(), speech 
     warn: (line) => warnings.push(line),
   });
   await registered.adapter.start(gateway);
-  return { plugin, adapter: registered.adapter, agents: registered.agents, gateway, speech, tokens, stateDirectory: state, warnings, url: `ws://127.0.0.1:${registered.adapter.port}/v1/device` };
+  return { plugin, adapter: registered.adapter, agents: registered.agents, gateway, speech, tokens, stateDirectory: state, warnings, logs, url: `ws://127.0.0.1:${registered.adapter.port}/v1/device` };
 };
 
 /**

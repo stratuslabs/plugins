@@ -229,5 +229,16 @@ export const createAvatars = ({ settingsFor, stateDirectory, warn = () => {}, fe
     return Object.keys(bitmaps).length > 0 ? { bitmaps, hash } : undefined;
   };
 
-  return { refresh, bitmapsFor };
+  /**
+   * What an agent's avatar is after the last refresh, for the start-up log:
+   * `e-paper art`, `image`, `none configured`, or `failed` (the warning
+   * above says why).
+   */
+  const describe = (agentId) => {
+    const entry = current.get(agentId);
+    if (entry) return entry.kind === 'epaper' ? 'e-paper art' : 'image';
+    return pick(agentId) ? 'failed' : 'none configured';
+  };
+
+  return { refresh, bitmapsFor, describe };
 };

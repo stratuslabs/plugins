@@ -240,6 +240,18 @@ test('the roster carries bitmaps for the sizes the device asked for, with the ha
   await device.close();
 });
 
+test('the start-up log says what art each agent has, and warns about an agents entry no device carries', async (t) => {
+  const image = await png(60, 60, (x) => (x < 30 ? [0, 0, 0, 255] : [255, 255, 255, 255]));
+  const pager = await startPager({
+    config: { agents: { blair: { epaperAvatar: 'https://a.example/b.png' }, Mia: { avatar: 'https://a.example/m.png' } } },
+    fetch: async () => new Response(image),
+  });
+  t.after(() => pager.adapter.stop());
+  await until(() => pager.logs.some((line) => line.startsWith('pager: avatars:')), 'the avatars line');
+  assert.ok(pager.logs.includes('pager: avatars: blair (e-paper art), scout (none configured)'), pager.logs.join('\n'));
+  assert.ok(pager.warnings.some((line) => line.startsWith('pager: agents.Mia has settings, but no device carries an agent with exactly that id on this roster (blair, scout)')), pager.warnings.join('\n'));
+});
+
 test('a slow avatar host does not hold up the start: devices connect at once and get bitmaps when they arrive', async (t) => {
   const image = await png(60, 60, (x) => (x < 30 ? [0, 0, 0, 255] : [255, 255, 255, 255]));
   const slow = () => new Promise((resolve) => setTimeout(() => resolve(new Response(image)), 400));

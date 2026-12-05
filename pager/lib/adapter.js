@@ -609,8 +609,20 @@ export const createPagerAdapter = ({
       // Avatars are fetched while devices can already connect, so a slow
       // image host never holds up the daemon's start; each connected
       // device gets its roster again once they are in.
-      const withArt = agentsCarried().some((agentId) => config.settings(agentId).epaperAvatar || config.settings(agentId).avatar);
-      track(avatars.refresh(agentsCarried()).then(() => (withArt ? sendRosters() : undefined)));
+      // An `agents` entry for an agent no device carries is a typo or a
+      // stale id (ids are exact: `mia`, not `Mia`), and its avatar would
+      // never be seen: said once, at start.
+      const carriedNow = agentsCarried();
+      for (const agentId of config.agentEntries) {
+        if (!carriedNow.includes(agentId)) {
+          warn(`pager: agents.${agentId} has settings, but no device carries an agent with exactly that id on this roster (${carriedNow.join(', ') || 'none'}), so they are unused.`);
+        }
+      }
+      const withArt = carriedNow.some((agentId) => config.settings(agentId).epaperAvatar || config.settings(agentId).avatar);
+      track(avatars.refresh(carriedNow).then(() => {
+        log(`pager: avatars: ${carriedNow.map((agentId) => `${agentId} (${avatars.describe(agentId)})`).join(', ')}`);
+        return withArt ? sendRosters() : undefined;
+      }));
       server = createPagerServer({
         host: config.listen.host,
         port: config.listen.port,

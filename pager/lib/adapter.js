@@ -633,6 +633,9 @@ export const createPagerAdapter = ({
   return {
     name: CHANNEL,
 
+    /** An agent's definition from the roster, for resolving its credentials. */
+    agentDefinition: (agentId) => onRoster(agentId),
+
     /** The port the server listens on, once started (useful with port 0). */
     get port() {
       return boundPort;

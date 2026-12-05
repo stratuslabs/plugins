@@ -7,10 +7,10 @@
  * fully spoken. `agents.<id>.voice` is the ElevenLabs voice id; the model
  * defaults to Flash v2.5, the fast one.
  *
- * The key is the daemon's, a transport secret of the pager channel:
- * `stratus channel set pager --agent <id> elevenlabsKey`. One key serves
- * every agent: an agent's own is used when it has one, else the first one
- * stored for any agent (by agent id).
+ * The key comes from a pager channel secret (`stratus channel set pager
+ * --agent <id> elevenlabsKey`; one stored under any agent serves all) or
+ * the stored credential `elevenlabs.apiKey`, which a chat form can collect
+ * (see `elevenLabsKeyFor`).
  *
  * `fetch` replaces the HTTP client for tests.
  */
@@ -19,8 +19,17 @@ export const DEFAULT_BASE_URL = 'https://api.elevenlabs.io';
 export const DEFAULT_MODEL = 'eleven_flash_v2_5';
 const DEFAULT_TIMEOUT_MS = 60_000;
 
-/** The key for an agent: its own, else the first any agent has. */
-export const elevenLabsKeyFor = async ({ secretsFor, allSecrets }, agentId) => {
+export const CREDENTIAL_NAME = 'elevenlabs.apiKey';
+
+/**
+ * The key for an agent, from the first place that has one:
+ * 1. its own pager channel secret (`elevenlabsKey`);
+ * 2. any pager agent's channel secret, so one key serves them all;
+ * 3. the stored credential `elevenlabs.apiKey`, which a form in chat can
+ *    collect, resolved for the speaking agent, so it counts only where that
+ *    agent's soul lists it under `credentials:`.
+ */
+export const elevenLabsKeyFor = async ({ secretsFor, allSecrets, credentialFor }, agentId) => {
   const own = (await secretsFor(agentId))?.elevenlabsKey;
   if (typeof own === 'string' && own.trim().length > 0) return own.trim();
   const all = (await allSecrets?.()) ?? {};
@@ -28,10 +37,17 @@ export const elevenLabsKeyFor = async ({ secretsFor, allSecrets }, agentId) => {
     const key = all[id]?.elevenlabsKey;
     if (typeof key === 'string' && key.trim().length > 0) return key.trim();
   }
-  throw new Error('no ElevenLabs key is stored. Store one with `stratus channel set pager --agent <any pager agent> elevenlabsKey`.');
+  let stored;
+  try {
+    stored = await credentialFor?.(agentId, CREDENTIAL_NAME);
+  } catch {
+    // Not granted to this agent, or no store: the error below says what to do.
+  }
+  if (typeof stored === 'string' && stored.trim().length > 0) return stored.trim();
+  throw new Error(`no ElevenLabs key for ${agentId}. Store it as the credential ${CREDENTIAL_NAME} and list it under credentials: in ${agentId}'s soul, or as a pager channel secret with \`stratus channel set pager --agent <any pager agent> elevenlabsKey\`.`);
 };
 
-export const createElevenLabsTts = (settings, { secretsFor, allSecrets, fetch: fetchImpl = globalThis.fetch }) => {
+export const createElevenLabsTts = (settings, { secretsFor, allSecrets, credentialFor, fetch: fetchImpl = globalThis.fetch }) => {
   const base = (settings.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
   const timeoutMs = settings.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   return async (text, { agentId, voice } = {}) => {
@@ -39,7 +55,7 @@ export const createElevenLabsTts = (settings, { secretsFor, allSecrets, fetch: f
     if (!voiceId) {
       throw new Error(`no ElevenLabs voice for ${agentId}: set agents.${agentId}.voice to a voice id`);
     }
-    const key = await elevenLabsKeyFor({ secretsFor, allSecrets }, agentId);
+    const key = await elevenLabsKeyFor({ secretsFor, allSecrets, credentialFor }, agentId);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response;

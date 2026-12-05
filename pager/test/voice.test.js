@@ -134,7 +134,11 @@ test('ElevenLabs: the streaming endpoint at 16 kHz PCM, the agent voice, the fas
   assert.deepEqual(JSON.parse(requests[0].init.body), { text: 'Hello there.', model_id: DEFAULT_MODEL });
   assert.equal(DEFAULT_MODEL, 'eleven_flash_v2_5');
   await assert.rejects(tts('Hi.', { agentId: 'mia' }), /no ElevenLabs voice for mia: set agents.mia.voice/);
-  await assert.rejects(elevenLabsKeyFor({ secretsFor: async () => ({}), allSecrets: async () => ({}) }, 'mia'), /stratus channel set pager --agent <any pager agent> elevenlabsKey/);
+  await assert.rejects(elevenLabsKeyFor({ secretsFor: async () => ({}), allSecrets: async () => ({}) }, 'mia'), /credential elevenlabs.apiKey and list it under credentials: in mia's soul, or as a pager channel secret/);
+  const stored = { secretsFor: async () => ({}), allSecrets: async () => ({}), credentialFor: async (agentId, name) => (agentId === 'blair' && name === 'elevenlabs.apiKey' ? 'xi-stored' : undefined) };
+  assert.equal(await elevenLabsKeyFor(stored, 'blair'), 'xi-stored', 'the stored credential, for an agent granted it');
+  await assert.rejects(elevenLabsKeyFor({ ...stored, credentialFor: async () => { throw new Error('mia may not resolve elevenlabs.apiKey'); } }, 'mia'), /no ElevenLabs key for mia/);
+  assert.equal(await elevenLabsKeyFor({ ...stored, secretsFor: async () => ({ elevenlabsKey: 'xi-channel' }) }, 'blair'), 'xi-channel', 'a channel secret comes first');
   const refused = createElevenLabsTts({}, { secretsFor: async () => ({ elevenlabsKey: 'k' }), fetch: async () => new Response('{"detail":"quota_exceeded"}', { status: 401 }) });
   await assert.rejects(refused('Hi.', { agentId: 'mia', voice: 'v' }), /ElevenLabs answered 401: \{"detail":"quota_exceeded"\}/);
 });

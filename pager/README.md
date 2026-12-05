@@ -116,15 +116,18 @@ Wi-Fi).
 ### ElevenLabs voices
 
 Set `speech.tts.provider` to `elevenlabs` and give each agent an ElevenLabs
-voice id as its `voice`. Store your ElevenLabs key once, under any pager
-agent; every agent without its own uses it:
+voice id as its `voice`. The key can come from either of two places:
 
-```sh
-stratus channel set pager --agent blair elevenlabsKey
-```
-
-`stratus channel set` replaces everything stored for that agent on the
-pager, so name every secret it has in one run (`elevenlabsKey openaiKey`).
+- **The stored credential `elevenlabs.apiKey`**, which an agent can ask you
+  for with a form in chat (`credential.request`). Store it shared, then list
+  it under `credentials:` in the soul of every agent on the pager; the
+  plugin resolves it for the agent that's speaking, so an agent whose soul
+  doesn't list it gets no ElevenLabs voice.
+- **A pager channel secret**, stored once under any pager agent and used for
+  every agent: `stratus channel set pager --agent blair elevenlabsKey`. It
+  replaces everything stored for that agent on the pager, so name every
+  secret it has in one run (`elevenlabsKey openaiKey`). A channel secret
+  wins over the credential.
 
 Speech streams to the pager as it's made. If ElevenLabs fails before any
 audio (network, quota, a bad voice id), that turn is spoken with macOS `say`

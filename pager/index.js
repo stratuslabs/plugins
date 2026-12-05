@@ -40,6 +40,12 @@ export const createPlugin = (config = {}, options = {}) => {
         ? createSpeech(parsed.speech, {
           secretsFor,
           allSecrets,
+          // A stored credential, resolved for the speaking agent, so the
+          // agent's soul has to grant it (core's credential rule).
+          credentialFor: async (agentId, name) => {
+            const agent = adapter?.agentDefinition(agentId);
+            return agent && context.credentials ? context.credentials.resolve(agent, name) : undefined;
+          },
           agentIds: parsed.agents,
           log,
           warn,

@@ -132,7 +132,9 @@ restart.
 
 One session per (device, agent): core's `channelSessionKey` with channel
 `pager`, team `local` and the device id as the conversation
-(`pager:blair:local:pager-1`). Talking to Scout on the pager continues the
+(`pager:blair:local:pager-1`). The agent is told it is a direct conversation
+and, for a principal device with an `owner` in the config, with whom.
+Talking to Scout on the pager continues the
 pager-Scout conversation across turns and restarts. An agent's own alert to
 the pager, sent from another session (a schedule, Slack), is heard in that
 session too, so a follow-up question has it in context.

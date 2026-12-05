@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { MAX_SPEECH_BYTES, MAX_UTTERANCE_BYTES, PAGER_NOTE, SPEECH_CHUNK_BYTES } from '../lib/adapter.js';
-import { connectDevice, fakeGateway, fakeSpeech, startPager, until } from './helpers.js';
+import { connectDevice, fakeGateway, fakeSpeech, newToken, sha, startPager, until } from './helpers.js';
 
 const TURN = 'turn-0001';
 
@@ -71,6 +71,33 @@ test('a voice turn: transcript, thinking, reply, speech, idle, dispatched once w
   assert.equal(dispatch.userMessage, `${PAGER_NOTE}\n\nWhat’s next — on my list?`, 'the agent gets the transcript as heard');
   assert.deepEqual(dispatch.metadata, { channel: 'pager', pagerDevice: 'pager-1', senderTrust: 'user', conversation: { kind: 'direct' } });
   await device.close();
+});
+
+test('a principal device with an owner names that person, so the agent knows who it is talking to', async (t) => {
+  const { renderChannelSection } = await import('@stratusagent/core');
+  const tokens = { one: newToken(), two: newToken() };
+  const pager = await startPager({ config: {
+    admit: 'anyone',
+    devices: {
+      'pager-1': { tokenSha256: sha(tokens.one), agents: ['blair'], owner: 'Dylan' },
+      'pager-2': { tokenSha256: sha(tokens.two), agents: ['scout'], owner: 'Guest' },
+    },
+  } });
+  t.after(() => pager.adapter.stop());
+  const one = await connectDevice(pager.url, 'pager-1', tokens.one);
+  await one.next('welcome');
+  speak(one);
+  await one.next('speak.end');
+  const principal = pager.gateway.dispatches[0].metadata;
+  assert.deepEqual(principal.conversation, { kind: 'direct', with: 'Dylan' });
+  assert.match(renderChannelSection({ metadata: principal }), /a direct message in Pager with Dylan\./, "core's own prompt names him");
+  const two = await connectDevice(pager.url, 'pager-2', tokens.two);
+  await two.next('welcome');
+  speak(two, { agentId: 'scout' });
+  await two.next('speak.end');
+  assert.deepEqual(pager.gateway.dispatches[1].metadata.conversation, { kind: 'direct' }, 'not a principal: the name is not vouched for');
+  await one.close();
+  await two.close();
 });
 
 test('talking to Scout keeps its own session, and the selected agent is remembered', async (t) => {

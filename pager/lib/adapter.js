@@ -25,6 +25,7 @@ import {
   admitsSender,
   channelSessionKey,
   CONVERSATION_METADATA_KEY,
+  isPrincipal,
   leastTrusted,
   SENDER_TRUST_METADATA_KEY,
   senderTrustFor,
@@ -110,12 +111,23 @@ export const createPagerAdapter = ({
   const nameOf = (agentId) => onRoster(agentId)?.name ?? agentId;
   const carried = (runtime) => runtime.config.agents.filter((agentId) => onRoster(agentId) !== undefined);
 
-  const metadataFor = (deviceId, senderTrust) => ({
-    channel: CHANNEL,
-    pagerDevice: deviceId,
-    [SENDER_TRUST_METADATA_KEY]: senderTrust,
-    [CONVERSATION_METADATA_KEY]: { kind: 'direct' },
-  });
+  /**
+   * The room: a direct conversation, with the device's owner named when the
+   * device is a principal. The name is the operator's word from the trusted
+   * config, the only kind core lets into `with`; without it the agent
+   * knows it is talking to one person but not to whom, and holds back what
+   * another conversation told it.
+   */
+  const metadataFor = (deviceId, senderTrust) => {
+    const owner = devices.get(deviceId)?.config.owner;
+    const named = owner !== undefined && isPrincipal(config.senderPolicy, deviceId);
+    return {
+      channel: CHANNEL,
+      pagerDevice: deviceId,
+      [SENDER_TRUST_METADATA_KEY]: senderTrust,
+      [CONVERSATION_METADATA_KEY]: { kind: 'direct', ...(named ? { with: owner } : {}) },
+    };
+  };
 
   /**
    * A socket wrapped so a closed one is never written to. `ready` turns

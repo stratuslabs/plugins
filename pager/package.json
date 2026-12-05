@@ -65,6 +65,9 @@
               },
               "defaultAgent": {
                 "type": "string"
+              },
+              "owner": {
+                "type": "string"
               }
             },
             "required": [

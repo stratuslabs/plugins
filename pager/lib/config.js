@@ -5,7 +5,7 @@
  * {
  *   listen?: { host?: '0.0.0.0', port?: 8787 },
  *   devices: {
- *     <deviceId>: { tokenSha256: '<64 hex>', agents: ['blair', 'scout'], defaultAgent?: 'blair' }
+ *     <deviceId>: { tokenSha256: '<64 hex>', agents: ['blair', 'scout'], defaultAgent?: 'blair', owner?: 'Dylan' }
  *   },
  *   principals?: [<deviceId>],        // the operator's devices: turns carry the `user` label
  *   admit?: 'principals' | 'anyone',  // who may start a turn; default principals
@@ -39,6 +39,8 @@ export const MAX_QUEUE_LIMIT = 1000;
 export const DEVICE_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/i;
+// A person's display name, as core accepts one for a direct message's `with`.
+const OWNER_NAME = /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} .'\u2019-]{0,63}$/u;
 const PER_AGENT_ONLY = ['epaperAvatar', 'avatar', 'avatarTuning', 'voice'];
 const STT_PROVIDERS = ['local', 'openai', 'fake'];
 const TTS_PROVIDERS = ['local', 'openai', 'fake'];
@@ -218,13 +220,16 @@ export const parsePagerConfig = (raw = {}, { platform = process.platform } = {})
     if (!entry.agents.includes(defaultAgent)) {
       fail(`${where}.defaultAgent must be one of its agents (${entry.agents.join(', ')}).`);
     }
-    const known = new Set(['tokenSha256', 'agents', 'defaultAgent']);
+    if (entry.owner !== undefined && (typeof entry.owner !== 'string' || !OWNER_NAME.test(entry.owner.trim()))) {
+      fail(`${where}.owner must be the name of the person who carries it, like "Dylan" (letters, digits, spaces, . ' -, at most 64).`);
+    }
+    const known = new Set(['tokenSha256', 'agents', 'defaultAgent', 'owner']);
     for (const key of Object.keys(entry)) {
       if (!known.has(key)) {
         fail(`${where} has no setting named ${JSON.stringify(key)}.`);
       }
     }
-    devices.set(id, { id, tokenSha256: entry.tokenSha256.toLowerCase(), agents: [...entry.agents], defaultAgent });
+    devices.set(id, { id, tokenSha256: entry.tokenSha256.toLowerCase(), agents: [...entry.agents], defaultAgent, owner: entry.owner?.trim() });
   }
 
   const principals = deviceList(raw.principals, 'principals', devices) ?? new Set();

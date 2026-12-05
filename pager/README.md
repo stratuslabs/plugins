@@ -59,7 +59,8 @@ Wi-Fi).
            "pager-1": {
              "tokenSha256": "<from pager-setup token>",
              "agents": ["blair", "scout"],   // what it may talk to, in the order it cycles them
-             "defaultAgent": "blair"
+             "defaultAgent": "blair",
+             "owner": "Dylan"                // who carries it: the agent is told who it's talking to
            }
          },
          "principals": ["pager-1"],          // your devices: their turns carry the user label
@@ -95,6 +96,7 @@ Wi-Fi).
 | `devices.<id>.tokenSha256` | required | SHA-256 (hex) of the device's token. |
 | `devices.<id>.agents` | required | The agents the device may talk to, in cycling order. |
 | `devices.<id>.defaultAgent` | the first agent | Selected until the person picks another. |
+| `devices.<id>.owner` | none | The name of the person who carries a principal device. The agent is told it's talking with them, so it can use what they told it elsewhere. Ignored for a device that isn't a principal. |
 | `principals` | none | Devices whose turns carry the `user` label. Others are `unknown`. |
 | `admit` | `principals` | `principals`: only those devices may start a turn. `anyone`: any configured device may, labelled `unknown`. |
 | `approvers` | none | Devices that may answer approvals for every agent. `agents.<id>.approvers` replaces it for one agent. |

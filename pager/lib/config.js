@@ -206,7 +206,7 @@ export const parsePagerConfig = (raw = {}, { platform = process.platform } = {})
       fail(`${where} must be an object with tokenSha256 and agents.`);
     }
     if (typeof entry.tokenSha256 !== 'string' || !SHA256_HEX.test(entry.tokenSha256)) {
-      fail(`${where}.tokenSha256 must be the 64-character hex SHA-256 of the device's token. \`stratus-pager token ${id}\` prints it.`);
+      fail(`${where}.tokenSha256 must be the 64-character hex SHA-256 of the device's token. \`pager-setup token ${id}\` prints it.`);
     }
     if (!Array.isArray(entry.agents) || entry.agents.length === 0 || entry.agents.some((agent) => typeof agent !== 'string' || !AGENT_ID.test(agent))) {
       fail(`${where}.agents must list the agent ids this device may talk to, in the order it cycles them.`);

@@ -41,7 +41,7 @@ Wi-Fi).
 3. Make a token for each device:
 
    ```sh
-   stratus-pager token pager-1
+   pager-setup token pager-1
    ```
 
    It prints the token once, to flash into the device, and the config entry
@@ -57,7 +57,7 @@ Wi-Fi).
          "listen": { "host": "0.0.0.0", "port": 8787 },
          "devices": {
            "pager-1": {
-             "tokenSha256": "<from stratus-pager token>",
+             "tokenSha256": "<from pager-setup token>",
              "agents": ["blair", "scout"],   // what it may talk to, in the order it cycles them
              "defaultAgent": "blair"
            }
@@ -135,8 +135,8 @@ agent. Alerts are kept on disk until the device acknowledges them.
 ## Tune an avatar without a device
 
 ```sh
-stratus-pager avatar ~/avatars/scout.png --size 40 --focus 0.47,0.37 --zoom 1.8 --out preview.png
-stratus-pager avatar ~/avatars/blair-epaper.png --epaper --size 200 --out preview.png
+pager-setup avatar ~/avatars/scout.png --size 40 --focus 0.47,0.37 --zoom 1.8 --out preview.png
+pager-setup avatar ~/avatars/blair-epaper.png --epaper --size 200 --out preview.png
 ```
 
 The preview is what the device will draw, scaled up, as ink on grey paper.

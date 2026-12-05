@@ -8,7 +8,7 @@ import { pcmFromWav, tone, wavFromPcm } from '../lib/wav.js';
 import { startPager, tempDir } from './helpers.js';
 
 const SIM = fileURLToPath(new URL('../bin/pager-sim.js', import.meta.url));
-const CLI = fileURLToPath(new URL('../bin/stratus-pager.js', import.meta.url));
+const CLI = fileURLToPath(new URL('../bin/pager-setup.js', import.meta.url));
 
 const run = (file, args, env = {}) => new Promise((resolve) => {
   execFile(process.execPath, [file, ...args], { env: { ...process.env, ...env }, timeout: 20_000 }, (error, stdout, stderr) => {
@@ -68,7 +68,7 @@ test('pager-sim says so when the token is refused', async (t) => {
   assert.match(result.stderr, /refused the connection: HTTP 401/);
 });
 
-test('stratus-pager token prints a 32-byte token once and the config entry with only its hash', async () => {
+test('pager-setup token prints a 32-byte token once and the config entry with only its hash', async () => {
   const result = await run(CLI, ['token', 'pager-1']);
   assert.equal(result.code, 0, result.stderr);
   const token = /^ {2}([A-Za-z0-9_-]{43})$/m.exec(result.stdout)?.[1];
@@ -82,7 +82,7 @@ test('stratus-pager token prints a 32-byte token once and the config entry with 
   assert.equal(bad.code, 2);
 });
 
-test('stratus-pager avatar writes a preview PNG', async () => {
+test('pager-setup avatar writes a preview PNG', async () => {
   const sharp = (await import('sharp')).default;
   const dir = await tempDir();
   const source = path.join(dir, 'face.png');

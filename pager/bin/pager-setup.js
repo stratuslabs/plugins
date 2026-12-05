@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * stratus-pager token <deviceId>
+ * pager-setup token <deviceId>
  *   Makes a device token: 32 random bytes, base64url. Prints the token once,
  *   to flash into the device, and the config entry that holds only its
  *   SHA-256. The token is not stored anywhere.
  *
- * stratus-pager avatar <file-or-url> [--size 128] [--black 50] [--gamma 0.8]
+ * pager-setup avatar <file-or-url> [--size 128] [--black 50] [--gamma 0.8]
  *   [--focus 0.5,0.4] [--zoom 1.0] [--small-zoom 1.8] [--epaper] --out preview.png
  *   Converts an image the way the plugin does and writes the 1-bit result,
  *   scaled up, as dark ink on light grey paper, so an avatar can be tuned
@@ -20,11 +20,11 @@ import { DEVICE_ID, parseTuning } from '../lib/config.js';
 import { tokenHash } from '../lib/server.js';
 
 const USAGE = `Usage:
-  stratus-pager token <deviceId>
-  stratus-pager avatar <file-or-url> [--size 128] [--black 50] [--gamma 0.8] [--focus 0.5,0.4] [--zoom 1.0] [--small-zoom 1.8] [--epaper] --out preview.png`;
+  pager-setup token <deviceId>
+  pager-setup avatar <file-or-url> [--size 128] [--black 50] [--gamma 0.8] [--focus 0.5,0.4] [--zoom 1.0] [--small-zoom 1.8] [--epaper] --out preview.png`;
 
 const die = (message) => {
-  process.stderr.write(`stratus-pager: ${message}\n`);
+  process.stderr.write(`pager-setup: ${message}\n`);
   process.exit(2);
 };
 

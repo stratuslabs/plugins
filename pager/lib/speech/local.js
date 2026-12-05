@@ -35,7 +35,7 @@ const expandHome = (path) => (path.startsWith('~/') ? join(homedir(), path.slice
 
 /** A private directory for one call's files, removed whatever happens. */
 const withScratch = async (work, base = tmpdir()) => {
-  const dir = await mkdtemp(join(base, 'stratus-pager-'));
+  const dir = await mkdtemp(join(base, 'pager-speech-'));
   try {
     return await work(dir);
   } finally {

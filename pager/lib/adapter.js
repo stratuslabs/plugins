@@ -567,7 +567,7 @@ export const createPagerAdapter = ({
       stopping = false;
       unsubscribe = host.bus.subscribe(onBusEvent);
       if (devices.size === 0) {
-        warn('pager: no devices are configured, so nothing listens. Add one under devices (stratus-pager token <deviceId> prints its entry).');
+        warn('pager: no devices are configured, so nothing listens. Add one under devices (pager-setup token <deviceId> prints its entry).');
         return;
       }
       // Avatars are fetched while devices can already connect, so a slow

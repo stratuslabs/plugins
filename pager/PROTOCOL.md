@@ -223,7 +223,7 @@ device lays a 20 px status strip, white on black, over the bottom of the
 200 px avatar, so art should keep its bottom 20 px free of anything
 important.
 
-`stratus-pager avatar <file-or-url> --size 128 --out preview.png` writes
+`pager-setup avatar <file-or-url> --size 128 --out preview.png` writes
 what the device will draw, scaled up, as ink on grey paper.
 
 ## Speech

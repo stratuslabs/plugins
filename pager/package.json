@@ -5,7 +5,7 @@
   "type": "module",
   "exports": "./index.js",
   "bin": {
-    "stratus-pager": "bin/stratus-pager.js",
+    "pager-setup": "bin/pager-setup.js",
     "pager-sim": "bin/pager-sim.js"
   },
   "license": "Apache-2.0",

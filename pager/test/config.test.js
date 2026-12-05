@@ -48,7 +48,7 @@ test('approvers: per agent replaces the fleet list', () => {
 test('mistakes name the setting', () => {
   const refuses = (raw, pattern, options) => assert.throws(() => parsePagerConfig(raw, options), pattern);
   refuses(base({ devices: { 'pager 1': { tokenSha256: HASH, agents: ['a'] } } }), /devices.pager 1: a device id/);
-  refuses(base({ devices: { p: { tokenSha256: 'nothex', agents: ['a'] } } }), /devices.p.tokenSha256 .*stratus-pager token p/);
+  refuses(base({ devices: { p: { tokenSha256: 'nothex', agents: ['a'] } } }), /devices.p.tokenSha256 .*pager-setup token p/);
   refuses(base({ devices: { p: { tokenSha256: HASH, agents: [] } } }), /devices.p.agents must list/);
   refuses(base({ devices: { p: { tokenSha256: HASH, agents: ['a', 'a'] } } }), /lists an agent twice/);
   refuses(base({ devices: { p: { tokenSha256: HASH, agents: ['a'], defaultAgent: 'b' } } }), /defaultAgent must be one of its agents/);

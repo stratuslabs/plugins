@@ -117,9 +117,15 @@ export const createPagerAdapter = ({
     [CONVERSATION_METADATA_KEY]: { kind: 'direct' },
   });
 
-  /** A socket wrapped so a closed one is never written to. */
+  /**
+   * A socket wrapped so a closed one is never written to. `ready` turns
+   * true when the device's `hello` has been answered with `welcome`: until
+   * then the device counts as away, so nothing reaches it ahead of its
+   * welcome and a reply ready in that gap is kept as an alert.
+   */
   const wrap = (socket) => ({
     socket,
+    ready: false,
     open: () => socket.readyState === 1,
     send(frame) {
       if (socket.readyState === 1) socket.send(JSON.stringify(frame));
@@ -136,10 +142,13 @@ export const createPagerAdapter = ({
     },
   });
 
+  /** The device's connection when it can be talked to: open and welcomed. */
+  const live = (runtime) => (runtime?.conn?.ready && runtime.conn.open() ? runtime.conn : undefined);
+
   /** Sends to whichever connection the device has now; false when it has none. */
   const sendTo = (deviceId, frame) => {
-    const conn = devices.get(deviceId)?.conn;
-    if (!conn?.open()) return false;
+    const conn = live(devices.get(deviceId));
+    if (!conn) return false;
     conn.send(frame);
     return true;
   };
@@ -267,8 +276,9 @@ export const createPagerAdapter = ({
 
   const deliverReply = async (runtime, agentId, turnId, reply) => {
     const deviceId = runtime.config.id;
-    if (!runtime.conn?.open()) {
-      // Gone before the answer was ready: kept for it as an alert.
+    if (!live(runtime)) {
+      // Gone (or back but not yet welcomed) before the answer was ready:
+      // kept for it as an alert, sent after its next welcome.
       if (reply.trim().length > 0) await queueAlert(deviceId, agentId, reply);
       return;
     }
@@ -288,8 +298,8 @@ export const createPagerAdapter = ({
       return;
     }
     const bytes = Math.min(pcm.length - (pcm.length % 2), MAX_SPEECH_BYTES);
-    const conn = runtime.conn;
-    if (!conn?.open()) return;
+    const conn = live(runtime);
+    if (!conn) return;
     conn.send({ type: 'state', turnId, agentId, state: 'speaking' });
     conn.send({ type: 'speak.start', turnId, bytes });
     for (let offset = 0; offset < bytes; offset += SPEECH_CHUNK_BYTES) {
@@ -414,10 +424,15 @@ export const createPagerAdapter = ({
     runtime.avatarSizes = [...new Set(sizes.filter((size) => Number.isInteger(size) && size > 0 && size <= 200))].slice(0, MAX_AVATAR_SIZES);
     const state = await store.get(deviceId);
     const agents = await rosterFor(runtime);
-    if (runtime.conn !== conn) return;
+    if (runtime.conn !== conn || !conn.open()) return;
     const ids = agents.map((agent) => agent.id);
     const activeAgentId = ids.includes(state.activeAgentId) ? state.activeAgentId
       : ids.includes(runtime.config.defaultAgent) ? runtime.config.defaultAgent : ids[0];
+    // From here to the last alert nothing is awaited: whatever is queued
+    // now goes out below, and anything queued later goes out as it comes,
+    // so an alert or a kept reply is never stranded (at worst sent twice,
+    // under the same alertId).
+    conn.ready = true;
     conn.send({ type: 'welcome', protocol: PROTOCOL, agents, activeAgentId, time: now().toISOString() });
     // Still pending: put back on the screen a prompt a dropped connection lost.
     for (const [requestId, entry] of approvals) {
@@ -547,8 +562,8 @@ export const createPagerAdapter = ({
   /** Every connected device's roster, sent again. */
   const sendRosters = async () => {
     for (const runtime of devices.values()) {
-      const conn = runtime.conn;
-      if (stopping || !conn?.open()) continue;
+      const conn = live(runtime);
+      if (stopping || !conn) continue;
       const agents = await rosterFor(runtime);
       if (runtime.conn === conn) conn.send({ type: 'roster', agents });
     }
@@ -587,11 +602,14 @@ export const createPagerAdapter = ({
       });
       try {
         ({ port: boundPort } = await server.start());
-        log(`pager: listening on ws://${config.listen.host}:${boundPort}/v1/device for ${devices.size} device(s)`);
       } catch (error) {
+        // Not started: the gateway reports the channel down and calls
+        // stop(), rather than counting a pager nobody can reach as up.
+        await server.stop().catch(() => {});
         server = undefined;
-        warn(`pager: could not listen on ${config.listen.host}:${config.listen.port}: ${errorText(error)}`);
+        throw new Error(`pager: could not listen on ${config.listen.host}:${config.listen.port}: ${errorText(error)}`);
       }
+      log(`pager: listening on ws://${config.listen.host}:${boundPort}/v1/device for ${devices.size} device(s)`);
     },
 
     async stop() {

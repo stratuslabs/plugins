@@ -307,6 +307,54 @@ test('a new connection for the same device replaces the old, which is closed wit
   await second.close();
 });
 
+test('nothing reaches a device before its welcome: an alert or approval in that gap comes after it', async (t) => {
+  const pager = await startPager();
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1'], { hello: false });
+  const outbound = await pager.adapter.resolveOutbound({ agentId: 'blair', to: 'pager-1' });
+  await outbound.post('Posted before hello.');
+  pager.gateway.requestApproval({ requestId: 'req-gap', agentId: 'blair', call: { toolName: 'fs.write', input: { path: '/a' } } });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(device.frames, [], 'not a frame before hello');
+  device.send({ type: 'hello', protocol: 1, fw: 'test', screen: { w: 200, h: 200, bpp: 1 }, avatarSizes: [] });
+  await device.next('alert');
+  assert.deepEqual(device.frames.map((frame) => frame.type), ['welcome', 'approval.request', 'alert']);
+  await device.close();
+});
+
+test('a reply ready while a new connection has not said hello is kept as an alert and sent after its welcome', async (t) => {
+  const pager = await startPager();
+  t.after(() => pager.adapter.stop());
+  let release;
+  pager.gateway.reply = () => new Promise((resolve) => {
+    release = () => resolve('Ready before hello.');
+  });
+  const first = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await first.next('welcome');
+  speak(first);
+  await until(() => release !== undefined, 'the turn to start');
+  const second = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1'], { hello: false });
+  await until(() => first.closed !== undefined, 'the old socket to close');
+  release();
+  await until(async () => {
+    const saved = JSON.parse(await readFile(path.join(pager.stateDirectory, 'devices', 'pager-1.json'), 'utf8').catch(() => '{"alerts":[]}'));
+    return saved.alerts.length === 1;
+  }, 'the reply to be kept');
+  assert.deepEqual(second.frames, []);
+  second.send({ type: 'hello', protocol: 1, fw: 'test', screen: { w: 200, h: 200, bpp: 1 }, avatarSizes: [] });
+  const alert = await second.next('alert');
+  assert.equal(alert.body, 'Ready before hello.');
+  assert.equal(second.frames[0].type, 'welcome');
+  await second.close();
+});
+
+test('start rejects when it cannot listen, so the daemon reports the channel down', async (t) => {
+  const first = await startPager();
+  t.after(() => first.adapter.stop());
+  const taken = first.adapter.port;
+  await assert.rejects(startPager({ config: { listen: { host: '127.0.0.1', port: taken } } }), new RegExp(`pager: could not listen on 127\\.0\\.0\\.1:${taken}: .*EADDRINUSE`));
+});
+
 test('unknown frame types and fields are ignored', async (t) => {
   const pager = await startPager();
   t.after(() => pager.adapter.stop());

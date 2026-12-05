@@ -28,6 +28,10 @@ One WebSocket per device at `ws://<host>:<port>/v1/device` (default port
 - **One connection per device.** A new connection for the same device id
   replaces the old one, which is closed with code `4000`. Audio the old
   socket was in the middle of sending is discarded.
+- **Welcome first.** The plugin sends nothing on a connection before its
+  `welcome`. Until the device's `hello` is answered, the device counts as
+  away: an alert waits in its queue, and a reply that is ready in that gap
+  is kept as an alert.
 - **Keepalive.** The plugin pings every 20 s and closes a socket that missed
   the last ping. The device reconnects with backoff: 1, 2, 5, 10, then every
   30 s.

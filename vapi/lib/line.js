@@ -180,9 +180,10 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     call.owed = [];
     const said = sayOnCall({ fetch, controlUrl: call.controlUrl, publicKey: call.agent.secrets.publicKey, content: sentences.join(' ') }).then((why) => {
       if (why === undefined) return;
-      const kept = call.stops === stops;
+      const kept = !call.ended && call.stops === stops;
       if (kept) call.owed = [...sentences, ...call.owed];
-      warn(`vapi: could not say the end of a turn on call ${call.callId} to ${call.agent.id} (${why}). ${kept ? 'It is said at the caller\'s next turn.' : 'The caller has stopped since, so it is dropped.'}`);
+      const after = kept ? 'It is said at the caller\'s next turn.' : call.ended ? 'The call has ended.' : 'The caller has stopped since, so it is dropped.';
+      warn(`vapi: could not say the end of a turn on call ${call.callId} to ${call.agent.id} (${why}). ${after}`);
     });
     saying.add(said);
     said.finally(() => saying.delete(said));

@@ -88,6 +88,7 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
   const reported = new Set();
   // End-of-call work between Vapi's 200 and the summary's dispatch: stop() waits for it.
   const starting = new Set();
+  let shuttingDown = false;
   let server;
   let line;
   let host;
@@ -185,6 +186,11 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
     }
     if (!signers.includes(agent)) {
       reply(response, 401);
+      return;
+    }
+    if (shuttingDown || !host) {
+      // Too late to do the work, so don't say it was taken.
+      reply(response, 503);
       return;
     }
     // Vapi waits on nothing here: answer first, then do the work.
@@ -350,6 +356,7 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
         return;
       }
       host = gateway;
+      shuttingDown = false;
       line = createLine({ gateway, fetch, log, warn, ...(callLimit ? { callLimit } : {}) });
       unsubscribe = gateway.bus.subscribe(line.onEvent);
       server = createServer((request, response) => {
@@ -378,7 +385,11 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
       }));
     },
     async stop() {
-      await Promise.allSettled([...starting]);
+      // No report is taken from here on; the ones already taken get their summary asked for.
+      shuttingDown = true;
+      while (starting.size > 0) {
+        await Promise.allSettled([...starting]);
+      }
       unsubscribe?.();
       unsubscribe = undefined;
       host = undefined;

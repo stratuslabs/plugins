@@ -296,3 +296,21 @@ test('a daemon stopping just after a report still asks for the summary it accept
   await adapter.stop();
   assert.equal(summaries(gateway).length, 1);
 });
+
+test('a report that arrives while the daemon is stopping is refused with 503, never accepted and dropped', async () => {
+  const gateway = scriptedGateway();
+  gateway.seed(SESSION);
+  const routing = gateway.sessionRouting;
+  gateway.sessionRouting = async (sessionId) => {
+    await tick(100);
+    return routing(sessionId);
+  };
+  const { adapter, port } = await start({ gateway });
+  assert.equal((await postEvent(port, report())).status, 200);
+  const stopping = adapter.stop();
+  const late = report();
+  late.message.call.id = 'a-later-call';
+  assert.equal((await postEvent(port, late)).status, 503);
+  await stopping;
+  assert.equal(summaries(gateway).length, 1, 'the report accepted before the stop still asks for its summary');
+});

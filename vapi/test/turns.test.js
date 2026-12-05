@@ -249,6 +249,40 @@ test('a stop with nothing running just says okay', async () => {
   assert.equal(gateway.dispatched.length, 0);
 });
 
+test('a stop resent the same is a stop again, and a stop that grows into a request is dispatched', async () => {
+  const gateway = scriptedGateway({ autoReply: 'Okay, explaining.' });
+  gateway.abortTurns = () => 0;
+  const { port } = await start({ gateway });
+  assert.equal(spokenText((await postLlm(port, llmRequest(greeted(user('Stop'))))).text), NOTHING_TO_STOP);
+  assert.equal(spokenText((await postLlm(port, llmRequest(greeted(user('Stop'))))).text), NOTHING_TO_STOP);
+  assert.equal(gateway.dispatched.length, 0);
+  const grown = await postLlm(port, llmRequest(greeted(user('Stop the deploy and explain why.'))));
+  assert.equal(spokenText(grown.text), 'Okay, explaining.');
+  assert.equal(gateway.dispatched.length, 1);
+  assert.match(gateway.dispatched[0].userMessage, /Stop the deploy and explain why\.$/);
+});
+
+test('past the call limit, a call whose handed-off turn is still running is not forgotten', async () => {
+  const gateway = scriptedGateway();
+  const parsed = parseVapiConfig(baseConfig(), { blair: { ...SECRETS } });
+  Object.assign(parsed.agents.get('blair'), { fillerAfterSeconds: 0, handOffAfterSeconds: 0.05 });
+  const fetch = fakeFetch();
+  const adapter = createVapiAdapter({ ...parsed, fetch: fetch.fetch, callLimit: 1 });
+  await adapter.start(gateway);
+  running.push(adapter);
+  const { port } = adapter.address();
+  await openLlm(port, llmRequest(greeted(user('Long job.')))).done;
+  const other = llmRequest(greeted(user('Another call.')));
+  other.call = { ...other.call, id: 'another-call', monitor: { controlUrl: 'https://phone.aws.vapi.ai/another-call/control' } };
+  const second = openLlm(port, other);
+  await until(() => gateway.started.length === 2, 'the second call\'s dispatch');
+  await gateway.finish(gateway.started[0], 'The long job is done.');
+  await until(() => controlSays(fetch).length === 1, 'the first call\'s result');
+  assert.equal(controlSays(fetch)[0].content, 'The long job is done.');
+  await gateway.finish(gateway.started[1], 'Hi.');
+  await second.done;
+});
+
 test('an approval asked from a call is denied as undeliverable; one asked anywhere else is left alone', async () => {
   const { gateway } = await start();
   const ask = (extra) => gateway.bus.emit({ type: 'tool.approval-requested', sessionId: 's', agentId: 'blair', requestId: `r-${gateway.approvals.length}-${Math.random()}`, call: { id: 'c', toolName: 'shell.run', input: {} }, risk: 'dangerous', ...extra });

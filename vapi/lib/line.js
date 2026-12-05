@@ -97,7 +97,7 @@ const newWords = (messages, after, heard) => {
 /** What a caller message gained since it was dispatched, when Vapi resends it longer. */
 const added = (now, before) => (now.startsWith(before) ? now.slice(before.length).trim() : now);
 
-export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {} }) => {
+export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, callLimit = CALL_LIMIT }) => {
   const calls = new Map(); // sessionId -> call state
   const saying = new Set();
   let stopped = false;
@@ -121,10 +121,12 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {} }) 
         speech: createSpeakable(),
         streamed: false,
         stops: 0,
+        inFlight: 0,
       };
       calls.set(sessionId, call);
-      if (calls.size > CALL_LIMIT) {
-        const idle = [...calls.values()].find((other) => other !== call && other.hold === undefined);
+      if (calls.size > callLimit) {
+        // Never one with a turn of its own still running: its words are owed.
+        const idle = [...calls.values()].find((other) => other !== call && other.hold === undefined && other.inFlight === 0);
         if (idle) calls.delete(idle.sessionId);
       }
     }
@@ -235,14 +237,16 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {} }) 
     }
     const { index, words, lastText } = newWords(messages, after, call.heard);
     if (words.length === 0 && call.last?.index === index && lastText !== call.last.lastText && added(lastText, call.last.lastText).length > 0) {
-      // The caller's last message grew after its turn went out: the new part is a turn of its own.
-      words.push(added(lastText, call.last.lastText));
+      // The caller's last message grew after its turn went out: the new part is a turn of its
+      // own. A stop already acted on is no part of what the caller now asks, so that goes whole.
+      words.push(call.last.stop ? lastText : added(lastText, call.last.lastText));
     }
     let dispatch;
     if (words.length > 0) {
       const spoken = words.join('\n');
       call.heard = index;
       if (isStopPhrase(spoken)) {
+        call.last = { index, lastText, stop: true };
         stopCall(call, response, stream);
         return;
       }
@@ -252,6 +256,10 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {} }) 
       dispatch = { key, userMessage };
       call.last = { index, lastText, ...dispatch };
     } else if (call.last && call.last.index === index) {
+      if (call.last.stop) {
+        stopCall(call, response, stream);
+        return;
+      }
       // The same request again: its turn is live or done, and the gateway says which.
       dispatch = call.last;
     } else {
@@ -265,6 +273,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {} }) 
     let repeat;
     let session;
     let failure;
+    call.inFlight += 1;
     try {
       session = await gateway.dispatch({
         sessionId: call.sessionId,
@@ -279,6 +288,8 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {} }) 
       });
     } catch (error) {
       failure = error;
+    } finally {
+      call.inFlight -= 1;
     }
     const failed = failure !== undefined || (repeat !== 'finished' && turnFailureFor(session, dispatch.key) !== undefined);
     if (call.hold !== hold) {

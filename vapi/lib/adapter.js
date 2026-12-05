@@ -70,7 +70,7 @@ const reply = (response, status, body) => {
   response.end(raw);
 };
 
-export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, warn = () => {}, fetch = globalThis.fetch, now = Date.now }) => {
+export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, warn = () => {}, fetch = globalThis.fetch, now = Date.now, callLimit }) => {
   const byNumber = new Map([...agents.values()].map((agent) => [agent.phoneNumberId, agent]));
   const gates = new Map(
     [...agents.values()]
@@ -239,7 +239,7 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
         log('vapi: no agent has a phone number and its secrets, so the line is not listening.');
         return;
       }
-      line = createLine({ gateway, fetch, log, warn });
+      line = createLine({ gateway, fetch, log, warn, ...(callLimit ? { callLimit } : {}) });
       unsubscribe = gateway.bus.subscribe(line.onEvent);
       server = createServer((request, response) => {
         handle(request, response).catch((error) => {

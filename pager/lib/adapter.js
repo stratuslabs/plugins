@@ -198,28 +198,29 @@ export const createPagerAdapter = ({
       if (via) targets.push({ runtime, via });
     }
     if (targets.length === 0) return;
-    const prompt = approvalPrompt({
-      agentName: nameOf(event.agentId),
-      forName: forAgent ? nameOf(forAgent) : undefined,
+    // The device shows the avatar and name of the agent it carries (`via`),
+    // so the title names the caller only when that is another agent.
+    const promptFor = (via) => approvalPrompt({
       toolName: event.call?.toolName ?? 'a tool',
       input: event.call?.input,
       origin: event.origin,
+      askedBy: via === event.agentId ? undefined : nameOf(event.agentId),
     });
-    const entry = { devices: new Map(targets.map(({ runtime, via }) => [runtime.config.id, via])), prompt };
+    const entry = { devices: new Map(targets.map(({ runtime, via }) => [runtime.config.id, { via, prompt: promptFor(via) }])) };
     approvals.set(event.requestId, entry);
-    for (const { runtime, via } of targets) {
-      sendTo(runtime.config.id, requestFrame(event.requestId, entry, via));
+    for (const [deviceId, asked] of entry.devices) {
+      sendTo(deviceId, requestFrame(event.requestId, asked));
     }
   };
 
-  const requestFrame = (requestId, entry, agentId) => ({
+  const requestFrame = (requestId, { via, prompt }) => ({
     type: 'approval.request',
     approvalId: requestId,
-    agentId,
-    title: entry.prompt.title,
-    detail: entry.prompt.detail,
-    approveLabel: entry.prompt.approveLabel,
-    denyLabel: entry.prompt.denyLabel,
+    agentId: via,
+    title: prompt.title,
+    detail: prompt.detail,
+    approveLabel: prompt.approveLabel,
+    denyLabel: prompt.denyLabel,
   });
 
   const onApprovalResolved = (event) => {
@@ -244,7 +245,8 @@ export const createPagerAdapter = ({
       sendTo(deviceId, { type: 'approval.resolved', approvalId, outcome: 'elsewhere' });
       return;
     }
-    if (!entry.devices.has(deviceId)) {
+    const asked = entry.devices.get(deviceId);
+    if (!asked) {
       fail(deviceId, 'agent_not_allowed', 'This device is not an approver for that agent.');
       return;
     }
@@ -252,7 +254,7 @@ export const createPagerAdapter = ({
       requestId: approvalId,
       answer: decision === 'approve' ? 'once' : 'deny',
       actor: `${CHANNEL}:${deviceId}`,
-      shownInFull: entry.prompt.shownInFull,
+      shownInFull: asked.prompt.shownInFull,
     });
     if (!settled) {
       approvals.delete(approvalId);
@@ -419,8 +421,8 @@ export const createPagerAdapter = ({
     conn.send({ type: 'welcome', protocol: PROTOCOL, agents, activeAgentId, time: now().toISOString() });
     // Still pending: put back on the screen a prompt a dropped connection lost.
     for (const [requestId, entry] of approvals) {
-      const via = entry.devices.get(deviceId);
-      if (via) conn.send(requestFrame(requestId, entry, via));
+      const asked = entry.devices.get(deviceId);
+      if (asked) conn.send(requestFrame(requestId, asked));
     }
     for (const alert of state.alerts) {
       conn.send({ type: 'alert', ...alert });

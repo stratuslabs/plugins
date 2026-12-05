@@ -20,7 +20,7 @@ import { WebSocketServer } from 'ws';
 
 export const DEVICE_PATH = '/v1/device';
 export const PING_INTERVAL_MS = 20_000;
-/** Bigger than any frame v1 sends a plugin: audio frames are about 2 KB. */
+/** Far bigger than any frame v1 sends a plugin: the device's audio frames are 640 bytes (20 ms). */
 export const MAX_FRAME_BYTES = 256 * 1024;
 export const FAILURE_LIMIT = 10;
 export const FAILURE_WINDOW_MS = 60_000;

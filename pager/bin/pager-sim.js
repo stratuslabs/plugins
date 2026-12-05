@@ -25,7 +25,7 @@ import { createInterface } from 'node:readline';
 import WebSocket from 'ws';
 import { pcmFromWav, SAMPLE_RATE, wavFromPcm } from '../lib/wav.js';
 
-const FRAME_BYTES = 1280; // 40 ms of 16 kHz 16-bit mono
+const FRAME_BYTES = 640; // 20 ms of 16 kHz 16-bit mono, as the device sends
 
 const args = process.argv.slice(2);
 const flag = (name) => {

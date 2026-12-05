@@ -400,14 +400,14 @@ test('approvals: shown on approver devices for their agents, answered once from 
   const two = await connectDevice(pager.url, 'pager-2', pager.tokens['pager-2']);
   await one.next('welcome');
   await two.next('welcome');
-  pager.gateway.requestApproval({ requestId: 'req-1', agentId: 'blair', call: { toolName: 'message.send', input: { destination: 'C123', text: 'Quote: $1,520' } } });
+  pager.gateway.requestApproval({ requestId: 'req-1', agentId: 'blair', call: { toolName: 'message.send', input: { destination: { channel: 'slack', to: 'C123' }, text: 'Quote: $1,520' } } });
   const request = await one.next('approval.request');
   assert.deepEqual(request, {
     type: 'approval.request',
     approvalId: 'req-1',
     agentId: 'blair',
-    title: 'Blair: message.send?',
-    detail: 'destination: C123; text: Quote: $1,520',
+    title: 'Send a message?',
+    detail: 'Quote: $1,520; destination: slack C123',
     approveLabel: 'Approve',
     denyLabel: 'Deny',
   });
@@ -500,6 +500,19 @@ test('approvals: a pending prompt is shown again to a device that reconnects; no
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(back.of('approval.request').length, 0, 'a settled one is gone');
   await back.close();
+});
+
+test('approvals: a call delegated from an agent the device carries is shown under that agent, naming the caller', async (t) => {
+  const pager = await startPager({ gateway: fakeGateway({ agents: [{ id: 'blair', name: 'Blair' }, { id: 'scout', name: 'Scout' }, { id: 'nova', name: 'Nova' }] }) });
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  pager.gateway.requestApproval({ requestId: 'req-8', agentId: 'nova', delegatedFrom: { agentId: 'blair', sessionId: 's', metadata: {} }, call: { toolName: 'shell.run', input: { command: 'ls' } } });
+  const request = await device.next('approval.request');
+  assert.equal(request.agentId, 'blair');
+  assert.equal(request.title, 'Nova: Run a command?');
+  assert.equal(request.detail, 'ls');
+  await device.close();
 });
 
 test('reload sends each connected device its roster again, without an agent that left', async (t) => {

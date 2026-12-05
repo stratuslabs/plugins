@@ -85,7 +85,7 @@ or answered gets `error` `busy`.
 | `speak.start` | `turnId`, `bytes` | The reply's speech follows as binary frames of up to 16 000 bytes. `bytes` is the total, at most 1 920 000 (60 s). |
 | `speak.end` | `turnId` | All speech for the turn has been sent. |
 | `alert` | `alertId`, `agentId`, `title`, `body`, `priority: "normal" \| "urgent"`, `at` | A message the device should show. `title` is at most 32 characters (the agent's name). `body` is at most 140, shaped like `screen`. Sent again at every `hello` until acknowledged. |
-| `approval.request` | `approvalId`, `agentId`, `title`, `detail`, `approveLabel`, `denyLabel` | `title` at most 40, for example `Blair: message.send?`. `detail` at most 100, the call's arguments, for example `to: C0123; text: Quote is $1,520`. Labels at most 12. |
+| `approval.request` | `approvalId`, `agentId`, `title`, `detail`, `approveLabel`, `denyLabel` | Shown under `agentId`'s avatar and name. `title` at most 40, a plain question such as `Send a message?`. `detail` at most 100, the call's arguments with the one that matters first, such as `Quote is $1,520; destination: slack C0123`. Labels at most 12. |
 | `approval.resolved` | `approvalId`, `outcome: "approved" \| "denied" \| "expired" \| "elsewhere"` | Clear the prompt. `approved` and `denied` mean this device answered; `elsewhere` means someone else did (Slack, the dashboard, another pager) or it is no longer pending; `expired` means nobody did. |
 | `error` | `code`, `message`, `turnId?` | Codes: `nothing_heard`, `agent_not_allowed`, `stt_failed`, `tts_failed`, `turn_failed`, `busy`. A turn that fails after `transcript` gets `error` with its `turnId` and no `speak.*`. |
 
@@ -154,6 +154,13 @@ session too, so a follow-up question has it in context.
   call came from (the pager, Slack, a schedule). A call delegated to another
   agent is shown on a device that carries and approves for the agent that
   delegated it.
+- The device draws the agent's avatar and name above the prompt, so the
+  title is the question alone: `Send a message?`, `Run a command?`,
+  `Write a file?` and so on for the common tools, `Use <tool>?` for any
+  other. A delegated call's title names the agent making it
+  (`Nova: Run a command?`). The detail leads with the argument a person
+  decides on (a message's text, a command, a path), then the others as
+  `key: value`.
 - `approve` settles it as allow once and `deny` as deny, with
   `pager:<deviceId>` as the actor. Nothing is ever remembered from a pager
   answer: there is no "always".

@@ -56,20 +56,27 @@ test('clip holds tiny limits too', () => {
   assert.equal(clip('abc', 2), '..');
 });
 
-test('approval prompts: title and detail sized for the screen, shownInFull only when nothing was cut or changed', () => {
-  const small = approvalPrompt({ agentName: 'Blair', toolName: 'message.send', input: { to: 'C1', text: 'Hi' } });
-  assert.deepEqual(small, { title: 'Blair: message.send?', detail: 'to: C1; text: Hi', approveLabel: 'Approve', denyLabel: 'Deny', shownInFull: true });
-  const accented = approvalPrompt({ agentName: 'Blair', toolName: 'message.send', input: { text: 'Café' } });
-  assert.equal(accented.detail, 'text: Cafe');
+test('approval prompts: a plain question, the argument that matters first, shownInFull only when nothing was cut or changed', () => {
+  const send = approvalPrompt({ toolName: 'message.send', input: { destination: { channel: 'slack', to: 'C1' }, text: 'Quote is $1,520' } });
+  assert.deepEqual(send, { title: 'Send a message?', detail: 'Quote is $1,520; destination: slack C1', approveLabel: 'Approve', denyLabel: 'Deny', shownInFull: true });
+  assert.equal(approvalPrompt({ toolName: 'shell.run', input: { cwd: '/tmp', command: 'npm test' } }).detail, 'npm test; cwd: /tmp');
+  assert.equal(approvalPrompt({ toolName: 'fs.move', input: { to: '/b', from: '/a' } }).detail, '/a; /b');
+  assert.equal(approvalPrompt({ toolName: 'channel.invite', input: { channel: 'slack', conversation: 'C1', invite: ['U1', 'U2'] } }).detail, 'U1, U2; channel: slack; conversation: C1');
+  const unknown = approvalPrompt({ toolName: 'mcp.linear.create_issue', input: { title: 'Bug' } });
+  assert.equal(unknown.title, 'Use mcp.linear.create_issue?');
+  assert.equal(unknown.detail, 'title: Bug');
+  const delegated = approvalPrompt({ toolName: 'shell.run', input: { command: 'ls' }, askedBy: 'Scout' });
+  assert.equal(delegated.title, 'Scout: Run a command?', 'the device shows the other agent, so the caller is named');
+  const accented = approvalPrompt({ toolName: 'message.send', input: { text: 'Café' } });
+  assert.equal(accented.detail, 'Cafe');
   assert.equal(accented.shownInFull, false, 'transliterated is not what the agent will send');
-  const multiline = approvalPrompt({ agentName: 'Blair', toolName: 'fs.write', input: { text: 'a\nb' } });
-  assert.equal(multiline.shownInFull, false);
-  const long = approvalPrompt({ agentName: 'Blair Whitfield-Montgomery', forName: 'Scout', toolName: 'browser.act', input: { selector: '#submit', text: 'x'.repeat(200) }, origin: 'https://shop.example' });
+  assert.equal(approvalPrompt({ toolName: 'fs.write', input: { path: '/a', content: 'a\nb' } }).shownInFull, false);
+  const long = approvalPrompt({ toolName: 'browser.act', input: { selector: '#submit', action: 'type', text: 'x'.repeat(200) }, origin: 'https://shop.example', askedBy: 'Blair Whitfield-Montgomery the Third' });
   assert.ok(long.title.length <= 40);
   assert.ok(long.detail.length <= 100);
-  assert.ok(long.detail.startsWith('at https://shop.example; selector: #submit'));
+  assert.ok(long.detail.startsWith('https://shop.example; type; #submit; text'), long.detail);
   assert.equal(long.shownInFull, false);
-  assert.equal(argumentsLine({ n: 3, list: [1, 2] }), 'n: 3; list: [1,2]');
+  assert.equal(argumentsLine({ n: 3, nested: { a: [1] } }), 'n: 3; nested: {"a":[1]}');
 });
 
 test('outcomes: approved or denied only for this device, expired when nobody answered, elsewhere otherwise', () => {

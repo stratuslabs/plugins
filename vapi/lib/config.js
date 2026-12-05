@@ -99,8 +99,10 @@ const summaryToOf = (value, where) => {
   if (extra.length > 0) {
     fail(`${where} takes channel, to and thread only (got ${extra.join(', ')}).`);
   }
-  const text = (field) => typeof value[field] === 'string' && value[field].trim().length > 0 && !/[\u0000-\u001f]/.test(value[field]);
-  if (!text('channel') || value.channel === 'vapi') {
+  // Spaces around a value (a paste) are not part of it: message.send needs the exact id.
+  const trimmed = (field) => (typeof value[field] === 'string' ? value[field].trim() : undefined);
+  const text = (field) => trimmed(field) !== undefined && trimmed(field).length > 0 && !/[\u0000-\u001f]/.test(trimmed(field));
+  if (!text('channel') || trimmed('channel') === 'vapi') {
     fail(`${where}.channel must name a text channel the agent can post in, like "slack".`);
   }
   if (!text('to')) {
@@ -109,7 +111,7 @@ const summaryToOf = (value, where) => {
   if (value.thread !== undefined && !text('thread')) {
     fail(`${where}.thread, when given, must be the id of the thread the summary goes under.`);
   }
-  return { channel: value.channel, to: value.to, ...(value.thread !== undefined ? { thread: value.thread } : {}) };
+  return { channel: trimmed('channel'), to: trimmed('to'), ...(value.thread !== undefined ? { thread: trimmed('thread') } : {}) };
 };
 
 const allowFromOf = (value, where) => {

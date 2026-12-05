@@ -259,6 +259,8 @@ test('summaryTo is checked like the rest of the config', () => {
   assert.throws(() => parse({ channel: 'slack' }), /summaryTo\.to/);
   assert.throws(() => parse({ to: 'C0SUMMARY01' }), /summaryTo\.channel/);
   assert.throws(() => parse({ channel: 'vapi', to: CALL_ID }), /summaryTo\.channel/);
+  assert.deepEqual(parse({ channel: ' slack ', to: ' C0SUMMARY01\t', thread: ' 1700000000.000100 ' }).agents.get('blair').summaryTo, { channel: 'slack', to: 'C0SUMMARY01', thread: '1700000000.000100' }, 'spaces around a value, from a paste, are not part of it');
+  assert.throws(() => parse({ channel: ' vapi ', to: CALL_ID }), /summaryTo\.channel/);
   assert.throws(() => parse({ channel: 'slack', to: 'C0SUMMARY01', thread: 7 }), /summaryTo\.thread/);
   assert.throws(() => parse({ channel: 'slack', to: 'C0SUMMARY01', extra: true }), /summaryTo/);
   const defaulted = parseVapiConfig({ ...baseConfig(), summaryTo: SUMMARY_TO }, { blair: { ...SECRETS } });

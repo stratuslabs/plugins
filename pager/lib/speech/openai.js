@@ -29,7 +29,12 @@ const keyFor = async (secretsFor, agentId) => {
   return key;
 };
 
-const call = async (fetchImpl, url, init, timeoutMs) => {
+/**
+ * One request, with `read` taking what it needs from a successful answer.
+ * The timeout runs until that read is done: an endpoint that sends its
+ * headers and then stalls on the body is as slow as one that never answers.
+ */
+const call = async (fetchImpl, url, init, timeoutMs, read) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -40,7 +45,7 @@ const call = async (fetchImpl, url, init, timeoutMs) => {
       const body = (await response.text().catch(() => '')).slice(0, 200);
       throw new Error(`OpenAI answered ${response.status}${body ? `: ${body}` : ''}`);
     }
-    return response;
+    return await read(response);
   } catch (error) {
     if (controller.signal.aborted) {
       throw new Error(`OpenAI took longer than ${Math.round(timeoutMs / 1000)} s`);
@@ -64,12 +69,11 @@ export const createOpenAiStt = (settings, { secretsFor, fetch: fetchImpl = globa
     if (lang) {
       form.append('language', lang);
     }
-    const response = await call(fetchImpl, `${base}/audio/transcriptions`, {
+    const body = await call(fetchImpl, `${base}/audio/transcriptions`, {
       method: 'POST',
       headers: { authorization: `Bearer ${key}` },
       body: form,
-    }, timeoutMs);
-    const body = await response.json();
+    }, timeoutMs, (response) => response.json());
     return { text: typeof body?.text === 'string' ? body.text.trim() : '' };
   };
 };
@@ -79,7 +83,7 @@ export const createOpenAiTts = (settings, { secretsFor, fetch: fetchImpl = globa
   const timeoutMs = settings.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   return async (text, { agentId, voice } = {}) => {
     const key = await keyFor(secretsFor, agentId);
-    const response = await call(fetchImpl, `${base}/audio/speech`, {
+    const pcm = await call(fetchImpl, `${base}/audio/speech`, {
       method: 'POST',
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -88,8 +92,7 @@ export const createOpenAiTts = (settings, { secretsFor, fetch: fetchImpl = globa
         input: text,
         response_format: 'pcm',
       }),
-    }, timeoutMs);
-    const pcm = Buffer.from(await response.arrayBuffer());
+    }, timeoutMs, async (response) => Buffer.from(await response.arrayBuffer()));
     return resample(pcm, OPENAI_PCM_RATE, SAMPLE_RATE);
   };
 };

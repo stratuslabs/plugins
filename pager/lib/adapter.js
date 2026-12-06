@@ -548,7 +548,11 @@ export const createPagerAdapter = ({
       else rendering.delete(sessionId);
     }
     if (repeat === 'live') {
-      // Another dispatch of this same turn is waiting on it and answers.
+      // The device sent this turn again (a reconnect) while its first
+      // dispatch was still running. That one was handed off when this one
+      // started, so it answers, as an alert. This one only ends the turn
+      // on the device, which would otherwise stay on it.
+      if (!handedOff) sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
       return;
     }
     const failure = turnFailureFor(session, key);

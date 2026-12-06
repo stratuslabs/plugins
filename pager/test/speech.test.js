@@ -115,6 +115,21 @@ test('OpenAI speech: an error answer is named, and a slow one times out', async 
   await assert.rejects(slow('Hi.', { agentId: 'blair' }), /OpenAI took longer than 1 s/);
 });
 
+test('OpenAI speech: an answer whose body stalls after the headers still times out, for hearing and for speaking', { timeout: 10_000 }, async () => {
+  const secretsFor = async () => ({ openaiKey: 'sk-test' });
+  // Headers arrive at once; the body never does, and erroring it on abort is
+  // what fetch does to a body still being read.
+  const stalls = async (url, { signal }) => new Response(new ReadableStream({
+    start(controller) {
+      signal.addEventListener('abort', () => controller.error(new Error('aborted')));
+    },
+  }), { status: 200 });
+  const stt = createOpenAiStt({ timeoutMs: 300 }, { secretsFor, fetch: stalls });
+  await assert.rejects(stt(Buffer.alloc(2), { agentId: 'blair' }), /OpenAI took longer than/);
+  const tts = createOpenAiTts({ timeoutMs: 300 }, { secretsFor, fetch: stalls });
+  await assert.rejects(tts('Hi.', { agentId: 'blair' }), /OpenAI took longer than/);
+});
+
 test('fake speech: a fixture is heard as its sidecar text, silence as nothing, other audio as a sentence; speech is a tone', async () => {
   const fixtures = await tempDir();
   const pcm = tone({ seconds: 0.2, hz: 330 });

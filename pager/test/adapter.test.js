@@ -483,6 +483,33 @@ test('a turn sent again with the same turnId reuses its idempotency key: no seco
   await device.close();
 });
 
+test('a turn sent again over a new connection while the agent still thinks ends on the device, and its answer comes as one alert', async (t) => {
+  const pager = await startPager();
+  t.after(() => pager.adapter.stop());
+  let release;
+  pager.gateway.reply = () => new Promise((resolve) => {
+    release = () => resolve('Booked for Tuesday.');
+  });
+  const first = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await first.next('welcome');
+  speak(first);
+  await until(() => release !== undefined, 'the turn to start');
+  await first.close();
+  const back = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await back.next('welcome');
+  speak(back);
+  await until(() => pager.gateway.dispatches.length === 2, 'the resent turn to reach the gateway');
+  release();
+  const alert = await back.next('alert');
+  assert.equal(alert.body, 'Booked for Tuesday.');
+  await until(() => back.of('state').some((frame) => frame.turnId === TURN && frame.state === 'idle'), 'the resent turn to end on the device');
+  const states = back.of('state').filter((frame) => frame.turnId === TURN).map((frame) => frame.state);
+  assert.equal(states.at(-1), 'idle', 'the device is not left on a turn that will never finish');
+  assert.equal(back.of('alert').length, 1, 'the answer comes once');
+  assert.equal(back.of('error').length, 0);
+  await back.close();
+});
+
 test('a reply ready after the device left is kept as an alert and sent at the next hello', async (t) => {
   const pager = await startPager();
   t.after(() => pager.adapter.stop());

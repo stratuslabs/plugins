@@ -79,7 +79,8 @@ connection. While the agent is thinking, the device gets `state: thinking`
 again at once, or `state: idle` if the turn was already handed off (its
 answer then comes as an `alert`). Speech that began on the old connection
 doesn't continue on the new one: the device gets the `reply` again as text,
-then `state: idle`.
+then `state: idle`. If speech is cut off while the device has no connection
+at all, the reply is kept as an `alert` for its next `welcome`.
 
 The device caps an utterance at 30 s. The plugin also stops taking audio for
 a turn at 30 s (960 000 bytes) and treats that as `listen.stop`. A recording

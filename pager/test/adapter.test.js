@@ -574,6 +574,39 @@ test('streamed speech stays on the connection it started on: a new connection ge
   await back.close();
 });
 
+test('speech cut off by a dropped connection, with no new one yet, keeps the reply as an alert for the device\'s return', async (t) => {
+  const speech = fakeSpeech();
+  let more;
+  speech.tts = async () => (async function* stream() {
+    yield Buffer.alloc(3_200, 1);
+    await new Promise((resolve) => {
+      more = resolve;
+    });
+    yield Buffer.alloc(3_200, 1);
+  })();
+  const pager = await startPager({ speech });
+  t.after(() => pager.adapter.stop());
+  pager.gateway.reply = () => 'Here it is.';
+  const first = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await first.next('welcome');
+  speak(first);
+  await first.next('speak.start');
+  await until(() => more !== undefined, 'the stream to wait for its next chunk');
+  await first.close();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  more();
+  await until(async () => {
+    const saved = JSON.parse(await readFile(path.join(pager.stateDirectory, 'devices', 'pager-1.json'), 'utf8').catch(() => '{"alerts":[]}'));
+    return saved.alerts.length === 1;
+  }, 'the reply to be kept as an alert');
+  const back = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await back.next('welcome');
+  const alert = await back.next('alert');
+  assert.equal(alert.body, 'Here it is.');
+  assert.equal(back.audio.length, 0);
+  await back.close();
+});
+
 test('a reply ready after the device left is kept as an alert and sent at the next hello', async (t) => {
   const pager = await startPager();
   t.after(() => pager.adapter.stop());

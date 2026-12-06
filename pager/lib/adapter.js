@@ -391,7 +391,6 @@ export const createPagerAdapter = ({
     // Speech belongs to the connection its speak.start went to. A device
     // back on a new connection can't place frames without that start.
     let speakingOn;
-    let moved = false;
     let firstAt;
     try {
       while (sent < MAX_SPEECH_BYTES && !turn?.superseded) {
@@ -407,12 +406,9 @@ export const createPagerAdapter = ({
         if (sent + chunk.length > MAX_SPEECH_BYTES) chunk = chunk.subarray(0, MAX_SPEECH_BYTES - sent);
         if (chunk.length === 0) continue;
         const conn = live(runtime);
-        if (!conn) return;
         if (turn?.superseded) break;
-        if (speaking && conn !== speakingOn) {
-          moved = true;
-          break;
-        }
+        // Gone, or back on another connection: what's left isn't said.
+        if (!conn || (speaking && conn !== speakingOn)) break;
         if (!speaking) {
           speaking = true;
           speakingOn = conn;
@@ -436,19 +432,25 @@ export const createPagerAdapter = ({
       log(`pager: ${deviceId} turn ${turnId}: a new turn took over, so the rest of this reply isn't spoken`);
       return;
     }
-    if (!speaking) {
-      fail(deviceId, 'tts_failed', 'The reply could not be spoken.', turnId);
-      sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
+    const conn = live(runtime);
+    if (!conn) {
+      // The device left before this reply was all said, and isn't back
+      // yet: like a reply ready while it was away, it's kept as an alert.
+      log(`pager: ${deviceId} turn ${turnId}: the device left before the reply was said, so it's kept as an alert`);
+      await queueAlert(deviceId, agentId, reply);
       return;
     }
-    const conn = live(runtime);
-    if (!conn) return;
-    if (moved || conn !== speakingOn) {
+    if (speaking && conn !== speakingOn) {
       // Back on a new connection partway through: the rest isn't spoken
       // there, but the reply is shown again as text and the turn ends.
       log(`pager: ${deviceId} turn ${turnId}: the device came back on a new connection while this reply was spoken, so it gets the reply as text`);
       conn.send({ type: 'reply', turnId, agentId, screen: screenText(reply) });
       conn.send({ type: 'state', turnId, agentId, state: 'idle' });
+      return;
+    }
+    if (!speaking) {
+      fail(deviceId, 'tts_failed', 'The reply could not be spoken.', turnId);
+      sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
       return;
     }
     conn.send({ type: 'speak.end', turnId });

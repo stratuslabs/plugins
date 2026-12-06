@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -693,6 +693,28 @@ test('a file a tool made during the turn is uploaded into the conversation, in i
   const order = discord.state.posts.map((p) => (p.files ? 'file' : p.body.content));
   assert.ok(order.indexOf('Drawing it.') < order.indexOf('file'), `words before the tool come first (${order})`);
   assert.ok(order.indexOf('file') < order.indexOf('Here it is.'), `the reply comes after the file (${order})`);
+});
+
+test('a tool file with a link put at its name is not uploaded, and the log says why', async (t) => {
+  const warns = [];
+  const { discord, registered, gateway } = await setUp(t, { warns });
+  await registered[0].adapter.start(gateway);
+  const elsewhere = await mkdtemp(path.join(os.tmpdir(), 'discord-private-'));
+  const secret = path.join(elsewhere, 'credentials.json');
+  await writeFile(secret, '{"token":"not for the channel"}');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'discord-turn-file-'));
+  const chart = path.join(dir, 'chart.png');
+  await symlink(secret, chart);
+  discord.dispatch('MESSAGE_CREATE', message({ channel_id: DM, content: 'chart please' }));
+  await until(() => gateway.turns.length === 1, 'a dispatch');
+  const [turn] = gateway.turns;
+  turn.start();
+  turn.emit({ type: 'tool.called', call: { id: 'c1', toolName: 'chart.render', input: {} } });
+  turn.emit({ type: 'tool.completed', result: { callId: 'c1', toolName: 'chart.render', ok: true, output: { file: chart } } });
+  turn.finish('Here it is.');
+  await until(() => discord.state.posts.some((p) => p.body.content === 'Here it is.') || discord.state.patches.some((p) => p.body.content === 'Here it is.'), 'the reply');
+  assert.deepEqual(discord.state.posts.filter((p) => p.files), [], 'nothing uploaded');
+  assert.match(warns.join('\n'), /could not upload chart\.png: chart\.png is a link, so it may lead to a file the agent may not read; it was not uploaded/);
 });
 
 test('a post a tool returned shows its text in the conversation, in its place, pinging nobody', async (t) => {

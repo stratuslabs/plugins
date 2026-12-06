@@ -113,7 +113,11 @@ either place fails the load with its name.
   what was said before the tool and above what comes after, and a
   `message.send` destination takes uploads too. Up to 10 MB a file, the
   most Discord takes from a bot in a server with no boosts; a failed upload
-  is logged and the turn goes on.
+  is logged and the turn goes on. The file is sent only as itself: a
+  symbolic link at its name, a file with a second name (a hard link) or
+  anything but a regular file is refused with the reason in the log, since
+  the daemon reads it and the agent's shell could have put a link to a
+  file the agent may not read in its place.
 
 - Posts a tool returns: a tool's ready-made message (an ok result's
   `post: { text }`, the convention plugin-json-render's `chat.card` uses)

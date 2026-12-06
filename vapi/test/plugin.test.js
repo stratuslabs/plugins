@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createPlugin } from '../index.js';
-import { baseConfig, fakeContext, fakeFetch, fakeGateway, fixture, postEvent, SECRETS } from './helpers.js';
+import { baseConfig, fakeContext, fakeFetch, fakeGateway, fixture, postLlm, SECRETS, spokenText } from './helpers.js';
 
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -16,7 +16,7 @@ test('the config schema follows the host\'s block shape: per-agent settings at t
   const { properties, additionalProperties } = manifest.stratus.config;
   assert.equal(additionalProperties, false);
   assert.equal(properties.agents, undefined, 'the host takes agents out and checks each entry against the top-level schema');
-  for (const key of ['listen', 'publicUrl', 'phoneNumberId', 'allowFrom', 'passcode', 'firstMessage', 'voice', 'transcriber', 'maxDurationSeconds', 'timeoutSeconds', 'vapiLogs']) {
+  for (const key of ['listen', 'publicUrl', 'phoneNumberId', 'allowFrom', 'passcode', 'firstMessage', 'voice', 'transcriber', 'maxDurationSeconds', 'timeoutSeconds', 'vapiLogs', 'fillerAfterSeconds', 'handOffAfterSeconds']) {
     assert.ok(properties[key], key);
   }
 });
@@ -53,26 +53,22 @@ test('a config mistake fails setup', async () => {
   await assert.rejects(createPlugin(baseConfig({ allowFrom: [] })).setup(fakeContext()), /allowFrom/);
 });
 
-test('until the agent is wired in, an allowed call is answered without dispatching anything', async () => {
+test('through the plugin, an allowed turn reaches the agent through the host\'s gateway', async () => {
   const context = fakeContext();
   const plugin = createPlugin(baseConfig(), { fetch: fakeFetch().fetch });
   await plugin.setup(context);
   const { adapter } = context.registered[0];
-  const gateway = fakeGateway();
+  const gateway = fakeGateway('Hello from the agent.');
   await adapter.start(gateway);
   try {
     const { port } = adapter.address();
     const request = fixture('llm-request');
     request.messages = [{ role: 'assistant', content: 'Hi.' }, { role: 'user', content: 'hello' }];
-    const response = await fetch(`http://127.0.0.1:${port}/vapi/llm/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${SECRETS.llmKey}` },
-      body: JSON.stringify(request),
-    });
+    const response = await postLlm(port, request);
     assert.equal(response.status, 200);
-    assert.equal(gateway.dispatched.length, 0);
-    const event = await postEvent(port, fixture('assistant-request'));
-    assert.equal(event.status, 200);
+    assert.equal(spokenText(response.text), 'Hello from the agent.');
+    assert.equal(gateway.dispatched.length, 1);
+    assert.equal(gateway.dispatched[0].agentId, 'blair');
   } finally {
     await plugin.dispose();
   }

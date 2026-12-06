@@ -21,6 +21,8 @@
  *       firstMessage?, voice?, transcriber?,   // passed to Vapi as given
  *       maxDurationSeconds?: 3600,
  *       timeoutSeconds?: 20,                   // how long Vapi waits for a first token
+ *       fillerAfterSeconds?: 3,                // silence before "One moment." (0: never)
+ *       handOffAfterSeconds?: 12,              // silence before the turn goes on without the caller waiting
  *       vapiLogs?: false,                      // keep Vapi's call logs and transcript
  *     }
  *   }
@@ -40,6 +42,8 @@ const REQUIRED_SECRETS = ['webhookSecret', 'llmKey', 'publicKey'];
 export const DEFAULT_PORT = 4131;
 export const DEFAULT_MAX_DURATION_SECONDS = 3600;
 export const DEFAULT_TIMEOUT_SECONDS = 20;
+export const DEFAULT_FILLER_AFTER_SECONDS = 3;
+export const DEFAULT_HAND_OFF_AFTER_SECONDS = 12;
 
 const fail = (message) => {
   throw new Error(`plugin-vapi: ${message}`);
@@ -156,7 +160,17 @@ export const parseVapiConfig = (config = {}, secrets = {}) => {
       maxDurationSeconds: numberRange(entry.maxDurationSeconds, DEFAULT_MAX_DURATION_SECONDS, 10, 43200, `${where}.maxDurationSeconds`),
       timeoutSeconds: numberRange(entry.timeoutSeconds, DEFAULT_TIMEOUT_SECONDS, 0, 300, `${where}.timeoutSeconds`),
       vapiLogs: optional(entry.vapiLogs, 'boolean', `${where}.vapiLogs`) ?? false,
+      fillerAfterSeconds: numberRange(entry.fillerAfterSeconds, DEFAULT_FILLER_AFTER_SECONDS, 0, 60, `${where}.fillerAfterSeconds`),
+      handOffAfterSeconds: numberRange(entry.handOffAfterSeconds, DEFAULT_HAND_OFF_AFTER_SECONDS, 1, 300, `${where}.handOffAfterSeconds`),
     };
+    if (agent.fillerAfterSeconds > 0 && agent.fillerAfterSeconds >= agent.handOffAfterSeconds) {
+      fail(`${where}.fillerAfterSeconds must be less than handOffAfterSeconds, or 0 for no filler.`);
+    }
+    // Vapi gives up on a model request that sends nothing for timeoutSeconds
+    // (0 is read as Vapi's default, 20): the handoff has to come first.
+    if (agent.handOffAfterSeconds >= (agent.timeoutSeconds || DEFAULT_TIMEOUT_SECONDS)) {
+      fail(`${where}.handOffAfterSeconds must be less than timeoutSeconds (${agent.timeoutSeconds || DEFAULT_TIMEOUT_SECONDS}), or Vapi gives up on a slow turn before it is handed off.`);
+    }
     const stored = secrets[agentId] ?? {};
     const problem = secretsProblem(agentId, stored, wantsPasscode);
     if (problem) {

@@ -6,10 +6,9 @@ the number, speech-to-text, turn-taking and text-to-speech. With a
 every caller turn comes to this plugin, so the agent answers with its own
 soul, memory and tools.
 
-> **Status: in progress.** This version checks every call and every turn
-> (the request signature, the LLM key, the caller allowlist and the keypad
-> passcode) and answers an allowed turn with a fixed line. Turns don't reach
-> the agent yet.
+> **Status: in progress.** Calls are checked and the agent talks on them.
+> The summary after a call is still to come, and none of this has been tried
+> on a real Vapi number yet.
 
 ## How a call is checked
 
@@ -23,6 +22,28 @@ soul, memory and tools.
    again. With `passcode: true`, nothing reaches the agent until the caller
    enters the right code on the keypad and presses #. Three turns without it
    end the call.
+
+## On the call
+
+- Each caller turn is a turn of the agent's, in one session per call. Its
+  first message tells the agent it's on a phone call: short spoken
+  sentences, no markdown, links or code (anything like that goes to a text
+  channel with `message.send`).
+- The reply streams back as it's written, a sentence at a time. Markdown
+  that slips through is read as plain words: a link by its text, an address
+  as "a link", and a code block is left out with a short note.
+- After `fillerAfterSeconds` with nothing said, the caller hears "One
+  moment." After `handOffAfterSeconds` without a word from the agent, the
+  caller hears that it's still working, and the turn goes on. What it says
+  after that is spoken through the call's control URL when it ends. The
+  result of a background task the agent started on the call reaches the
+  call the same way.
+- Talking over the reply doesn't stop the turn. The rest of that reply stays
+  in the session, unsaid. Saying only "stop" stops the call's running turn
+  and its background tasks.
+- Nothing can be approved on a call. A tool that needs approval is denied at
+  once.
+- A request Vapi sends again never runs a second turn.
 
 The listener serves only `POST /vapi/events` and
 `POST /vapi/llm/chat/completions`, on 127.0.0.1 by default. How Vapi reaches
@@ -68,6 +89,8 @@ default, it isn't merged). `listen` and `publicUrl` are for the whole plugin.
 | `agents.<id>.voice`, `transcriber` | Vapi's | Passed to Vapi as given |
 | `agents.<id>.maxDurationSeconds` | `3600` | Vapi ends the call after this |
 | `agents.<id>.timeoutSeconds` | `20` | How long Vapi waits for the first words of an answer |
+| `agents.<id>.fillerAfterSeconds` | `3` | Silence before the caller hears "One moment." `0` for never |
+| `agents.<id>.handOffAfterSeconds` | `12` | Silence before the turn goes on without the caller waiting. Less than `timeoutSeconds` |
 | `agents.<id>.vapiLogs` | `false` | Keep Vapi's call logs and transcript. Off by default: the agent's session is the record |
 
 Caller ID can be spoofed, so the allowlist alone isn't authentication. Use
@@ -96,8 +119,8 @@ stratus channel set vapi --agent blair webhookSecret llmKey publicKey passcode a
   Server URL.
 - `llmKey`: a long random string you make up. The plugin hands it to Vapi
   with each call, and Vapi sends it back on every turn.
-- `publicKey`: your Vapi public key, used to end a call through its control
-  URL.
+- `publicKey`: your Vapi public key, used to speak on a call and end it
+  through its control URL.
 - `apiKey` (optional): your Vapi private key, used only to check the phone
   number's settings when the daemon starts.
 - `passcode`: 4 to 12 digits, when `passcode` is `true`.

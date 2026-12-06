@@ -11,15 +11,13 @@ import { parseVapiConfig } from './lib/config.js';
  * stored with `stratus channel set vapi --agent <id>`, never readable by
  * the agent.
  *
- * This first step checks every call and every turn (signature, LLM key,
- * caller allowlist, keypad passcode) and answers an allowed turn with a
- * fixed line. Dispatching turns to the agent comes next.
+ * Every call and every turn is checked (signature, LLM key, caller
+ * allowlist, keypad passcode) before a turn reaches the agent, and no
+ * approval can be given on a call (lib/line.js).
  *
  * `options.fetch` replaces the HTTP client for the start-up check and the
- * control URL, and `options.answer` replaces the turn answer. Both for tests.
+ * control URL, for tests.
  */
-
-export const NOT_CONNECTED = "This line isn't connected to the agent yet.";
 
 export const createPlugin = (config = {}, options = {}) => {
   let adapter;
@@ -41,7 +39,6 @@ export const createPlugin = (config = {}, options = {}) => {
         log,
         warn,
         ...(options.fetch ? { fetch: options.fetch } : {}),
-        answer: options.answer ?? (async () => NOT_CONNECTED),
       });
       context.channels.register({ adapter, agents: [...parsed.agents.keys()] });
     },

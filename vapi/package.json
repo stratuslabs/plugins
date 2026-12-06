@@ -14,7 +14,7 @@
     "node": ">=22.16 <23 || >=24"
   },
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test --test-timeout=10000 test/*.test.js"
   },
   "stratus": {
     "pluginVersion": 1,
@@ -79,6 +79,16 @@
         },
         "vapiLogs": {
           "type": "boolean"
+        },
+        "fillerAfterSeconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "handOffAfterSeconds": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 300
         }
       },
       "additionalProperties": false

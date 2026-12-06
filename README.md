@@ -25,6 +25,8 @@ agent's core any bigger.
 
 Each is released to npm as `@stratusagent/plugin-<name>` from the directory
 of the same name, on its own version (see [Releasing a plugin](#releasing-a-plugin)).
+Most haven't had their first release yet, so check
+`npm view @stratusagent/plugin-<name>` before you install one.
 A package that moved here from the agent repository keeps its npm name, so
 `provider-openai` is still `@stratusagent/provider-openai` and `memory-sqlite`
 is still `@stratusagent/memory-sqlite`.

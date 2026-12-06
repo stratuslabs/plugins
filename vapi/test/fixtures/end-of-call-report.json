@@ -1,0 +1,47 @@
+{
+  "message": {
+    "type": "end-of-call-report",
+    "timestamp": 1796443200000,
+    "endedReason": "customer-ended-call",
+    "startedAt": "2026-12-05T02:30:02.000Z",
+    "endedAt": "2026-12-05T02:34:14.500Z",
+    "cost": 0.31,
+    "costs": [
+      { "type": "transcriber", "minutes": 4.2, "cost": 0.04 },
+      { "type": "vapi", "minutes": 4.2, "cost": 0.21 }
+    ],
+    "artifact": {
+      "transcript": "AI: Hi Dylan, it's Blair.\nUser: Move the launch review to Thursday.\nAI: Done, it's on Thursday.",
+      "messages": [
+        { "role": "bot", "message": "Hi Dylan, it's Blair.", "time": 1796442602500, "secondsFromStart": 0.5 },
+        { "role": "user", "message": "Move the launch review to Thursday.", "time": 1796442610000, "secondsFromStart": 8 },
+        { "role": "bot", "message": "Done, it's on Thursday.", "time": 1796442614000, "secondsFromStart": 12 }
+      ],
+      "performanceMetrics": { "turnLatencies": [] }
+    },
+    "analysis": {},
+    "call": {
+      "id": "8e2b4c6d-1f3a-4b5c-8d7e-9f0a1b2c3d4e",
+      "orgId": "0f1e2d3c-4b5a-4968-8776-655443322110",
+      "type": "inboundPhoneCall",
+      "status": "ended",
+      "phoneNumberId": "5c1f6a2e-0d3b-4a6e-9b8f-2f4e6c8a0b11",
+      "customer": {
+        "number": "+15555550100"
+      },
+      "createdAt": "2026-12-05T02:30:00.000Z",
+      "updatedAt": "2026-12-05T02:34:15.000Z"
+    },
+    "customer": {
+      "number": "+15555550100"
+    },
+    "phoneNumber": {
+      "id": "5c1f6a2e-0d3b-4a6e-9b8f-2f4e6c8a0b11",
+      "orgId": "0f1e2d3c-4b5a-4968-8776-655443322110",
+      "provider": "vapi",
+      "number": "+15555550123",
+      "createdAt": "2026-12-01T00:00:00.000Z",
+      "updatedAt": "2026-12-01T00:00:00.000Z"
+    }
+  }
+}

@@ -86,14 +86,14 @@ export const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms
  * A stand-in for the host's gateway, as the channel contract describes it:
  * dispatch with idempotency keys (a repeat of a live key gets `live`, of a
  * finished one `finished` and the session), a bus, abortTurns, stopTasks
- * and resolveApproval. A test drives each started turn: `speak` streams
- * text on the bus, `finish` completes it with a reply, `fail` fails it,
- * stamping the failure on the turn's message as core does. With
- * `autoReply`, every turn says that and finishes at once. With `merge`, a
- * dispatch that opts into merged turns while one runs on its session joins
- * it the way core steers one in: its key goes on the turn's message
- * (`absorbedKeys`), and it settles with the turn, before the turn's own
- * caller.
+ * resolveApproval and sessionRouting. A test drives each started turn:
+ * `speak` streams text on the bus, `finish` completes it with a reply,
+ * `fail` fails it, stamping the failure on the turn's message as core
+ * does. With `autoReply`, every turn says that and finishes at once. With
+ * `merge`, a dispatch that opts into merged turns while one runs on its
+ * session joins it the way core steers one in: its key goes on the turn's
+ * message (`absorbedKeys`), and it settles with the turn, before the
+ * turn's own caller.
  */
 export const scriptedGateway = ({ autoReply, merge = false } = {}) => {
   const handlers = new Set();
@@ -161,6 +161,10 @@ export const scriptedGateway = ({ autoReply, merge = false } = {}) => {
       return turn.promise;
     },
     session: (sessionId) => sessions.get(sessionId),
+    /** Where a session came from, or undefined when it doesn't exist, like the host's. */
+    sessionRouting: async (sessionId) => (sessions.has(sessionId) ? { agentId: 'blair', metadata: { channel: 'vapi' } } : undefined),
+    /** A session from before this process started, as after a restart. */
+    seed: (sessionId) => sessions.set(sessionId, { id: sessionId, status: 'completed', messages: [] }),
     /** Streams `text` on the bus as the session's next delta. */
     speak: (turnOrSessionId, text) => gateway.bus.emit({ type: 'provider.delta', sessionId: typeof turnOrSessionId === 'string' ? turnOrSessionId : turnOrSessionId.input.sessionId, delta: { type: 'text', text } }),
     /** Ends the turn: streams `reply` unless `streamed`, then completes the session. */
@@ -181,8 +185,8 @@ export const scriptedGateway = ({ autoReply, merge = false } = {}) => {
       const session = sessions.get(sessionId);
       session.status = 'failed';
       session.lastError = error;
-      const opening = session.messages.find((message) => message.idempotencyKey === turn.input.idempotencyKey);
-      if (opening) opening.turnError = error;
+      const asked = session.messages.findLast((message) => message.role === 'user' && message.idempotencyKey === turn.input.idempotencyKey);
+      if (asked) asked.turnError = error;
       settle(turn);
       await gateway.bus.emit({ type: 'session.failed', sessionId, error });
       for (const part of turn.steered) part.resolve(session);

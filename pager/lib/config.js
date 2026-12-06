@@ -12,6 +12,7 @@
  *   approvers?: [<deviceId>],         // who may answer approvals, for every agent
  *   speech?: { stt?: { provider, ... }, tts?: { provider, ... } },
  *   alerts?: { queueLimit?: 50 },
+ *   handOffAfterSeconds?: 15,         // a turn this long lets the device go; its answer comes as an alert
  *   agents?: {
  *     <agentId>: { epaperAvatar?, avatar?, avatarTuning?, voice?, approvers? }
  *   }
@@ -35,6 +36,8 @@ import { DEFAULT_HIGH_PASS_HZ } from './speech/shaping.js';
 export const DEFAULT_HOST = '0.0.0.0';
 export const DEFAULT_PORT = 8787;
 export const DEFAULT_QUEUE_LIMIT = 50;
+/** How long a turn holds the device before the answer is sent as an alert instead (0: never). */
+export const DEFAULT_HAND_OFF_SECONDS = 15;
 export const MAX_QUEUE_LIMIT = 1000;
 
 export const DEVICE_ID = /^[A-Za-z0-9_-]{1,32}$/;
@@ -297,6 +300,11 @@ export const parsePagerConfig = (raw = {}, { platform = process.platform } = {})
     });
   }
 
+  let handOffAfterSeconds = DEFAULT_HAND_OFF_SECONDS;
+  if (raw.handOffAfterSeconds !== undefined) {
+    handOffAfterSeconds = number(raw.handOffAfterSeconds, 'handOffAfterSeconds', { min: 0, max: 600 });
+  }
+
   let queueLimit = DEFAULT_QUEUE_LIMIT;
   if (raw.alerts !== undefined) {
     if (!isObject(raw.alerts)) {
@@ -325,6 +333,7 @@ export const parsePagerConfig = (raw = {}, { platform = process.platform } = {})
     admit,
     speech,
     queueLimit,
+    handOffAfterSeconds,
     /** One agent's own settings, or the blank ones. */
     settings: (agentId) => agentSettings.get(agentId) ?? blank,
     /** The devices that may answer this agent's approvals: its own list, else the fleet's. */

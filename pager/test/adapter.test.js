@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { MAX_SPEECH_BYTES, MAX_UTTERANCE_BYTES, PAGER_NOTE, SPEECH_CHUNK_BYTES } from '../lib/adapter.js';
+import { HAND_OFF_SCREEN, MAX_SPEECH_BYTES, MAX_UTTERANCE_BYTES, PAGER_NOTE, SPEECH_CHUNK_BYTES } from '../lib/adapter.js';
 import { connectDevice, fakeGateway, fakeSpeech, newToken, sha, startPager, until } from './helpers.js';
 
 const TURN = 'turn-0001';
@@ -290,6 +290,51 @@ test('a second listen.start while a turn runs is busy', async (t) => {
   assert.equal(busy.turnId, 'turn-0002');
   release();
   await device.next('speak.end');
+  await device.close();
+});
+
+test('a long turn lets the device go: it can talk to another agent, and the answer comes later as an alert', async (t) => {
+  const pager = await startPager({ config: { handOffAfterSeconds: 0.2 } });
+  t.after(() => pager.adapter.stop());
+  let release;
+  pager.gateway.reply = (input) => (input.agentId === 'blair'
+    ? new Promise((resolve) => {
+      release = () => resolve('The deploy finished and all checks are green.');
+    })
+    : 'Scout here.');
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  speak(device);
+  const handedOff = await device.next('reply');
+  assert.deepEqual(handedOff, { type: 'reply', turnId: TURN, agentId: 'blair', screen: HAND_OFF_SCREEN });
+  assert.equal((await device.next('state')).state, 'thinking');
+  assert.equal((await device.next('state')).state, 'idle');
+  speak(device, { turnId: 'turn-0002', agentId: 'scout' });
+  const scout = await device.next('reply');
+  assert.equal(scout.screen, 'Scout here.', 'not busy: the device moved on');
+  assert.equal(device.of('error').length, 0);
+  release();
+  const alert = await device.next('alert');
+  assert.equal(alert.agentId, 'blair');
+  assert.equal(alert.body, 'The deploy finished and all checks are green.');
+  await device.close();
+});
+
+test('handOffAfterSeconds 0 keeps the device on a long turn until it ends', async (t) => {
+  const pager = await startPager({ config: { handOffAfterSeconds: 0 } });
+  t.after(() => pager.adapter.stop());
+  let release;
+  pager.gateway.reply = () => new Promise((resolve) => {
+    release = () => resolve('Done.');
+  });
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  speak(device);
+  await until(() => release !== undefined, 'the turn to start');
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(device.of('reply').length, 0);
+  release();
+  assert.equal((await device.next('reply')).screen, 'Done.');
   await device.close();
 });
 

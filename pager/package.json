@@ -253,6 +253,9 @@
         },
         "fallbackVoice": {
           "type": "string"
+        },
+        "handOffAfterSeconds": {
+          "type": "number"
         }
       },
       "additionalProperties": false

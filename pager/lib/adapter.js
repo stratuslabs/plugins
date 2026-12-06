@@ -49,6 +49,8 @@ export const SPEECH_CHUNK_BYTES = 16_000;
 /** About a minute of speech: text past this is not sent to text-to-speech. */
 export const SPEECH_TEXT_LIMIT = 1_200;
 export const TURN_ID = /^[A-Za-z0-9_-]{8,32}$/;
+/** What the screen says when a long turn lets the device go. */
+export const HAND_OFF_SCREEN = 'Still working on it. The answer will come as an alert.';
 const TRANSCRIPT_LIMIT = 140;
 const NAME_LIMIT = 32;
 const MAX_AVATAR_SIZES = 4;
@@ -394,6 +396,19 @@ export const createPagerAdapter = ({
     let session;
     let repeat;
     const asked = Date.now();
+    // A turn that runs long (an agent doing real work) would hold the
+    // device on "busy" the whole time. After a while it lets the device
+    // go: the screen says so, the device can start another turn, and the
+    // answer arrives later as an alert.
+    let handedOff = false;
+    const handOffMs = config.handOffAfterSeconds * 1000;
+    const handOff = handOffMs > 0 ? setTimeout(() => {
+      handedOff = true;
+      sendTo(deviceId, { type: 'reply', turnId, agentId, screen: HAND_OFF_SCREEN });
+      sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
+      if (runtime.busy === turnId) runtime.busy = undefined;
+      log(`pager: ${deviceId} turn ${turnId}: still running after ${config.handOffAfterSeconds} s, so the device is free and the answer will come as an alert`);
+    }, handOffMs) : undefined;
     try {
       session = await gateway.dispatch({
         sessionId,
@@ -409,10 +424,15 @@ export const createPagerAdapter = ({
       });
     } catch (error) {
       warn(`pager: ${deviceId} turn ${turnId} failed: ${errorText(error)}`);
+      if (handedOff) {
+        await queueAlert(deviceId, agentId, 'The request I was still working on failed.');
+        return;
+      }
       fail(deviceId, 'turn_failed', 'The agent could not answer.', turnId);
       sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
       return;
     } finally {
+      clearTimeout(handOff);
       const left = (rendering.get(sessionId) ?? 1) - 1;
       if (left > 0) rendering.set(sessionId, left);
       else rendering.delete(sessionId);
@@ -422,6 +442,12 @@ export const createPagerAdapter = ({
       return;
     }
     const failure = turnFailureFor(session, key);
+    if (handedOff) {
+      // The device has moved on: the outcome is an alert, kept until seen.
+      const answer = failure !== undefined ? `That didn't work: ${failure}` : turnReplyFor(session, key) ?? '';
+      if (answer.trim().length > 0) await queueAlert(deviceId, agentId, answer);
+      return;
+    }
     if (failure !== undefined) {
       fail(deviceId, 'turn_failed', failure, turnId);
       sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });

@@ -124,6 +124,12 @@ listen.stop {turnId} ─────────────────▶ stt 
 The device plays audio as it arrives. It has 8 MB of PSRAM, so it can buffer
 a whole 60 s reply, and the plugin doesn't pace frames.
 
+A turn that is still running after `handOffAfterSeconds` (default 15, 0
+never) lets the device go: it gets `reply` with the screen "Still working on
+it. The answer will come as an alert." and `state: idle`, can start another
+turn at once, and the answer (or what went wrong) arrives later as an
+`alert`.
+
 If the device is gone when the reply is ready, the reply is queued as an
 alert instead. So is the reply of a pager turn the daemon finished after a
 restart.

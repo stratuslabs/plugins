@@ -107,6 +107,7 @@ Wi-Fi).
 | `speech.speaker` | `highPassHz 250, compress true` | Shaping for the pager's small speaker. |
 | `speech.*.timeoutMs` | 60 000 | How long one transcription or speech call may take. |
 | `alerts.queueLimit` | 50 | Unacknowledged alerts kept per device; the oldest go first. |
+| `handOffAfterSeconds` | 15 | A turn still running after this long frees the device, and its answer comes as an alert. 0 never does. |
 | `agents.<id>.epaperAvatar` | none | 1-bit art drawn for e-paper, ideally 200×200. URL or absolute path. |
 | `agents.<id>.avatar` | none | Any image, converted for e-paper. Used when there is no `epaperAvatar`. |
 | `agents.<id>.avatarTuning` | `black 50, gamma 0.8, focus [0.5, 0.4], zoom 1, smallZoom 1.8, background black` | See Avatars in PROTOCOL.md. `background: "white"` puts a cut-out (a PNG with a transparent background) on a white page instead of solid ink. |

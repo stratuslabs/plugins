@@ -618,7 +618,8 @@ const supersedeFromAnotherProcess = async (file, agentId, targetId) => {
     child.stdout.on('data', (chunk) => (String(chunk).includes('holding') ? resolve() : undefined));
     child.on('exit', (code) => reject(new Error(`the other process exited (${code}) before holding the lock`)));
   });
-  return exited;
+  // Wrapped, so awaiting this call waits for the lock and not for the exit.
+  return { exited };
 };
 
 test('a pin or a relabel waits for a write another process holds, then sees what it committed: a fact superseded meanwhile is not pinned or relabeled', async () => {
@@ -627,15 +628,13 @@ test('a pin or a relabel waits for a write another process holds, then sees what
   const pinTarget = await sqlite.append('ava', 'Ava likes tea');
   const relabelTarget = await sqlite.append('ava', 'Ava runs on Sundays');
 
-  let done = supersedeFromAnotherProcess(file, 'ava', pinTarget.id);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  let { exited } = await supersedeFromAnotherProcess(file, 'ava', pinTarget.id);
   await assert.rejects(() => sqlite.pin('ava', pinTarget.id), /nothing was pinned/);
-  await done;
+  await exited;
   assert.deepEqual(await sqlite.pinned('ava', { include: 'allocated' }), []);
 
-  done = supersedeFromAnotherProcess(file, 'ava', relabelTarget.id);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  ({ exited } = await supersedeFromAnotherProcess(file, 'ava', relabelTarget.id));
   assert.equal(await sqlite.reassertTrust('ava', relabelTarget.id, 'user'), false);
-  await done;
+  await exited;
   sqlite.close();
 });

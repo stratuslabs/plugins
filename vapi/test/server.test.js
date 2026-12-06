@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { createVapiAdapter } from '../lib/adapter.js';
 import { parseVapiConfig } from '../lib/config.js';
+import { TURN_FAILED } from '../lib/line.js';
 import { MAX_MISSES } from '../lib/passcode.js';
 import { baseConfig, CALL_ID, CALLER, fakeFetch, fakeGateway, fixture, get, post, postEvent, postLlm, SECRETS, signBody, spokenText, STRANGER } from './helpers.js';
 
@@ -10,26 +11,20 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((adapter) => adapter.stop()));
 });
 
-/** Starts an adapter on an ephemeral loopback port; `answer` stands in for step 2's dispatch. */
-const start = async ({ agent = {}, secrets = {}, fetch = fakeFetch().fetch, answer, callLimit } = {}) => {
+/** Starts an adapter on an ephemeral loopback port, with a gateway whose every turn says "Agent says hi." */
+const start = async ({ agent = {}, secrets = {}, fetch = fakeFetch().fetch, gateway = fakeGateway(), callLimit } = {}) => {
   const parsed = parseVapiConfig(baseConfig(agent), { blair: { ...SECRETS, ...secrets } });
   const logs = [];
-  const turns = [];
   const adapter = createVapiAdapter({
     ...parsed,
     log: (line) => logs.push(line),
     warn: (line) => logs.push(line),
     fetch,
     callLimit,
-    answer: answer ?? (async (turn) => {
-      turns.push(turn);
-      return 'Agent says hi.';
-    }),
   });
-  const gateway = fakeGateway();
   await adapter.start(gateway);
   running.push(adapter);
-  return { adapter, port: adapter.address().port, gateway, turns, logs };
+  return { adapter, port: adapter.address().port, gateway, turns: gateway.dispatched, logs };
 };
 
 const assistantRequest = (caller = CALLER) => {
@@ -119,7 +114,7 @@ test('another agent\'s secret cannot ask for this agent\'s number', async () => 
       atlas: { phoneNumberId: 'atlas-number', allowFrom: [STRANGER] },
     },
   }, { blair: { ...SECRETS }, atlas: { webhookSecret: 'atlas-hook', llmKey: 'atlas-llm', publicKey: 'atlas-public' } });
-  const adapter = createVapiAdapter({ ...parsed, log: () => {}, warn: () => {}, fetch: fakeFetch().fetch, answer: async () => 'x' });
+  const adapter = createVapiAdapter({ ...parsed, log: () => {}, warn: () => {}, fetch: fakeFetch().fetch });
   await adapter.start(fakeGateway());
   running.push(adapter);
   const { port } = adapter.address();
@@ -156,7 +151,7 @@ test('a model request with no call id is refused', async () => {
   assert.equal(turns.length, 0);
 });
 
-test('without a passcode an allowed caller\'s turn reaches the answer and streams back as SSE', async () => {
+test('without a passcode an allowed caller\'s turn reaches the agent and streams back as SSE', async () => {
   const { port, turns } = await start();
   const response = await postLlm(port, llmRequest({ messages: talk('What is on the board?') }));
   assert.equal(response.status, 200);
@@ -165,9 +160,8 @@ test('without a passcode an allowed caller\'s turn reaches the answer and stream
   assert.match(response.text, /data: \[DONE\]\n\n$/);
   assert.equal(turns.length, 1);
   assert.equal(turns[0].agentId, 'blair');
-  assert.equal(turns[0].callId, CALL_ID);
-  assert.equal(turns[0].caller, CALLER);
-  assert.equal(turns[0].after, 0);
+  assert.equal(turns[0].sessionId, `vapi:blair:${CALL_ID}`);
+  assert.match(turns[0].userMessage, /What is on the board\?$/);
 });
 
 test('a request that does not ask to stream gets one chat completion', async () => {
@@ -179,7 +173,7 @@ test('a request that does not ask to stream gets one chat completion', async () 
   assert.equal(JSON.parse(response.text).choices[0].message.content, 'Agent says hi.');
 });
 
-test('with a passcode, nothing reaches the answer until the keypad entry is right', async () => {
+test('with a passcode, nothing reaches the agent until the keypad entry is right', async () => {
   const { port, turns } = await start({ agent: { passcode: true }, secrets: { passcode: '2468' } });
   const spoken = await postLlm(port, llmRequest({ messages: talk('let me in') }));
   assert.equal(spoken.status, 200);
@@ -194,10 +188,10 @@ test('with a passcode, nothing reaches the answer until the keypad entry is righ
   const next = await postLlm(port, { ...right, messages: [...right.messages, { role: 'assistant', content: 'Thanks.' }, { role: 'user', content: 'What is on the board?' }] });
   assert.equal(spokenText(next.text), 'Agent says hi.');
   assert.equal(turns.length, 1);
-  assert.equal(turns[0].after, right.messages.length);
+  assert.equal(turns[0].userMessage.includes('Keypad'), false);
 });
 
-test(`${MAX_MISSES} wrong codes end the call through the control URL with the public key, and never reach the answer`, async () => {
+test(`${MAX_MISSES} wrong codes end the call through the control URL with the public key, and never reach the agent`, async () => {
   const fetch = fakeFetch();
   const { port, turns } = await start({ agent: { passcode: true }, secrets: { passcode: '2468' }, fetch: fetch.fetch });
   const messages = [{ role: 'assistant', content: 'code?' }];
@@ -270,11 +264,17 @@ test('a body over the limit is refused without being read whole', async () => {
   assert.ok(response.status === 413 || response.status === 'reset');
 });
 
-test('a failing answer is a 500 with no detail', async () => {
-  const { port } = await start({ answer: async () => { throw new Error('secret detail'); } });
+test('a dispatch that throws is spoken as a short apology, with no detail', async () => {
+  const gateway = fakeGateway();
+  gateway.dispatch = async () => {
+    throw new Error('secret detail');
+  };
+  const { port, logs } = await start({ gateway });
   const response = await postLlm(port, llmRequest({ messages: talk('hello') }));
-  assert.equal(response.status, 500);
+  assert.equal(response.status, 200);
+  assert.equal(spokenText(response.text), TURN_FAILED);
   assert.doesNotMatch(response.text, /secret detail/);
+  assert.ok(logs.some((line) => line.includes('secret detail')), 'the operator still sees why');
 });
 
 test('stop closes the listener', async () => {
@@ -287,7 +287,7 @@ test('stop closes the listener', async () => {
 test('with no agent to carry it does not listen at all', async () => {
   const parsed = parseVapiConfig(baseConfig(), {});
   const logs = [];
-  const adapter = createVapiAdapter({ ...parsed, log: (line) => logs.push(line), warn: (line) => logs.push(line), fetch: fakeFetch().fetch, answer: async () => '' });
+  const adapter = createVapiAdapter({ ...parsed, log: (line) => logs.push(line), warn: (line) => logs.push(line), fetch: fakeFetch().fetch });
   await adapter.start(fakeGateway());
   assert.equal(adapter.address(), undefined);
   assert.ok(logs.some((line) => /not listening/.test(line)));

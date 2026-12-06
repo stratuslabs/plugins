@@ -79,18 +79,162 @@ export const spokenText = (sse) => sse
   .map((line) => JSON.parse(line.slice('data: '.length)).choices?.[0]?.delta?.content ?? '')
   .join('');
 
-/** A gateway that records dispatches. Nothing in this plugin's first step should ever call it. */
-export const fakeGateway = () => {
-  const dispatched = [];
-  return {
-    dispatched,
-    dispatch: async (input) => {
-      dispatched.push(input);
-      return { id: input.sessionId, messages: [] };
+/** Waits for pending timers and I/O to run. */
+export const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * A stand-in for the host's gateway, as the channel contract describes it:
+ * dispatch with idempotency keys (a repeat of a live key gets `live`, of a
+ * finished one `finished` and the session), a bus, abortTurns, stopTasks
+ * and resolveApproval. A test drives each started turn: `speak` streams
+ * text on the bus, `finish` completes it with a reply, `fail` fails it,
+ * stamping the failure on the turn's message as core does. With
+ * `autoReply`, every turn says that and finishes at once. With `merge`, a
+ * dispatch that opts into merged turns while one runs on its session joins
+ * it the way core steers one in: its key goes on the turn's message
+ * (`absorbedKeys`), and it settles with the turn, before the turn's own
+ * caller.
+ */
+export const scriptedGateway = ({ autoReply, merge = false } = {}) => {
+  const handlers = new Set();
+  const turns = new Map();
+  const sessions = new Map();
+  const settle = (turn) => {
+    turn.settled = true;
+    for (const part of turn.steered ?? []) part.settled = true;
+  };
+  const gateway = {
+    dispatched: [],
+    started: [],
+    aborted: [],
+    stoppedTasks: [],
+    approvals: [],
+    bus: {
+      subscribe(handler) {
+        handlers.add(handler);
+        return () => handlers.delete(handler);
+      },
+      async emit(event) {
+        for (const handler of handlers) await handler(event);
+      },
     },
     agents: () => [{ id: 'blair', name: 'Blair' }],
-    resolveApproval: () => true,
-    bus: { on: () => () => {}, emit: () => {} },
+    dispatch(input) {
+      gateway.dispatched.push(input);
+      const known = input.idempotencyKey === undefined ? undefined : turns.get(input.idempotencyKey);
+      if (known && !known.settled) {
+        input.onRepeat?.('live');
+        return known.promise;
+      }
+      if (known) {
+        input.onRepeat?.('finished');
+        return Promise.resolve(sessions.get(input.sessionId));
+      }
+      const running = merge && input.onAbsorbed ? gateway.started.find((turn) => turn.input.sessionId === input.sessionId && !turn.settled) : undefined;
+      if (running) {
+        const session = sessions.get(input.sessionId);
+        const opening = session.messages.find((message) => message.idempotencyKey === running.input.idempotencyKey);
+        opening.absorbedKeys = [...(opening.absorbedKeys ?? []), input.idempotencyKey];
+        session.messages.push({ role: 'user', content: input.userMessage, steered: true });
+        const part = { input, settled: false };
+        part.promise = new Promise((resolve, reject) => {
+          part.resolve = resolve;
+          part.reject = reject;
+        });
+        running.steered.push(part);
+        turns.set(input.idempotencyKey, part);
+        return part.promise;
+      }
+      const turn = { input, settled: false, steered: [] };
+      turn.promise = new Promise((resolve, reject) => {
+        turn.resolve = resolve;
+        turn.reject = reject;
+      });
+      if (input.idempotencyKey !== undefined) turns.set(input.idempotencyKey, turn);
+      gateway.started.push(turn);
+      const session = sessions.get(input.sessionId) ?? { id: input.sessionId, status: 'running', messages: [] };
+      sessions.set(input.sessionId, session);
+      session.messages.push({ role: 'user', content: input.userMessage, idempotencyKey: input.idempotencyKey });
+      if (autoReply !== undefined) {
+        queueMicrotask(() => gateway.finish(turn, autoReply));
+      }
+      return turn.promise;
+    },
+    session: (sessionId) => sessions.get(sessionId),
+    /** Streams `text` on the bus as the session's next delta. */
+    speak: (turnOrSessionId, text) => gateway.bus.emit({ type: 'provider.delta', sessionId: typeof turnOrSessionId === 'string' ? turnOrSessionId : turnOrSessionId.input.sessionId, delta: { type: 'text', text } }),
+    /** Ends the turn: streams `reply` unless `streamed`, then completes the session. */
+    async finish(turn, reply, { streamed = false } = {}) {
+      const { sessionId } = turn.input;
+      if (!streamed && reply) await gateway.speak(sessionId, reply);
+      await gateway.bus.emit({ type: 'provider.response', sessionId, parts: reply ? [{ type: 'text', text: reply }] : [] });
+      const session = sessions.get(sessionId);
+      if (reply) session.messages.push({ role: 'assistant', content: reply });
+      session.status = 'completed';
+      settle(turn);
+      await gateway.bus.emit({ type: 'session.completed', sessionId });
+      for (const part of turn.steered) part.resolve(session);
+      turn.resolve(session);
+    },
+    async fail(turn, error = 'The model failed.') {
+      const { sessionId } = turn.input;
+      const session = sessions.get(sessionId);
+      session.status = 'failed';
+      session.lastError = error;
+      const opening = session.messages.find((message) => message.idempotencyKey === turn.input.idempotencyKey);
+      if (opening) opening.turnError = error;
+      settle(turn);
+      await gateway.bus.emit({ type: 'session.failed', sessionId, error });
+      for (const part of turn.steered) part.resolve(session);
+      turn.resolve(session);
+    },
+    abortTurns(sessionId, reason) {
+      gateway.aborted.push({ sessionId, reason });
+      return gateway.started.filter((turn) => turn.input.sessionId === sessionId && !turn.settled).length;
+    },
+    stopTasks(sessionId, stoppedBy) {
+      gateway.stoppedTasks.push({ sessionId, stoppedBy });
+      return { open: 0, stopped: Promise.resolve([]) };
+    },
+    resolveApproval(input) {
+      gateway.approvals.push(input);
+      return true;
+    },
+  };
+  return gateway;
+};
+
+/** A gateway that records dispatches and answers every turn with `reply`. */
+export const fakeGateway = (reply = 'Agent says hi.') => scriptedGateway({ autoReply: reply });
+
+/**
+ * POSTs a model request and reads the answer as it streams. `text()` is
+ * what has been spoken so far, `done` resolves with the whole answer, and
+ * `close()` hangs up the request the way Vapi does when the caller talks
+ * over the reply.
+ */
+export const openLlm = (port, body, { key = SECRETS.llmKey } = {}) => {
+  const raw = JSON.stringify(body);
+  let received = '';
+  let req;
+  const done = new Promise((resolve, reject) => {
+    req = request({ host: '127.0.0.1', port, path: '/vapi/llm/chat/completions', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(raw), authorization: `Bearer ${key}` } }, (res) => {
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        received += chunk;
+      });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: received }));
+      res.on('error', () => resolve({ status: res.statusCode, closed: true, text: received }));
+      res.on('aborted', () => resolve({ status: res.statusCode, closed: true, text: received }));
+    });
+    req.on('error', (error) => (req.destroyed ? resolve({ closed: true, text: received }) : reject(error)));
+    req.end(raw);
+  });
+  return {
+    done,
+    text: () => spokenText(received.slice(0, Math.max(0, received.lastIndexOf('\n\n')))),
+    raw: () => received,
+    close: () => req.destroy(),
   };
 };
 

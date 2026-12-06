@@ -49,6 +49,20 @@ export const SPEECH_CHUNK_BYTES = 16_000;
 /** About a minute of speech: text past this is not sent to text-to-speech. */
 export const SPEECH_TEXT_LIMIT = 1_200;
 export const TURN_ID = /^[A-Za-z0-9_-]{8,32}$/;
+/**
+ * The short status the device shows for each error code: its status strip
+ * fits 8 characters.
+ */
+export const STATUS_TEXT = Object.freeze({
+  nothing_heard: 'Silent',
+  agent_not_allowed: 'Denied',
+  stt_failed: 'STT fail',
+  tts_failed: 'TTS fail',
+  turn_failed: 'Failed',
+  busy: 'Busy',
+});
+export const STATUS_LIMIT = 8;
+
 /** What the screen says when a long turn lets the device go. */
 export const HAND_OFF_SCREEN = 'Still working on it. The answer will come as an alert.';
 const TRANSCRIPT_LIMIT = 140;
@@ -168,7 +182,13 @@ export const createPagerAdapter = ({
     return true;
   };
 
-  const fail = (deviceId, code, message, turnId) => sendTo(deviceId, { type: 'error', code, message: clip(message, 140), ...(turnId ? { turnId } : {}) });
+  /**
+   * An error the device shows in its status strip, which fits 8
+   * characters ("Playback" is its longest word), so `message` is a short
+   * word per code. The longer `reason` is for this file's reader and the
+   * log lines beside each call; it never goes to the device.
+   */
+  const fail = (deviceId, code, reason, turnId) => sendTo(deviceId, { type: 'error', code, message: STATUS_TEXT[code] ?? 'Error', ...(turnId ? { turnId } : {}) });
 
   // --- roster -------------------------------------------------------------
 
@@ -291,6 +311,9 @@ export const createPagerAdapter = ({
 
   const deliverReply = async (runtime, agentId, turnId, reply, timing) => {
     const deviceId = runtime.config.id;
+    // The device can take over a speaking turn by starting another one.
+    const turn = runtime.turn?.turnId === turnId ? runtime.turn : undefined;
+    if (turn) turn.phase = 'speaking';
     if (!live(runtime)) {
       // Gone (or back but not yet welcomed) before the answer was ready:
       // kept for it as an alert, sent after its next welcome.
@@ -323,7 +346,7 @@ export const createPagerAdapter = ({
     let speaking = false;
     let firstAt;
     try {
-      while (sent < MAX_SPEECH_BYTES) {
+      while (sent < MAX_SPEECH_BYTES && !turn?.superseded) {
         let next;
         try {
           next = await iterator.next();
@@ -337,8 +360,10 @@ export const createPagerAdapter = ({
         if (chunk.length === 0) continue;
         const conn = live(runtime);
         if (!conn) return;
+        if (turn?.superseded) break;
         if (!speaking) {
           speaking = true;
+          if (turn) turn.speaking = true;
           firstAt = Date.now();
           conn.send({ type: 'state', turnId, agentId, state: 'speaking' });
           conn.send({ type: 'speak.start', turnId, ...(whole ? { bytes: Math.min(source.length - (source.length % 2), MAX_SPEECH_BYTES) } : {}) });
@@ -351,6 +376,12 @@ export const createPagerAdapter = ({
     } finally {
       // Stopped early (the cap, a device gone): end the provider's stream.
       await iterator.return?.();
+    }
+    if (turn?.superseded) {
+      // A new turn took over: its speech was closed then (turn.stop), and
+      // nothing more is said about it.
+      log(`pager: ${deviceId} turn ${turnId}: a new turn took over, so the rest of this reply isn't spoken`);
+      return;
     }
     if (!speaking) {
       fail(deviceId, 'tts_failed', 'The reply could not be spoken.', turnId);
@@ -400,15 +431,29 @@ export const createPagerAdapter = ({
     // device on "busy" the whole time. After a while it lets the device
     // go: the screen says so, the device can start another turn, and the
     // answer arrives later as an alert.
+    // The device starting another turn hands this one off at once,
+    // quietly, since the device has already moved on.
     let handedOff = false;
-    const handOffMs = config.handOffAfterSeconds * 1000;
-    const handOff = handOffMs > 0 ? setTimeout(() => {
+    let handOffTimer;
+    const handOffNow = ({ quiet = false } = {}) => {
+      if (handedOff) return;
       handedOff = true;
-      sendTo(deviceId, { type: 'reply', turnId, agentId, screen: HAND_OFF_SCREEN });
-      sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
+      clearTimeout(handOffTimer);
+      if (!quiet) {
+        sendTo(deviceId, { type: 'reply', turnId, agentId, screen: HAND_OFF_SCREEN });
+        sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
+      }
       if (runtime.busy === turnId) runtime.busy = undefined;
-      log(`pager: ${deviceId} turn ${turnId}: still running after ${config.handOffAfterSeconds} s, so the device is free and the answer will come as an alert`);
-    }, handOffMs) : undefined;
+      log(quiet
+        ? `pager: ${deviceId} turn ${turnId}: a new turn took over, so its answer will come as an alert`
+        : `pager: ${deviceId} turn ${turnId}: still running after ${config.handOffAfterSeconds} s, so the device is free and the answer will come as an alert`);
+    };
+    const handOffMs = config.handOffAfterSeconds * 1000;
+    if (handOffMs > 0) handOffTimer = setTimeout(() => handOffNow(), handOffMs);
+    if (runtime.turn?.turnId === turnId) {
+      runtime.turn.phase = 'thinking';
+      runtime.turn.handOff = handOffNow;
+    }
     try {
       session = await gateway.dispatch({
         sessionId,
@@ -432,7 +477,7 @@ export const createPagerAdapter = ({
       sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
       return;
     } finally {
-      clearTimeout(handOff);
+      clearTimeout(handOffTimer);
       const left = (rendering.get(sessionId) ?? 1) - 1;
       if (left > 0) rendering.set(sessionId, left);
       else rendering.delete(sessionId);
@@ -460,9 +505,33 @@ export const createPagerAdapter = ({
     const listening = runtime.listen;
     runtime.listen = undefined;
     runtime.busy = listening.turnId;
+    // hearing -> thinking -> speaking; the device can take over the last two.
+    const turn = { turnId: listening.turnId, phase: 'hearing', superseded: false };
+    turn.stop = () => {
+      turn.superseded = true;
+      if (runtime.busy === turn.turnId) runtime.busy = undefined;
+      // Closed now, not when the provider's next chunk comes: the device
+      // must see this speech end before the new turn's begins.
+      if (turn.speaking) sendTo(runtime.config.id, { type: 'speak.end', turnId: turn.turnId });
+    };
+    runtime.turn = turn;
     track(runTurn(runtime, listening).finally(() => {
       if (runtime.busy === listening.turnId) runtime.busy = undefined;
+      if (runtime.turn === turn) runtime.turn = undefined;
     }));
+  };
+
+  /**
+   * A new push-to-talk while a turn is still going takes over: a thinking
+   * turn is handed off (its answer comes as an alert), a speaking one stops
+   * talking. Only a turn still being transcribed (a second or two) keeps
+   * the device busy.
+   */
+  const takeOver = (runtime) => {
+    const turn = runtime.turn;
+    if (!turn || turn.turnId !== runtime.busy) return;
+    if (turn.phase === 'thinking') turn.handOff?.({ quiet: true });
+    else if (turn.phase === 'speaking') turn.stop();
   };
 
   const onListenStart = (runtime, frame) => {
@@ -480,6 +549,7 @@ export const createPagerAdapter = ({
       fail(deviceId, 'agent_not_allowed', 'This device may not start conversations: it is not one of the principals.', turnId);
       return;
     }
+    if (runtime.busy && !runtime.listen) takeOver(runtime);
     if (runtime.listen || runtime.busy) {
       fail(deviceId, 'busy', 'Still on the last turn.', turnId);
       return;

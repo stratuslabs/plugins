@@ -74,8 +74,21 @@ a second time: it gets the first one's reply.
 The device caps an utterance at 30 s. The plugin also stops taking audio for
 a turn at 30 s (960 000 bytes) and treats that as `listen.stop`.
 
-One turn at a time per device: a `listen.start` while a turn is being heard
-or answered gets `error` `busy`.
+One turn at a time per device, but a new push-to-talk takes over from the
+last turn instead of waiting for it:
+
+- **Thinking** (the agent hasn't answered): the old turn is handed off
+  quietly. Nothing more is sent about it, and its answer arrives later as an
+  `alert`.
+- **Speaking**: its speech stops at once with `speak.end` for the old
+  `turnId`, and no `state: idle` follows for it. Its screen text was
+  already sent.
+- **Still being transcribed** (a second or two): the new `listen.start`
+  gets `error` `busy`.
+
+After starting a new turn, the device should drop speech frames that arrive
+before the next `speak.start`: a few of the old turn's may already be on
+the way.
 
 ## Plugin to device
 
@@ -91,7 +104,7 @@ or answered gets `error` `busy`.
 | `alert` | `alertId`, `agentId`, `title`, `body`, `priority: "normal" \| "urgent"`, `at` | A message the device should show. `title` is at most 32 characters (the agent's name). `body` is at most 140, shaped like `screen`. Sent again at every `hello` until acknowledged. |
 | `approval.request` | `approvalId`, `agentId`, `title`, `detail`, `approveLabel`, `denyLabel` | Shown under `agentId`'s avatar and name. `title` at most 40, a plain question such as `Send a message?`. `detail` at most 100, the call's arguments with the one that matters first, such as `Quote is $1,520; destination: slack C0123`. Labels at most 12. |
 | `approval.resolved` | `approvalId`, `outcome: "approved" \| "denied" \| "expired" \| "elsewhere"` | Clear the prompt. `approved` and `denied` mean this device answered; `elsewhere` means someone else did (Slack, the dashboard, another pager) or it is no longer pending; `expired` means nobody did. |
-| `error` | `code`, `message`, `turnId?` | Codes: `nothing_heard`, `agent_not_allowed`, `stt_failed`, `tts_failed`, `turn_failed`, `busy`. A turn that fails after `transcript` gets `error` with its `turnId` and no `speak.*`. |
+| `error` | `code`, `message`, `turnId?` | Codes: `nothing_heard`, `agent_not_allowed`, `stt_failed`, `tts_failed`, `turn_failed`, `busy`. `message` is a status for the device's strip, at most 8 characters: `Silent`, `Denied`, `STT fail`, `TTS fail`, `Failed`, `Busy`. A turn that fails after `transcript` gets `error` with its `turnId` and no `speak.*`. |
 
 `Agent` is `{ id, name, avatar }`. `avatar` holds:
 

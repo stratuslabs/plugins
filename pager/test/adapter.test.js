@@ -233,7 +233,7 @@ test('a failed turn is turn_failed after the transcript, with no speech', async 
   speak(device);
   await device.next('transcript');
   const error = await device.next('error');
-  assert.deepEqual(error, { type: 'error', code: 'turn_failed', message: 'The provider is down.', turnId: TURN });
+  assert.deepEqual(error, { type: 'error', code: 'turn_failed', message: 'Failed', turnId: TURN }, 'a short status; the reason stays in the session');
   assert.equal(device.of('speak.start').length, 0);
   await device.close();
 });
@@ -273,24 +273,88 @@ test('speech past 60 s is cut to 60 s', async (t) => {
   await device.close();
 });
 
-test('a second listen.start while a turn runs is busy', async (t) => {
+test('a new push-to-talk while a turn is thinking takes over: the device moves on and the old answer comes as an alert', async (t) => {
   const pager = await startPager();
   t.after(() => pager.adapter.stop());
   let release;
-  pager.gateway.reply = () => new Promise((resolve) => {
-    release = () => resolve('done');
-  });
+  pager.gateway.reply = (input) => (input.agentId === 'atlas' || input.idempotencyKey.endsWith('turn-0001')
+    ? new Promise((resolve) => {
+      release = () => resolve('The long job is done.');
+    })
+    : 'Blair here.');
   const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
   await device.next('welcome');
   speak(device);
   await until(() => release !== undefined, 'the turn to start');
+  speak(device, { turnId: 'turn-0002', agentId: 'scout' });
+  const reply = await device.next('reply');
+  assert.equal(reply.turnId, 'turn-0002');
+  assert.equal(device.of('error').length, 0, 'not busy');
+  assert.equal(device.of('reply').filter((frame) => frame.turnId === TURN).length, 0, 'nothing more is said about the old turn');
+  release();
+  assert.equal((await device.next('alert')).body, 'The long job is done.');
+  await device.close();
+});
+
+test('a new push-to-talk while a reply is being spoken stops that speech and starts the new turn', async (t) => {
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const speech = fakeSpeech();
+  speech.tts = async (text, { agentId }) => (agentId === 'blair'
+    ? (async function* long() {
+      yield Buffer.alloc(16_000, 1);
+      await gate;
+      yield Buffer.alloc(16_000, 1);
+    })()
+    : Buffer.alloc(3200, 1));
+  const pager = await startPager({ speech });
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  speak(device);
+  await device.next('speak.start');
+  speak(device, { turnId: 'turn-0002', agentId: 'scout' });
+  const ended = await device.next('speak.end');
+  assert.equal(ended.turnId, TURN, 'the old speech is closed');
+  release();
+  await until(() => device.of('speak.end').some((frame) => frame.turnId === 'turn-0002'), 'the new turn to be spoken');
+  assert.ok(device.of('reply').some((frame) => frame.turnId === 'turn-0002'));
+  assert.equal(device.of('speak.end').filter((frame) => frame.turnId === TURN).length, 1, 'the old speech is closed once');
+  assert.equal(device.of('error').length, 0);
+  assert.equal(device.of('state').filter((frame) => frame.turnId === TURN && frame.state === 'idle').length, 0, 'no idle for the old turn');
+  await device.close();
+});
+
+test('a new push-to-talk while the last one is still being transcribed is busy', async (t) => {
+  let hear;
+  const speech = fakeSpeech();
+  speech.stt = () => new Promise((resolve) => {
+    hear = () => resolve({ text: 'hello' });
+  });
+  const pager = await startPager({ speech });
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  speak(device);
+  await until(() => hear !== undefined, 'transcription to start');
   device.send({ type: 'listen.start', turnId: 'turn-0002', agentId: 'blair' });
   const busy = await device.next('error');
-  assert.equal(busy.code, 'busy');
-  assert.equal(busy.turnId, 'turn-0002');
-  release();
+  assert.deepEqual(busy, { type: 'error', code: 'busy', message: 'Busy', turnId: 'turn-0002' });
+  hear();
   await device.next('speak.end');
   await device.close();
+});
+
+test('every status the device is sent fits its 8-character strip', async () => {
+  const { STATUS_TEXT, STATUS_LIMIT } = await import('../lib/adapter.js');
+  assert.equal(STATUS_LIMIT, 'Playback'.length);
+  for (const [code, text] of Object.entries(STATUS_TEXT)) {
+    assert.ok(text.length <= STATUS_LIMIT, `${code}: ${text}`);
+  }
+  for (const state of ['thinking', 'speaking', 'idle']) assert.ok(state.length <= STATUS_LIMIT);
+  assert.deepEqual(Object.keys(STATUS_TEXT).sort(), ['agent_not_allowed', 'busy', 'nothing_heard', 'stt_failed', 'tts_failed', 'turn_failed']);
 });
 
 test('a long turn lets the device go: it can talk to another agent, and the answer comes later as an alert', async (t) => {

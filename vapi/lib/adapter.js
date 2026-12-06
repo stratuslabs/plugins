@@ -1,0 +1,311 @@
+import { createServer } from 'node:http';
+import { assistantFor, REFUSAL } from './assistant.js';
+import { bearerMatches, signatureValid, SIGNATURE_HEADER, TIMESTAMP_HEADER } from './auth.js';
+import { checkPhoneNumber } from './check.js';
+import { CALL_LIMIT, createPasscodeGate, MAX_MISSES } from './passcode.js';
+import { speak } from './speech.js';
+
+/**
+ * The vapi channel adapter: one loopback listener for every agent with a
+ * line, serving two POST paths and nothing else.
+ *
+ * - `/vapi/events`: Vapi's server messages, signed with the agent's
+ *   `webhookSecret`. An `assistant-request` is answered with the transient
+ *   assistant when the caller is on the agent's `allowFrom`, and with a
+ *   spoken refusal otherwise. Other messages are acknowledged.
+ * - `/vapi/llm/chat/completions`: each caller turn, carrying the agent's
+ *   `llmKey`. The caller is checked again, then the passcode gate, and only
+ *   then does the turn reach `answer`.
+ *
+ * Every request is authenticated before its body is parsed, and a request
+ * authenticated as one agent never reaches another agent's number. How
+ * Vapi reaches this listener (a tunnel, a proxy, Fly's edge) is the
+ * deployment's business: the listener only ever sees loopback traffic by
+ * default.
+ *
+ * `answer({ agentId, callId, caller, messages, after, call, stream })`
+ * returns the text to speak for a caller turn. `after` is the index in
+ * `messages` where the call's own turns start (past the passcode entry).
+ */
+
+export const MAX_BODY_BYTES = 4 * 1024 * 1024;
+export const EVENTS_PATH = '/vapi/events';
+export const MODEL_PATH = '/vapi/llm/chat/completions';
+export const CONTROL_TIMEOUT_MS = 5_000;
+
+/** The last four digits only: enough to tell callers apart in a log, not to dial them. */
+const masked = (number) => (typeof number === 'string' && number.length > 4 ? `…${number.slice(-4)}` : 'an unknown number');
+
+/** The one value the given fields agree on, or undefined when they're absent or disagree. */
+const agreed = (...values) => {
+  const present = values.filter((value) => typeof value === 'string' && value.length > 0);
+  return present.length > 0 && present.every((value) => value === present[0]) ? present[0] : undefined;
+};
+
+/** Only Vapi's own control hosts get the public key. */
+const vapiControlUrl = (value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password && (url.hostname === 'vapi.ai' || url.hostname.endsWith('.vapi.ai'));
+  } catch {
+    return false;
+  }
+};
+
+const readBody = (request) => new Promise((resolve, reject) => {
+  const declared = Number(request.headers['content-length']);
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    reject(Object.assign(new Error('request body too large'), { status: 413 }));
+    return;
+  }
+  const chunks = [];
+  let size = 0;
+  let over = false;
+  request.on('data', (chunk) => {
+    if (over) {
+      return;
+    }
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) {
+      over = true;
+      reject(Object.assign(new Error('request body too large'), { status: 413 }));
+      return;
+    }
+    chunks.push(chunk);
+  });
+  request.on('end', () => resolve(Buffer.concat(chunks)));
+  request.on('error', reject);
+});
+
+const reply = (response, status, body) => {
+  if (response.headersSent || response.destroyed) {
+    return;
+  }
+  const raw = JSON.stringify(body ?? {});
+  response.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(raw) });
+  response.end(raw);
+};
+
+export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, warn = () => {}, fetch = globalThis.fetch, answer, now = Date.now, callLimit = CALL_LIMIT }) => {
+  const byNumber = new Map([...agents.values()].map((agent) => [agent.phoneNumberId, agent]));
+  const gates = new Map(
+    [...agents.values()]
+      .filter((agent) => agent.passcode)
+      .map((agent) => [agent.id, createPasscodeGate({ code: agent.passcode, greeting: agent.firstMessage, limit: callLimit })]),
+  );
+  // Calls this line ended, bounded like the passcode record so the two forget the same oldest calls.
+  const ended = new Set();
+  const markEnded = (callId) => {
+    ended.add(callId);
+    while (ended.size > callLimit) {
+      ended.delete(ended.values().next().value);
+    }
+  };
+  let server;
+
+  /** Ends a call through its control URL after saying `text`. False when it couldn't. */
+  const hangUp = async (agent, callId, controlUrl, text) => {
+    if (!vapiControlUrl(controlUrl)) {
+      warn(`vapi: call ${callId} to ${agent.id} has no Vapi control URL, so it can't be ended from here. It is told goodbye and every turn stays refused.`);
+      return false;
+    }
+    try {
+      const response = await fetch(controlUrl, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${agent.secrets.publicKey}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'say', content: text, endCallAfterSpoken: true }),
+        signal: AbortSignal.timeout(CONTROL_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        warn(`vapi: ending call ${callId} to ${agent.id} failed, Vapi answered ${response.status}. Every turn stays refused.`);
+        return false;
+      }
+      return true;
+    } catch (error) {
+      warn(`vapi: ending call ${callId} to ${agent.id} failed (${error instanceof Error ? error.message : String(error)}). Every turn stays refused.`);
+      return false;
+    }
+  };
+
+  const onAssistantRequest = (response, message, signers) => {
+    const numberId = agreed(message.call?.phoneNumberId, message.phoneNumber?.id);
+    const agent = numberId === undefined ? undefined : byNumber.get(numberId);
+    if (!agent) {
+      warn('vapi: refused a call to a phone number no agent here answers. Check the agents\' phoneNumberId.');
+      reply(response, 200, { error: REFUSAL });
+      return;
+    }
+    if (!signers.includes(agent)) {
+      reply(response, 401);
+      return;
+    }
+    const caller = agreed(message.call?.customer?.number, message.customer?.number);
+    const callId = typeof message.call?.id === 'string' ? message.call.id : 'with no id';
+    if (caller === undefined || !agent.allowFrom.has(caller)) {
+      log(`vapi: refused call ${callId} to ${agent.id} from ${masked(caller)}, which is not on its allowFrom.`);
+      reply(response, 200, { error: REFUSAL });
+      return;
+    }
+    log(`vapi: call ${callId} to ${agent.id} from ${masked(caller)}, answering.`);
+    reply(response, 200, { assistant: assistantFor(agent, { publicUrl }) });
+  };
+
+  const onEvent = (request, response, raw) => {
+    const signers = [...agents.values()].filter((agent) => signatureValid({
+      secret: agent.secrets.webhookSecret,
+      signature: request.headers[SIGNATURE_HEADER],
+      timestamp: request.headers[TIMESTAMP_HEADER],
+      body: raw,
+      now: now(),
+    }));
+    if (signers.length === 0) {
+      reply(response, 401);
+      return;
+    }
+    let body;
+    try {
+      body = JSON.parse(raw.toString('utf8'));
+    } catch {
+      reply(response, 400);
+      return;
+    }
+    const message = body?.message;
+    if (message?.type === 'assistant-request') {
+      onAssistantRequest(response, message, signers);
+      return;
+    }
+    reply(response, 200, {});
+  };
+
+  const onModelRequest = async (request, response, raw) => {
+    const keyed = [...agents.values()].filter((agent) => bearerMatches(request.headers.authorization, agent.secrets.llmKey));
+    if (keyed.length === 0) {
+      reply(response, 401);
+      return;
+    }
+    let body;
+    try {
+      body = JSON.parse(raw.toString('utf8'));
+    } catch {
+      reply(response, 400);
+      return;
+    }
+    const numberId = agreed(body?.phoneNumber?.id, body?.call?.phoneNumberId);
+    const agent = numberId === undefined ? undefined : byNumber.get(numberId);
+    if (!agent || !keyed.includes(agent)) {
+      reply(response, 401);
+      return;
+    }
+    const callId = body.call?.id;
+    if (typeof callId !== 'string' || callId.length === 0) {
+      reply(response, 400);
+      return;
+    }
+    const caller = agreed(body.customer?.number, body.call?.customer?.number);
+    if (caller === undefined || !agent.allowFrom.has(caller)) {
+      log(`vapi: refused a turn on call ${callId} to ${agent.id} from ${masked(caller)}, which is not on its allowFrom.`);
+      reply(response, 403);
+      return;
+    }
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    const stream = body.stream !== false;
+    let after = 0;
+    const gate = gates.get(agent.id);
+    if (gate) {
+      const result = gate.check(callId, messages);
+      if (result.kind === 'speak' || result.kind === 'accepted') {
+        speak(response, result.text, { stream });
+        return;
+      }
+      if (result.kind === 'hangup') {
+        let ending = false;
+        if (!ended.has(callId)) {
+          log(`vapi: call ${callId} to ${agent.id} missed the passcode ${MAX_MISSES} times; ending it.`);
+          ending = await hangUp(agent, callId, body.call?.monitor?.controlUrl, result.text);
+          if (ending) {
+            markEnded(callId);
+          }
+        }
+        speak(response, ending || ended.has(callId) ? '' : result.text, { stream });
+        return;
+      }
+      after = result.after;
+    }
+    const text = await answer({ agentId: agent.id, callId, caller, messages, after, call: body.call, stream });
+    speak(response, text, { stream });
+  };
+
+  const handle = async (request, response) => {
+    const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+    if (path !== EVENTS_PATH && path !== MODEL_PATH) {
+      reply(response, 404);
+      return;
+    }
+    if (request.method !== 'POST') {
+      response.setHeader('allow', 'POST');
+      reply(response, 405);
+      return;
+    }
+    let raw;
+    try {
+      raw = await readBody(request);
+    } catch (error) {
+      response.setHeader('connection', 'close');
+      reply(response, error.status ?? 400);
+      response.once('finish', () => request.destroy());
+      return;
+    }
+    if (path === EVENTS_PATH) {
+      onEvent(request, response, raw);
+      return;
+    }
+    await onModelRequest(request, response, raw);
+  };
+
+  const adapter = {
+    name: 'vapi',
+    checked: Promise.resolve(),
+    address: () => server?.address() ?? undefined,
+    async start() {
+      if (agents.size === 0) {
+        log('vapi: no agent has a phone number and its secrets, so the line is not listening.');
+        return;
+      }
+      server = createServer((request, response) => {
+        handle(request, response).catch((error) => {
+          warn(`vapi: a request failed: ${error instanceof Error ? error.message : String(error)}`);
+          reply(response, 500, { error: 'internal error' });
+        });
+      });
+      // A slow sender can't hold a connection open: Vapi sends whole requests at once.
+      server.headersTimeout = 10_000;
+      server.requestTimeout = 30_000;
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(listen.port, listen.host, () => {
+          server.off('error', reject);
+          resolve();
+        });
+      });
+      const bound = server.address();
+      log(`vapi: listening on ${bound.address}:${bound.port} for ${[...agents.keys()].join(', ')}; Vapi reaches it at ${publicUrl}.`);
+      adapter.checked = Promise.all([...agents.values()].map(async (agent) => {
+        const result = await checkPhoneNumber({ agent, publicUrl, fetch }).catch(() => undefined);
+        for (const line of result?.lines ?? []) {
+          (result.ok ? log : warn)(line);
+        }
+      }));
+    },
+    async stop() {
+      const closing = server;
+      server = undefined;
+      if (!closing) {
+        return;
+      }
+      const closed = new Promise((resolve) => closing.close(() => resolve()));
+      closing.closeAllConnections();
+      await closed;
+    },
+  };
+  return adapter;
+};

@@ -310,10 +310,11 @@ turns off either.
 
 ## Replies that fit a pager
 
-- Every transcript is dispatched after a one-paragraph note saying it was
-  spoken into a pager, that the answer is read aloud and its first 140
-  characters shown, and asking for one to three short sentences with no
-  markdown, lists, links or code. (Core has no channel-supplied reply
+- Every transcript is dispatched after a short note saying it was spoken
+  into a pager and that the answer is read aloud and shown on a tiny
+  screen. It asks for one short sentence by default (under 15 words, the
+  answer itself, no preamble or follow-up offer), more only when the person
+  asks for details, and no markdown, lists, links or code. (Core has no channel-supplied reply
   guidance; this is the place a channel already uses for what an agent
   should know about a message.)
 - `screen` is the reply with markdown removed, made ASCII, collapsed to

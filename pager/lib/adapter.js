@@ -76,9 +76,10 @@ const MAX_AVATAR_SIZES = 4;
  * message (Slack's attachment notes, Vapi's call note).
  */
 export const PAGER_NOTE = '(Spoken into a handheld pager and transcribed, so expect transcription slips. '
-  + 'Your reply is read aloud, and its first 140 characters are shown on a small black-and-white screen. '
-  + 'Answer in one to three short spoken sentences, with no markdown, lists, links or code. '
-  + 'If something needs more, offer to send it to a text channel.)';
+  + 'Your reply is read aloud and shown on a tiny screen. '
+  + 'Answer in one short sentence, under 15 words: the answer itself, with no preamble, no details and no follow-up offer. '
+  + 'Give more, still in a few short sentences, only when they ask for details. '
+  + 'No markdown, lists, links or code. If something needs them, send it to a text channel and say you did.)';
 
 const errorText = (error) => (error instanceof Error ? error.message : String(error));
 

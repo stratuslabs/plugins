@@ -35,7 +35,7 @@ import {
 import { approvalPrompt, outcomeFor } from './prompts.js';
 import { createPagerServer } from './server.js';
 import { createSpeakerShaper } from './speech/shaping.js';
-import { clip, screenText, speakable, toAscii } from './text.js';
+import { clip, screenText, speakable, spokenWords, toAscii } from './text.js';
 import { BYTES_PER_SECOND, SAMPLE_RATE } from './wav.js';
 
 export const CHANNEL = 'pager';
@@ -375,7 +375,7 @@ export const createPagerAdapter = ({
     const started = Date.now();
     let heard;
     try {
-      heard = ((await speech.stt(pcm, { agentId, sampleRate: SAMPLE_RATE })).text ?? '').trim();
+      heard = spokenWords((await speech.stt(pcm, { agentId, sampleRate: SAMPLE_RATE })).text);
     } catch (error) {
       warn(`pager: speech-to-text failed for ${deviceId} turn ${turnId} (${pcm.length} bytes): ${errorText(error)}`);
       fail(deviceId, 'stt_failed', 'Speech-to-text failed.', turnId);

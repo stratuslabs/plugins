@@ -187,6 +187,31 @@ test('silence is nothing_heard and dispatches nothing', async (t) => {
   await device.close();
 });
 
+test('a transcript of only non-speech markers like [BLANK_AUDIO] is nothing_heard', async (t) => {
+  for (const transcript of ['[BLANK_AUDIO]', ' [ Silence ] ', '(wind blowing)', '[MUSIC] (applause)']) {
+    const pager = await startPager({ speech: fakeSpeech({ transcript }) });
+    const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+    await device.next('welcome');
+    speak(device);
+    assert.equal((await device.next('error')).code, 'nothing_heard', transcript);
+    assert.equal(pager.gateway.dispatches.length, 0, transcript);
+    await device.close();
+    await pager.adapter.stop();
+  }
+});
+
+test('non-speech markers are dropped from a transcript that has words', async (t) => {
+  const pager = await startPager({ speech: fakeSpeech({ transcript: '[BLANK_AUDIO] Testing, testing. [MUSIC]' }) });
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  speak(device);
+  assert.equal((await device.next('transcript')).text, 'Testing, testing.');
+  await device.next('speak.end');
+  assert.ok(pager.gateway.dispatches[0].userMessage.endsWith('\n\nTesting, testing.'));
+  await device.close();
+});
+
 test('a speech-to-text failure is stt_failed, logged without the audio', async (t) => {
   const warnings = [];
   const pager = await startPager({ speech: fakeSpeech({ transcript: new Error('whisper-cli exited with 1') }), warnings });

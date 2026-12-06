@@ -129,5 +129,16 @@ export const clip = (text, limit) => {
 };
 
 /** A reply as the screen shows it: no markdown, ASCII, at most 140 characters. */
+/**
+ * A transcript without the non-speech markers speech-to-text writes for
+ * silence and noise: whisper's `[BLANK_AUDIO]`, `[ Silence ]` or `[MUSIC]`
+ * anywhere, and `(wind blowing)`-style notes when nothing else was heard.
+ * What's left is trimmed, so a turn of pure silence comes out empty.
+ */
+export const spokenWords = (transcript) => {
+  const words = String(transcript ?? '').replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
+  return /^(\([^)]*\)\s*)*$/.test(words) ? '' : words;
+};
+
 export const SCREEN_LIMIT = 140;
 export const screenText = (reply, limit = SCREEN_LIMIT) => clip(stripMarkdown(reply), limit);

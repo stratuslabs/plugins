@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -224,4 +224,17 @@ test('a destination takes a file: uploaded into the thread it names', async (t) 
   assert.equal(post.channelId, THREAD);
   assert.equal(post.body.content, 'Weekly report');
   assert.deepEqual(post.files.map((f) => [f.name, f.bytes.toString()]), [['report.csv', 'a,b\n1,2\n']]);
+});
+
+test('a destination refuses a file with a second name: it may be one the agent may not read', async (t) => {
+  const { discord, adapter } = await setUp(t);
+  const elsewhere = await mkdtemp(path.join(os.tmpdir(), 'discord-private-'));
+  const secret = path.join(elsewhere, 'credentials.json');
+  await writeFile(secret, '{"token":"not for the channel"}');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'discord-out-'));
+  const file = path.join(dir, 'report.csv');
+  await link(secret, file);
+  const connection = await adapter.resolveOutbound({ agentId: 'ava', to: CHANNEL, thread: THREAD });
+  await assert.rejects(connection.upload(file, 'Weekly report'), /report\.csv has another name too \(a hard link\)/);
+  assert.equal(discord.state.posts.length, 0);
 });

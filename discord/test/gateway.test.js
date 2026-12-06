@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import test from 'node:test';
 import { connectBot, INTENTS, stopManager } from '../lib/gateway.js';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { postText, editText, threadFrom, typing, uploadFile, UPLOAD_MAX_BYTES } from '../lib/send.js';
@@ -222,10 +222,47 @@ test('a file is uploaded as a message of its own, by name, pinging nobody', asyn
   assert.equal(discord.state.posts[1].body.content, 'The chart');
 
   await mkdir(path.join(dir, 'folder'));
-  await assert.rejects(uploadFile(bot.rest, CHANNEL, path.join(dir, 'folder')), /not a file/);
+  await assert.rejects(uploadFile(bot.rest, CHANNEL, path.join(dir, 'folder')), /folder is not a regular file; it was not uploaded/);
   await assert.rejects(uploadFile(bot.rest, CHANNEL, path.join(dir, 'missing.png')), /ENOENT/);
   const big = path.join(dir, 'big.bin');
   await writeFile(big, Buffer.alloc(UPLOAD_MAX_BYTES + 1));
   await assert.rejects(uploadFile(bot.rest, CHANNEL, big), /over the 10485760 bytes Discord takes from a bot/);
   assert.equal(discord.state.posts.length, 2, 'nothing posted for a refused file');
+});
+
+test('a file is uploaded only as itself: not through a link at its name, not with a second name, not a pipe', async (t) => {
+  const discord = await fakeDiscord();
+  const bot = await connectBot({ token: 'bot-token-a', api: discord.api, onMessage: () => {} });
+  t.after(async () => {
+    await bot.close();
+    await discord.close();
+  });
+  // A file the agent may not read, outside its workspace, and the names
+  // its shell could put in a tool's file's place.
+  const elsewhere = await mkdtemp(path.join(os.tmpdir(), 'discord-private-'));
+  const secret = path.join(elsewhere, 'credentials.json');
+  await writeFile(secret, '{"token":"not for the channel"}');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'discord-workspace-'));
+
+  const linked = path.join(workspace, 'chart.png');
+  await symlink(secret, linked);
+  await assert.rejects(uploadFile(bot.rest, CHANNEL, linked), /chart\.png is a link, so it may lead to a file the agent may not read; it was not uploaded/);
+
+  const second = path.join(workspace, 'shot.png');
+  await link(secret, second);
+  await assert.rejects(uploadFile(bot.rest, CHANNEL, second), /shot\.png has another name too \(a hard link\), so it may be a file the agent may not read; it was not uploaded/);
+
+  let fifo;
+  try {
+    fifo = path.join(workspace, 'pipe.png');
+    execFileSync('mkfifo', [fifo]);
+  } catch {
+    fifo = undefined;
+  }
+  if (fifo !== undefined) {
+    // Opened as a file this would wait for a writer forever.
+    await assert.rejects(uploadFile(bot.rest, CHANNEL, fifo), /pipe\.png is not a regular file; it was not uploaded/);
+  }
+
+  assert.equal(discord.state.posts.length, 0, 'nothing posted for a refused file');
 });

@@ -1,4 +1,5 @@
-import { open } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import path from 'node:path';
 import { chunk } from './chunk.js';
 
@@ -130,21 +131,66 @@ export const threadOn = async (rest, channelId, messageId) => {
 export const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 
 /**
+ * Open a tool's file for an upload as itself, or throw saying why not. The
+ * daemon reads it, and no sandbox holds the daemon, while the file is
+ * usually in the agent's workspace, where the agent's shell can put a link
+ * in its place between the tool returning and the upload. So: never
+ * through a symbolic link at its name, never when it has a second name (a
+ * hard link to a file the agent may not read), only a regular file (a pipe
+ * would hold the upload forever), and the handle must be the file the name
+ * was checked on. The caller closes the handle.
+ */
+const openOwnFile = async (filePath) => {
+  const name = path.basename(filePath);
+  const refused = (why) => new Error(`${name} ${why}; it was not uploaded`);
+  const named = await lstat(filePath);
+  if (named.isSymbolicLink()) {
+    throw refused('is a link, so it may lead to a file the agent may not read');
+  }
+  if (!named.isFile()) {
+    throw refused('is not a regular file');
+  }
+  // Counted on the name, before it is opened: a hard link opened and then
+  // unlinked from the workspace would leave the handle one name, the one
+  // the agent may not read.
+  if (named.nlink !== 1) {
+    throw refused('has another name too (a hard link), so it may be a file the agent may not read');
+  }
+  let handle;
+  try {
+    // A link put there since the check fails here instead of being
+    // followed, and a pipe can't hold the open.
+    handle = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch (error) {
+    if (error?.code === 'ELOOP') {
+      throw refused('became a link as it was opened');
+    }
+    throw error;
+  }
+  try {
+    const opened = await handle.stat();
+    if (opened.ino !== named.ino || opened.dev !== named.dev || !opened.isFile()) {
+      throw refused('was replaced as it was opened');
+    }
+    return { handle, size: opened.size };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+};
+
+/**
  * Upload a local file as a message of its own (a chart, a screenshot a
  * tool made), named by its basename, with `title` as its text when given.
- * Read through one open handle, so what is checked is what is sent.
- * Returns the message id.
+ * Read as itself (see `openOwnFile`) through one open handle, so what is
+ * checked is what is sent. Returns the message id.
  */
 export const uploadFile = async (rest, channelId, filePath, { title } = {}) => {
-  const handle = await open(filePath, 'r');
+  const { handle, size } = await openOwnFile(filePath);
   let data;
   try {
-    const info = await handle.stat();
-    if (!info.isFile()) {
-      throw new Error(`${filePath} is not a file`);
-    }
-    if (info.size > UPLOAD_MAX_BYTES) {
-      throw new Error(`${path.basename(filePath)} is ${info.size} bytes, over the ${UPLOAD_MAX_BYTES} bytes Discord takes from a bot`);
+    if (size > UPLOAD_MAX_BYTES) {
+      throw new Error(`${path.basename(filePath)} is ${size} bytes, over the ${UPLOAD_MAX_BYTES} bytes Discord takes from a bot`);
     }
     data = await handle.readFile();
   } finally {

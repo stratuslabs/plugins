@@ -353,15 +353,26 @@ export const createPagerAdapter = ({
 
   // --- voice turns --------------------------------------------------------
 
-  const deliverReply = async (runtime, agentId, turnId, reply, timing) => {
+  /**
+   * A reply the device can't get now is kept as an alert, except a
+   * greeting's: a greeting never becomes an alert, so it is dropped.
+   */
+  const deliverReply = async (runtime, agentId, turnId, reply, timing, { greeting = false } = {}) => {
     const deviceId = runtime.config.id;
+    const keepForLater = async (why) => {
+      if (greeting) {
+        log(`pager: ${deviceId} turn ${turnId}: the device left ${why}, so the greeting is dropped`);
+        return;
+      }
+      if (reply.trim().length > 0) await queueAlert(deviceId, agentId, reply);
+    };
     // The device can take over a speaking turn by starting another one.
     const turn = runtime.turn?.turnId === turnId ? runtime.turn : undefined;
     if (turn) turn.phase = 'speaking';
     if (!live(runtime)) {
       // Gone (or back but not yet welcomed) before the answer was ready:
       // kept for it as an alert, sent after its next welcome.
-      if (reply.trim().length > 0) await queueAlert(deviceId, agentId, reply);
+      await keepForLater('before the reply was ready');
       return;
     }
     sendTo(deviceId, { type: 'reply', turnId, agentId, screen: screenText(reply) });
@@ -436,8 +447,8 @@ export const createPagerAdapter = ({
     if (!conn) {
       // The device left before this reply was all said, and isn't back
       // yet: like a reply ready while it was away, it's kept as an alert.
-      log(`pager: ${deviceId} turn ${turnId}: the device left before the reply was said, so it's kept as an alert`);
-      await queueAlert(deviceId, agentId, reply);
+      if (!greeting) log(`pager: ${deviceId} turn ${turnId}: the device left before the reply was said, so it's kept as an alert`);
+      await keepForLater('before the reply was said');
       return;
     }
     if (speaking && conn !== speakingOn) {
@@ -593,7 +604,7 @@ export const createPagerAdapter = ({
       sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
       return;
     }
-    await deliverReply(runtime, agentId, turnId, turnReplyFor(session, key) ?? '', { heardMs, agentMs: Date.now() - asked });
+    await deliverReply(runtime, agentId, turnId, turnReplyFor(session, key) ?? '', { heardMs, agentMs: Date.now() - asked }, { greeting });
   };
 
   const finishListening = (runtime) => {

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
 import { HAND_OFF_SCREEN, wakeMoment, wakeNote } from '../lib/adapter.js';
 import { parsePagerConfig } from '../lib/config.js';
@@ -199,4 +201,51 @@ test('config: greetOnWake is a boolean per device, on by default; timeZone must 
   assert.equal(parsePagerConfig(base()).timeZone, undefined);
   assert.equal(parsePagerConfig(base({}, { timeZone: 'Europe/London' })).timeZone, 'Europe/London');
   assert.throws(() => parsePagerConfig(base({}, { timeZone: 'Mars/Olympus' })), /timeZone must be an IANA time zone/);
+});
+
+const savedAlerts = async (pager) => JSON.parse(await readFile(path.join(pager.stateDirectory, 'devices', 'pager-1.json'), 'utf8').catch(() => '{"alerts":[]}')).alerts;
+
+test('a greeting cut off by a dropped connection is dropped, never kept as an alert', async (t) => {
+  const speech = fakeSpeech();
+  let more;
+  speech.tts = async () => (async function* stream() {
+    yield Buffer.alloc(3_200, 1);
+    await new Promise((resolve) => {
+      more = resolve;
+    });
+    yield Buffer.alloc(3_200, 1);
+  })();
+  const logs = [];
+  const { pager, token } = await ownedPager({ speech, logs });
+  t.after(() => pager.adapter.stop());
+  pager.gateway.reply = () => 'Morning Dylan.';
+  const device = await connectDevice(pager.url, 'pager-1', token);
+  await device.next('welcome');
+  wake(device);
+  await device.next('speak.start');
+  await until(() => more !== undefined, 'the greeting to wait for its next chunk');
+  await device.close();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  more();
+  await until(() => logs.some((line) => line.includes(WAKE) && line.includes('dropped')), 'the greeting to be dropped');
+  assert.deepEqual(await savedAlerts(pager), []);
+});
+
+test('a greeting ready after the device left is dropped, never kept as an alert', async (t) => {
+  let release;
+  const logs = [];
+  const { pager, token } = await ownedPager({ logs });
+  t.after(() => pager.adapter.stop());
+  pager.gateway.reply = () => new Promise((resolve) => {
+    release = () => resolve('Morning Dylan.');
+  });
+  const device = await connectDevice(pager.url, 'pager-1', token);
+  await device.next('welcome');
+  wake(device);
+  await until(() => release !== undefined, 'the greeting to start');
+  await device.close();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  release();
+  await until(() => logs.some((line) => line.includes(WAKE) && line.includes('dropped')), 'the greeting to be dropped');
+  assert.deepEqual(await savedAlerts(pager), []);
 });

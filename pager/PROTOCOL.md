@@ -61,6 +61,7 @@ else outside ASCII are dropped. Line breaks become spaces.
 | `listen.start` | `turnId`, `agentId` | Push-to-talk pressed. Microphone audio follows as binary frames of about 20–60 ms. Also selects `agentId`. |
 | `listen.stop` | `turnId` | Released. The plugin transcribes and dispatches. A `listen.stop` for any other turn is ignored. |
 | `listen.cancel` | `turnId` | Discard the audio. Nothing is dispatched. |
+| `wake` | `turnId`, `agentId`, `reason: "power_on"` | The device was just switched on. Sent once, after the first `welcome` of a real power-on, for the agent selected last. The agent greets its owner (see below). `turnId` starts with `w`. |
 | `approval.answer` | `approvalId`, `decision: "approve" \| "deny"` | Settle an approval. |
 | `alert.ack` | `alertId` | The person saw it. The plugin drops it from the queue. |
 | `status` | `battery?`, `rssi?` | Every few minutes. Informational. |
@@ -150,6 +151,42 @@ turn at once, and the answer (or what went wrong) arrives later as an
 If the device is gone when the reply is ready, the reply is queued as an
 alert instead. So is the reply of a pager turn the daemon finished after a
 restart.
+
+### A wake greeting
+
+`wake` runs like `listen.stop` with no audio: no speech-to-text and no
+`transcript`. The plugin dispatches into the (device, agent) session with
+the idempotency key `pager:<deviceId>:<turnId>` and a note instead of
+anything said:
+
+> (Not something anyone said: the pager was just switched on. It's 9:12 on
+> Saturday morning. Greet Dylan in a few words, like 'Morning Dylan' or
+> 'Morning, what are we working on?'. One short spoken sentence, nothing
+> else.)
+
+The time is the host's local time, or `timeZone` in the config (a cloud
+host runs on UTC). The name is the device's `owner` when it is a principal;
+otherwise the note says "them". The answer comes as any turn's does:
+`state: thinking`, `reply`, `speak.*`, `state: idle`.
+
+A greeting never ends in an `error` or an `alert`, and the device never
+shows an error for one:
+
+- `greetOnWake: false` on the device, or a `reason` other than `power_on`:
+  `state: idle` for the `turnId` at once, nothing dispatched.
+- A greeting that fails, or is still running after `handOffAfterSeconds`:
+  `state: idle`, with no screen text, and its answer is dropped.
+- Push-to-talk during a greeting takes over as it does from any turn
+  (thinking: dropped quietly; speaking: `speak.end`). A greeting's answer is
+  never kept as an alert.
+- A `wake` while a turn is running or a recording is open gets `error`
+  `busy`; a greeting never takes over a turn.
+- A `turnId` that doesn't start with `w` gets `error` `turn_failed`; an
+  agent the device doesn't carry, `agent_not_allowed`.
+
+The note is still stored as the session's user message, framed as an event
+rather than words. Keeping it out of the transcript altogether needs core
+support for channel guidance (AGT-416).
 
 ### Sessions
 

@@ -6,14 +6,16 @@
  *
  *   PAGER_TOKEN=<token> pager-sim --device pager-1 [--url ws://127.0.0.1:8787/v1/device]
  *     [--wav question.wav] [--agent blair] [--turn-id <id>] [--out-dir .]
- *     [--sizes 200,40] [--answer approve|deny] [--exit-after-turn] [--raw]
+ *     [--sizes 200,40] [--answer approve|deny] [--wake] [--exit-after-turn] [--raw]
  *
  * It connects with the token (PAGER_TOKEN, or --token-file <path>; --token
  * works too but lands in shell history), sends `hello`, prints every JSON
  * frame it gets (`<`), and acknowledges each alert. With --wav it streams
  * that WAV file (16 kHz, mono, 16-bit) as one push-to-talk turn and saves
  * the reply's speech to out-<turnId>.wav. Approvals are answered from the
- * keyboard (`a` approves, `d` denies the newest), or with --answer.
+ * keyboard (`a` approves, `d` denies the newest), or with --answer. With
+ * --wake it sends `wake` after the welcome, as a pager just switched on
+ * does, and saves the greeting's speech the same way.
  *
  * At the prompt: `talk <file.wav> [agentId]`, `select <agentId>`, `a`,
  * `d`, `quit`.
@@ -75,6 +77,7 @@ let activeAgentId;
 let speaking; // { turnId, chunks, bytes }
 const pendingApprovals = [];
 let turnsRunning = 0;
+let woke = false; // a real power-on greets once, not at every reconnect
 
 const talk = async (file, agentId = activeAgentId, turnId = flag('--turn-id') ?? newTurnId()) => {
   const { pcm, sampleRate } = pcmFromWav(await readFile(file));
@@ -130,6 +133,12 @@ socket.on('message', async (data, isBinary) => {
   switch (frame.type) {
     case 'welcome': {
       activeAgentId = flag('--agent') ?? frame.activeAgentId;
+      if (has('--wake') && !woke) {
+        woke = true;
+        turnsRunning += 1;
+        send({ type: 'wake', turnId: `w${newTurnId()}`, agentId: activeAgentId, reason: 'power_on' });
+        break;
+      }
       const wav = flag('--wav');
       if (wav) {
         await talk(wav, activeAgentId).catch((error) => die(error.message));

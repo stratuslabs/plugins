@@ -97,6 +97,7 @@ Wi-Fi).
 | `devices.<id>.agents` | required | The agents the device may talk to, in cycling order. |
 | `devices.<id>.defaultAgent` | the first agent | Selected until the person picks another. |
 | `devices.<id>.owner` | none | The name of the person who carries a principal device. The agent is told it's talking with them, so it can use what they told it elsewhere. Ignored for a device that isn't a principal. |
+| `devices.<id>.greetOnWake` | true | When the pager is switched on, its agent greets the owner in one short sentence. `false` turns that off for this device. |
 | `principals` | none | Devices whose turns carry the `user` label. Others are `unknown`. |
 | `admit` | `principals` | `principals`: only those devices may start a turn. `anyone`: any configured device may, labelled `unknown`. |
 | `approvers` | none | Devices that may answer approvals for every agent. `agents.<id>.approvers` replaces it for one agent. |
@@ -108,6 +109,7 @@ Wi-Fi).
 | `speech.*.timeoutMs` | 60 000 | How long one transcription or speech call may take. |
 | `alerts.queueLimit` | 50 | Unacknowledged alerts kept per device; the oldest go first. |
 | `handOffAfterSeconds` | 15 | A turn still running after this long frees the device, and its answer comes as an alert. 0 never does. |
+| `timeZone` | the host's | The IANA time zone a wake greeting tells the time in, like `America/New_York`. Set it on a cloud host, which runs on UTC. |
 | `agents.<id>.epaperAvatar` | none | 1-bit art drawn for e-paper, ideally 200×200. URL or absolute path. |
 | `agents.<id>.avatar` | none | Any image, converted for e-paper. Used when there is no `epaperAvatar`. |
 | `agents.<id>.avatarTuning` | `black 50, gamma 0.8, focus [0.5, 0.4], zoom 1, smallZoom 1.8, background black` | See Avatars in PROTOCOL.md. `background: "white"` puts a cut-out (a PNG with a transparent background) on a white page instead of solid ink. |

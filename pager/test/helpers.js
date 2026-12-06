@@ -133,7 +133,7 @@ export const fakeSpeech = ({ transcript = (pcm) => (pcm.length === 0 ? '' : `hea
  * The plugin set up on port 0 with one or two devices and started against
  * a fake gateway. Returns everything a test needs to talk to it.
  */
-export const startPager = async ({ config = {}, gateway = fakeGateway(), speech = fakeSpeech(), stateDirectory, fetch, warnings = [], logs = [], secrets = {}, listenTimeoutMs } = {}) => {
+export const startPager = async ({ config = {}, gateway = fakeGateway(), speech = fakeSpeech(), stateDirectory, fetch, warnings = [], logs = [], secrets = {}, listenTimeoutMs, now } = {}) => {
   const tokens = { 'pager-1': newToken(), 'pager-2': newToken() };
   const block = {
     listen: { host: '127.0.0.1', port: 0 },
@@ -148,7 +148,7 @@ export const startPager = async ({ config = {}, gateway = fakeGateway(), speech 
   };
   let registered;
   const state = stateDirectory ?? await tempDir();
-  const plugin = createPlugin(block, { speech, ...(fetch ? { fetch } : {}), pingIntervalMs: 60_000, ...(listenTimeoutMs ? { listenTimeoutMs } : {}) });
+  const plugin = createPlugin(block, { speech, ...(fetch ? { fetch } : {}), pingIntervalMs: 60_000, ...(listenTimeoutMs ? { listenTimeoutMs } : {}), ...(now ? { now } : {}) });
   await plugin.setup({
     channels: {
       register: (contribution) => {

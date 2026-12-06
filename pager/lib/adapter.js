@@ -88,6 +88,35 @@ export const PAGER_NOTE = '(Spoken into a handheld pager and transcribed, so exp
   + 'Give more, still in a few short sentences, only when they ask for details. '
   + 'No markdown, lists, links or code. If something needs them, send it to a text channel and say you did.)';
 
+/** What a wake turn's `turnId` starts with, so it never collides with a push-to-talk one. */
+export const WAKE_TURN_PREFIX = 'w';
+
+/**
+ * The clock as a greeting needs it, in `timeZone` (the host's when unset):
+ * `{ time: '9:12', weekday: 'Saturday', part: 'morning' }`.
+ */
+export const wakeMoment = (date, timeZone) => {
+  const parts = (options) => Object.fromEntries(new Intl.DateTimeFormat('en-US', { ...(timeZone ? { timeZone } : {}), ...options })
+    .formatToParts(date).map((part) => [part.type, part.value]));
+  const clock = parts({ hour: 'numeric', minute: '2-digit', hour12: true, weekday: 'long' });
+  const hour = Number(parts({ hour: 'numeric', hourCycle: 'h23' }).hour);
+  const part = hour >= 5 && hour < 12 ? 'morning' : hour >= 12 && hour < 17 ? 'afternoon' : hour >= 17 && hour < 21 ? 'evening' : 'night';
+  return { time: `${clock.hour}:${clock.minute}`, weekday: clock.weekday, part };
+};
+
+/**
+ * What a wake turn dispatches: no one said it, so it says so, and it gives
+ * the local time so the agent picks the right greeting.
+ */
+export const wakeNote = ({ owner, moment }) => {
+  const hello = { morning: 'Morning', afternoon: 'Afternoon', evening: 'Evening', night: 'Hey' }[moment.part];
+  const when = moment.part === 'night' ? `${moment.weekday} night` : `${moment.weekday} ${moment.part}`;
+  const who = owner ?? 'them';
+  return `(Not something anyone said: the pager was just switched on. It's ${moment.time} on ${when}. `
+    + `Greet ${who} in a few words, like '${hello}${owner ? ` ${owner}` : ''}' or '${hello}, what are we working on?'. `
+    + 'One short spoken sentence, nothing else.)';
+};
+
 const errorText = (error) => (error instanceof Error ? error.message : String(error));
 
 /** Text cut to about a minute of speech, at a sentence end when there is one. */
@@ -410,7 +439,9 @@ export const createPagerAdapter = ({
     // One line per spoken turn, timings only: where the wait went, without
     // a word of what was said.
     const spokeMs = Date.now() - started;
-    log(timing
+    log(timing?.heardMs === undefined && timing
+      ? `pager: ${deviceId} turn ${turnId}: greeting, agent answered in ${timing.agentMs} ms, spoken in ${spokeMs} ms`
+      : timing
       ? `pager: ${deviceId} turn ${turnId}: heard in ${timing.heardMs} ms, agent answered in ${timing.agentMs} ms, `
         + `spoken in ${spokeMs} ms (${timing.heardMs + timing.agentMs + spokeMs} ms after the device stopped listening)`
       : `pager: ${deviceId} turn ${turnId}: ${sent} bytes of speech, the first after ${firstAt - started} ms`);
@@ -419,7 +450,6 @@ export const createPagerAdapter = ({
   const runTurn = async (runtime, { turnId, agentId, chunks }) => {
     const deviceId = runtime.config.id;
     const pcm = Buffer.concat(chunks);
-    const key = `${CHANNEL}:${deviceId}:${turnId}`;
     const started = Date.now();
     let heard;
     try {
@@ -435,6 +465,18 @@ export const createPagerAdapter = ({
       return;
     }
     sendTo(deviceId, { type: 'transcript', turnId, text: clip(heard, TRANSCRIPT_LIMIT) });
+    await answerTurn(runtime, { turnId, agentId, userMessage: `${PAGER_NOTE}\n\n${heard}`, heardMs });
+  };
+
+  /**
+   * The part of a turn after hearing: dispatch, then the reply on the
+   * screen and spoken. A greeting (a wake turn) runs the same way, except
+   * that it never ends in an error or an alert: a greeting that fails, runs
+   * long or is overtaken is just dropped.
+   */
+  const answerTurn = async (runtime, { turnId, agentId, userMessage, heardMs, greeting = false }) => {
+    const deviceId = runtime.config.id;
+    const key = `${CHANNEL}:${deviceId}:${turnId}`;
     sendTo(deviceId, { type: 'state', turnId, agentId, state: 'thinking' });
 
     const sessionId = sessionFor(agentId, deviceId);
@@ -455,10 +497,14 @@ export const createPagerAdapter = ({
       handedOff = true;
       clearTimeout(handOffTimer);
       if (!quiet) {
-        sendTo(deviceId, { type: 'reply', turnId, agentId, screen: HAND_OFF_SCREEN });
+        if (!greeting) sendTo(deviceId, { type: 'reply', turnId, agentId, screen: HAND_OFF_SCREEN });
         sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
       }
       if (runtime.busy === turnId) runtime.busy = undefined;
+      if (greeting) {
+        log(`pager: ${deviceId} turn ${turnId}: the greeting was ${quiet ? 'overtaken by a new turn' : `still running after ${config.handOffAfterSeconds} s`}, so it is dropped`);
+        return;
+      }
       log(quiet
         ? `pager: ${deviceId} turn ${turnId}: a new turn took over, so its answer will come as an alert`
         : `pager: ${deviceId} turn ${turnId}: still running after ${config.handOffAfterSeconds} s, so the device is free and the answer will come as an alert`);
@@ -473,7 +519,7 @@ export const createPagerAdapter = ({
       session = await gateway.dispatch({
         sessionId,
         agentId,
-        userMessage: `${PAGER_NOTE}\n\n${heard}`,
+        userMessage,
         addressed: true,
         metadata: metadataFor(deviceId, senderTrustFor(config.senderPolicy, deviceId)),
         turnId: key,
@@ -484,6 +530,10 @@ export const createPagerAdapter = ({
       });
     } catch (error) {
       warn(`pager: ${deviceId} turn ${turnId} failed: ${errorText(error)}`);
+      if (greeting) {
+        if (!handedOff) sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
+        return;
+      }
       if (handedOff) {
         await queueAlert(deviceId, agentId, 'The request I was still working on failed.');
         return;
@@ -502,6 +552,11 @@ export const createPagerAdapter = ({
       return;
     }
     const failure = turnFailureFor(session, key);
+    if (greeting && (handedOff || failure !== undefined)) {
+      if (failure !== undefined) warn(`pager: ${deviceId} turn ${turnId}: the greeting failed: ${failure}`);
+      if (!handedOff) sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
+      return;
+    }
     if (handedOff) {
       // The device has moved on: the outcome is an alert, kept until seen.
       const answer = failure !== undefined ? `That didn't work: ${failure}` : turnReplyFor(session, key) ?? '';
@@ -519,9 +574,14 @@ export const createPagerAdapter = ({
   const finishListening = (runtime) => {
     const listening = runtime.listen;
     dropListen(runtime);
-    runtime.busy = listening.turnId;
+    startTurn(runtime, listening.turnId, 'hearing', () => runTurn(runtime, listening));
+  };
+
+  /** Marks the device busy with a turn and runs it; see `takeOver` for what a new push-to-talk does to it. */
+  const startTurn = (runtime, turnId, phase, run) => {
+    runtime.busy = turnId;
     // hearing -> thinking -> speaking; the device can take over the last two.
-    const turn = { turnId: listening.turnId, phase: 'hearing', superseded: false };
+    const turn = { turnId, phase, superseded: false };
     turn.stop = () => {
       turn.superseded = true;
       if (runtime.busy === turn.turnId) runtime.busy = undefined;
@@ -530,10 +590,45 @@ export const createPagerAdapter = ({
       if (turn.speaking) sendTo(runtime.config.id, { type: 'speak.end', turnId: turn.turnId });
     };
     runtime.turn = turn;
-    track(runTurn(runtime, listening).finally(() => {
-      if (runtime.busy === listening.turnId) runtime.busy = undefined;
+    track(run().finally(() => {
+      if (runtime.busy === turnId) runtime.busy = undefined;
       if (runtime.turn === turn) runtime.turn = undefined;
     }));
+  };
+
+  /**
+   * `wake`: the device was just switched on, and the agent greets its owner.
+   * Like `listen.stop` with no audio: no speech-to-text and no transcript.
+   * A greeting never takes over a turn already running; that gets `busy`.
+   */
+  const onWake = (runtime, frame) => {
+    const deviceId = runtime.config.id;
+    const { turnId, agentId, reason } = frame;
+    if (typeof turnId !== 'string' || !TURN_ID.test(turnId) || !turnId.startsWith(WAKE_TURN_PREFIX)) {
+      fail(deviceId, 'turn_failed', `A wake turnId is a turnId that starts with ${WAKE_TURN_PREFIX}.`);
+      return;
+    }
+    if (typeof agentId !== 'string' || !carried(runtime).includes(agentId)) {
+      fail(deviceId, 'agent_not_allowed', 'This device does not carry that agent.', turnId);
+      return;
+    }
+    if (!admitsSender(config.senderPolicy, deviceId)) {
+      fail(deviceId, 'agent_not_allowed', 'This device may not start conversations: it is not one of the principals.', turnId);
+      return;
+    }
+    if (reason !== 'power_on' || runtime.config.greetOnWake === false) {
+      // Off for this device, or a reason from a later protocol: nothing to say.
+      sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
+      return;
+    }
+    if (runtime.listen || runtime.busy) {
+      log(`pager: ${deviceId} turn ${turnId}: busy, so no greeting (${runtime.listen ? 'a recording is open' : `turn ${runtime.busy} is running`})`);
+      fail(deviceId, 'busy', 'Still on the last turn.', turnId);
+      return;
+    }
+    const owner = runtime.config.owner !== undefined && isPrincipal(config.senderPolicy, deviceId) ? runtime.config.owner : undefined;
+    const userMessage = wakeNote({ owner, moment: wakeMoment(now(), config.timeZone) });
+    startTurn(runtime, turnId, 'thinking', () => answerTurn(runtime, { turnId, agentId, userMessage, greeting: true }));
   };
 
   /**
@@ -662,6 +757,9 @@ export const createPagerAdapter = ({
         return;
       case 'listen.cancel':
         if (runtime.listen && runtime.listen.turnId === frame.turnId) dropListen(runtime);
+        return;
+      case 'wake':
+        onWake(runtime, frame);
         return;
       case 'approval.answer':
         onApprovalAnswer(runtime, frame);

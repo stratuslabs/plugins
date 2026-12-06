@@ -35,6 +35,19 @@ test('pager-sim streams a WAV as a turn, prints every frame and saves the speech
   assert.equal(pager.gateway.dispatches[0].idempotencyKey, 'pager:pager-1:sim-turn-1');
 });
 
+test('pager-sim --wake sends one wake after the welcome and saves the greeting', async (t) => {
+  const pager = await startPager();
+  t.after(() => pager.adapter.stop());
+  pager.gateway.reply = () => 'Morning.';
+  const dir = await tempDir();
+  const result = await run(SIM, ['--url', pager.url, '--device', 'pager-1', '--wake', '--out-dir', dir, '--exit-after-turn'], { PAGER_TOKEN: pager.tokens['pager-1'] });
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /> \{"type":"wake","turnId":"w[A-Za-z0-9_-]+","agentId":"blair","reason":"power_on"\}/);
+  assert.match(result.stdout, /"screen":"Morning\."/);
+  assert.equal(pager.gateway.dispatches.length, 1);
+  assert.match(pager.gateway.dispatches[0].userMessage, /^\(Not something anyone said: the pager was just switched on\./);
+});
+
 test('pager-sim answers an approval and acknowledges alerts', async (t) => {
   const pager = await startPager();
   t.after(() => pager.adapter.stop());

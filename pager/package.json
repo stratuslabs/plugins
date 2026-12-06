@@ -71,6 +71,9 @@
               },
               "owner": {
                 "type": "string"
+              },
+              "greetOnWake": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -256,6 +259,9 @@
         },
         "handOffAfterSeconds": {
           "type": "number"
+        },
+        "timeZone": {
+          "type": "string"
         }
       },
       "additionalProperties": false

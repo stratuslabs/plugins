@@ -5,7 +5,7 @@
  * {
  *   listen?: { host?: '0.0.0.0', port?: 8787 },
  *   devices: {
- *     <deviceId>: { tokenSha256: '<64 hex>', agents: ['blair', 'scout'], defaultAgent?: 'blair', owner?: 'Dylan' }
+ *     <deviceId>: { tokenSha256: '<64 hex>', agents: ['blair', 'scout'], defaultAgent?: 'blair', owner?: 'Dylan', greetOnWake?: true }
  *   },
  *   principals?: [<deviceId>],        // the operator's devices: turns carry the `user` label
  *   admit?: 'principals' | 'anyone',  // who may start a turn; default principals
@@ -13,6 +13,7 @@
  *   speech?: { stt?: { provider, ... }, tts?: { provider, ... } },
  *   alerts?: { queueLimit?: 50 },
  *   handOffAfterSeconds?: 15,         // a turn this long lets the device go; its answer comes as an alert
+ *   timeZone?: 'America/New_York',    // the clock a wake greeting reads; the host's when unset
  *   agents?: {
  *     <agentId>: { epaperAvatar?, avatar?, avatarTuning?, voice?, approvers? }
  *   }
@@ -255,13 +256,23 @@ export const parsePagerConfig = (raw = {}, { platform = process.platform } = {})
     if (entry.owner !== undefined && (typeof entry.owner !== 'string' || !OWNER_NAME.test(entry.owner.trim()))) {
       fail(`${where}.owner must be the name of the person who carries it, like "Dylan" (letters, digits, spaces, . ' -, at most 64).`);
     }
-    const known = new Set(['tokenSha256', 'agents', 'defaultAgent', 'owner']);
+    if (entry.greetOnWake !== undefined && typeof entry.greetOnWake !== 'boolean') {
+      fail(`${where}.greetOnWake must be true or false: whether its agent greets the owner when the pager is switched on.`);
+    }
+    const known = new Set(['tokenSha256', 'agents', 'defaultAgent', 'owner', 'greetOnWake']);
     for (const key of Object.keys(entry)) {
       if (!known.has(key)) {
         fail(`${where} has no setting named ${JSON.stringify(key)}.`);
       }
     }
-    devices.set(id, { id, tokenSha256: entry.tokenSha256.toLowerCase(), agents: [...entry.agents], defaultAgent, owner: entry.owner?.trim() });
+    devices.set(id, {
+      id,
+      tokenSha256: entry.tokenSha256.toLowerCase(),
+      agents: [...entry.agents],
+      defaultAgent,
+      owner: entry.owner?.trim(),
+      greetOnWake: entry.greetOnWake ?? true,
+    });
   }
 
   const principals = deviceList(raw.principals, 'principals', devices) ?? new Set();
@@ -305,6 +316,22 @@ export const parsePagerConfig = (raw = {}, { platform = process.platform } = {})
     handOffAfterSeconds = number(raw.handOffAfterSeconds, 'handOffAfterSeconds', { min: 0, max: 600 });
   }
 
+  let timeZone;
+  if (raw.timeZone !== undefined) {
+    let valid = typeof raw.timeZone === 'string' && raw.timeZone.trim().length > 0;
+    if (valid) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: raw.timeZone.trim() });
+      } catch {
+        valid = false;
+      }
+    }
+    if (!valid) {
+      fail(`timeZone must be an IANA time zone like "America/New_York"; got ${JSON.stringify(raw.timeZone)}.`);
+    }
+    timeZone = raw.timeZone.trim();
+  }
+
   let queueLimit = DEFAULT_QUEUE_LIMIT;
   if (raw.alerts !== undefined) {
     if (!isObject(raw.alerts)) {
@@ -334,6 +361,7 @@ export const parsePagerConfig = (raw = {}, { platform = process.platform } = {})
     speech,
     queueLimit,
     handOffAfterSeconds,
+    timeZone,
     /** One agent's own settings, or the blank ones. */
     settings: (agentId) => agentSettings.get(agentId) ?? blank,
     /** The devices that may answer this agent's approvals: its own list, else the fleet's. */

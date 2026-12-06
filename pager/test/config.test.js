@@ -83,7 +83,7 @@ test('local speech is the default, with a whisper model', () => {
 test('the manifest schema takes every setting the parser does, at the top and per agent', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).stratus;
   const keys = Object.keys(manifest.config.properties).sort();
-  assert.deepEqual(keys, ['admit', 'alerts', 'approvers', 'avatar', 'avatarTuning', 'devices', 'epaperAvatar', 'fallbackVoice', 'handOffAfterSeconds', 'listen', 'principals', 'speech', 'voice']);
+  assert.deepEqual(keys, ['admit', 'alerts', 'approvers', 'avatar', 'avatarTuning', 'devices', 'epaperAvatar', 'fallbackVoice', 'handOffAfterSeconds', 'listen', 'principals', 'speech', 'timeZone', 'voice']);
   assert.equal(manifest.config.additionalProperties, false);
   assert.deepEqual(manifest.contributes, { channels: [{ name: 'pager' }] });
 });

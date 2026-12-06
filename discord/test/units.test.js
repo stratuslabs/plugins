@@ -4,6 +4,8 @@ import { parseDiscordConfig } from '../lib/config.js';
 import { admit } from '../lib/admission.js';
 import { routeFor, sessionIdFor } from '../lib/sessions.js';
 import { chunk, DISCORD_LIMIT } from '../lib/chunk.js';
+import { latestTurnReaction, turnReactionFor } from '../lib/turns.js';
+import { REACTION_EMOJI } from '../lib/send.js';
 
 const OWNER = '111111111111111111';
 const OTHER = '222222222222222222';
@@ -246,9 +248,60 @@ test('approval prompt: shows the call, offers Always only when it means somethin
   assert.match(outcomeMessage(post, { answer: 'once', reason: 'decided', actor: 'dashboard' }), /by `dashboard`/);
 });
 
+test('approval prompt: says whether the person sees the call\'s whole input, by the same check as its truncation note', async () => {
+  const { approvalMessage, shownInput, APPROVAL_INPUT_LIMIT } = await import('../lib/approvals.js');
+  const ask = (input) => approvalMessage({ agentName: 'Ava', toolName: 'x', risk: 'gated', input, oneShot: false, always: 'tool', requestId: 'req' });
+  const short = { command: 'ls' };
+  assert.equal(shownInput(short).whole, true);
+  assert.doesNotMatch(ask(short).content, /truncated/);
+  const fits = { text: 'a'.repeat(APPROVAL_INPUT_LIMIT - '{\n  "text": ""\n}'.length) };
+  assert.equal(JSON.stringify(fits, null, 2).length, APPROVAL_INPUT_LIMIT);
+  assert.equal(shownInput(fits).whole, true, 'exactly at the limit is shown whole');
+  assert.doesNotMatch(ask(fits).content, /truncated/);
+  const long = { text: `${fits.text}a` };
+  assert.equal(shownInput(long).whole, false, 'one character over is cut');
+  assert.match(ask(long).content, /Arguments shown are truncated/);
+  for (const nothing of [undefined, null, {}, []]) {
+    assert.equal(shownInput(nothing).whole, true, `${JSON.stringify(nothing)}: nothing to cut`);
+  }
+  for (const hidden of ['a string', 42, true]) {
+    assert.equal(shownInput(hidden).whole, false, `${JSON.stringify(hidden)}: an input the prompt doesn't show`);
+  }
+});
+
 test('deleting a message that is already gone is done; any other refusal is not', async () => {
   const { removeMessage } = await import('../lib/send.js');
   const refusing = (status) => ({ delete: async () => { throw Object.assign(new Error(`status ${status}`), { status }); } });
   await removeMessage(refusing(404), '1', '2');
   await assert.rejects(removeMessage(refusing(403), '1', '2'), /status 403/);
+});
+
+test('the reaction a silent turn named is read off its own last reply, never an earlier turn\'s', () => {
+  const session = {
+    messages: [
+      { role: 'user', content: 'thanks', idempotencyKey: 'discord:1' },
+      { role: 'assistant', content: '', reaction: 'heart' },
+      { role: 'user', content: 'and?', idempotencyKey: 'discord:2' },
+      { role: 'assistant', content: 'And then this.' },
+    ],
+  };
+  assert.equal(turnReactionFor(session, 'discord:1'), 'heart');
+  assert.equal(turnReactionFor(session, 'discord:2'), undefined, 'a turn that answered named none');
+  assert.equal(turnReactionFor(session, 'discord:3'), undefined, 'no such message');
+  assert.equal(latestTurnReaction(session), undefined);
+  assert.equal(latestTurnReaction({ messages: session.messages.slice(0, 2) }), 'heart');
+  assert.equal(latestTurnReaction({ messages: session.messages.slice(0, 3) }), undefined, 'not past the newest message');
+  assert.equal(latestTurnReaction(undefined), undefined);
+  const steered = {
+    messages: [
+      { role: 'user', content: 'thanks', idempotencyKey: 'discord:1' },
+      { role: 'user', content: 'all good', idempotencyKey: 'discord:2', steered: true },
+      { role: 'assistant', content: '', reaction: 'tada' },
+    ],
+  };
+  assert.equal(turnReactionFor(steered, 'discord:1'), 'tada', 'a message steered into the turn does not end it');
+});
+
+test('each reaction core names has its Discord emoji', () => {
+  assert.deepEqual(REACTION_EMOJI, { thumbsup: '👍', laughing: '😆', heart: '❤️', tada: '🎉' });
 });

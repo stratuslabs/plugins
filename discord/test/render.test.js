@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { chunk } from '../lib/chunk.js';
 import { createRenderer, NO_REPLY_TEXT } from '../lib/render.js';
 
 /**
@@ -7,7 +8,7 @@ import { createRenderer, NO_REPLY_TEXT } from '../lib/render.js';
  * only when the test advances time, and every post, edit and delete lands
  * in `calls` in order.
  */
-const harness = ({ intervalMs = 1000, failEdits = false, failUploads = false } = {}) => {
+const harness = ({ intervalMs = 1000, failEdits = false, failUploads = false, quiet = false } = {}) => {
   let clock = 0;
   let timers = [];
   let nextTimer = 1;
@@ -73,7 +74,7 @@ const harness = ({ intervalMs = 1000, failEdits = false, failUploads = false } =
     await settle();
   };
   const warnings = [];
-  const renderer = createRenderer({ ops, intervalMs, typingEveryMs: 8000, timers: fakeTimers, now: () => clock, warn: (line) => warnings.push(line) });
+  const renderer = createRenderer({ ops, intervalMs, typingEveryMs: 8000, timers: fakeTimers, now: () => clock, warn: (line) => warnings.push(line), quiet });
   const visible = () => [...messages.values()];
   const setFailEdits = (value) => {
     editsFail = value;
@@ -467,4 +468,281 @@ test('a halt while a sync is underway stops the requests it had left', async () 
   release();
   await finished;
   assert.deepEqual(calls, [['post', 2000]], 'nothing after the halt');
+});
+
+// A tool's ready-made message (core's post convention, AGT-324): Discord
+// shows its `text`; Slack's blocks are Slack's.
+const card = (value) => ({ post: { text: value, slack: { blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '*13* open' } }] } } });
+
+test('a post a tool returned shows its text in its place: below the words before it, above the words after', async () => {
+  const { renderer, visible, advance, settle } = harness();
+  renderer.onEvent(text('Counting the PRs.'));
+  await settle();
+  renderer.onEvent(response('Counting the PRs.'));
+  renderer.onEvent(called('chat.card'));
+  await advance(1000);
+  renderer.onEvent(produced(card('Stratus repos: 13 open PRs')));
+  await settle();
+  renderer.onEvent(text('That is all of them.'));
+  await advance(1000);
+  await renderer.finalize('That is all of them.');
+  assert.deepEqual(visible(), ['Counting the PRs.', 'Stratus repos: 13 open PRs', 'That is all of them.']);
+});
+
+test('a post alone is something said: no (no reply) after it', async () => {
+  const { renderer, visible, settle } = harness();
+  renderer.onEvent(called('chat.card'));
+  renderer.onEvent(produced(card('13 open PRs')));
+  await settle();
+  const { spoke } = await renderer.finalize('');
+  assert.deepEqual(visible(), ['13 open PRs']);
+  assert.equal(spoke, true);
+});
+
+test('a post longer than one message goes up as more messages, in order', async () => {
+  const { renderer, visible, settle } = harness();
+  const long = `${'a'.repeat(1990)} ${'b'.repeat(500)}`;
+  renderer.onEvent(called('chat.card'));
+  renderer.onEvent(produced(card(long)));
+  await settle();
+  await renderer.finalize('Done.');
+  assert.deepEqual(visible(), [...chunk(long), 'Done.']);
+  assert.ok(chunk(long).length > 1);
+});
+
+test('a result with files and a post: the files go up first, then the post, as Slack orders them', async () => {
+  const { renderer, visible, settle } = harness();
+  renderer.onEvent(called('report'));
+  renderer.onEvent(produced({ file: '/w/chart.png', ...card('Weekly report') }));
+  await settle();
+  await renderer.finalize('Done.');
+  assert.deepEqual(visible(), ['[file /w/chart.png]', 'Weekly report', 'Done.']);
+});
+
+test('no post from a failed, external or denied result, or from a `post` that is not one', async () => {
+  const { renderer, visible, settle } = harness();
+  const results = [
+    produced(card('failed'), false),
+    { type: 'tool.completed', sessionId: 's', result: { callId: 'c1', ok: true, trust: 'external', output: card('from a fetched page') } },
+    { type: 'tool.denied', sessionId: 's', call: { id: 'c1', toolName: 'x' }, result: { ok: true, output: card('denied') } },
+    produced({ post: 'a blog post' }),
+    produced({ post: { text: '   ' } }),
+    produced({ post: { title: 'no text' } }),
+    produced({ post: ['text'] }),
+    produced([{ post: { text: 'in an array' } }]),
+  ];
+  for (const result of results) {
+    renderer.onEvent(called('x'));
+    renderer.onEvent(result);
+  }
+  await settle();
+  await renderer.finalize('done');
+  assert.deepEqual(visible(), ['done']);
+});
+
+test('a post from a result whose trust is the agent\'s own or unknown is posted', async () => {
+  const { renderer, visible, settle } = harness();
+  for (const trust of ['agent', 'unknown']) {
+    renderer.onEvent(called('chat.card'));
+    renderer.onEvent({ type: 'tool.completed', sessionId: 's', result: { callId: 'c1', ok: true, trust, output: card(`from ${trust}`) } });
+  }
+  await settle();
+  await renderer.finalize('');
+  assert.deepEqual(visible(), ['from agent', 'from unknown']);
+});
+
+test('a post Discord refused is logged and the turn goes on', async () => {
+  const shown = [];
+  const warnings = [];
+  let nextId = 1;
+  const renderer = createRenderer({
+    timers: { setTimeout: () => 0, clearTimeout: () => {} },
+    warn: (line) => warnings.push(line),
+    ops: {
+      async post(piece) {
+        if (piece === 'Weekly report') throw new Error('Missing Access');
+        shown.push(piece);
+        return `m${nextId++}`;
+      },
+      async edit() {},
+      async remove() {},
+      async typing() {},
+      async upload() {},
+    },
+  });
+  renderer.onEvent(called('chat.card'));
+  renderer.onEvent(produced(card('Weekly report')));
+  const { spoke } = await renderer.finalize('Done.');
+  assert.deepEqual(shown, ['Done.']);
+  assert.equal(spoke, true);
+  assert.match(warnings.join('\n'), /could not post a tool's message: Missing Access/);
+});
+
+// A turn that may stay silent (`quiet`, a reply-optional turn: AGT-329).
+
+test('a quiet turn streams nothing, and one that ends silent posts nothing: no (no reply), and not the marker', async () => {
+  const { renderer, calls, advance, settle } = harness({ quiet: true });
+  renderer.beginTurn();
+  renderer.onEvent(text('NO_REPLY'));
+  await settle();
+  renderer.onEvent(text(' thumbsup'));
+  await advance(5000);
+  renderer.onEvent(response('NO_REPLY thumbsup'));
+  const { spoke } = await renderer.finalize('');
+  await advance(30000);
+  assert.deepEqual(calls.filter(([op]) => op !== 'typing'), [], 'nothing went to Discord but typing');
+  assert.equal(spoke, false);
+});
+
+test('a quiet turn that answers posts its answer once, at the end', async () => {
+  const { renderer, calls, visible, advance, settle } = harness({ quiet: true });
+  renderer.onEvent(text('You are'));
+  await settle();
+  renderer.onEvent(text(' welcome.'));
+  await advance(5000);
+  assert.deepEqual(visible(), [], 'nothing while it runs');
+  const { spoke } = await renderer.finalize('You are welcome. Anything else?');
+  assert.deepEqual(visible(), ['You are welcome. Anything else?']);
+  assert.equal(calls.filter(([op]) => op === 'edit').length, 0, 'posted whole, never edited');
+  assert.equal(spoke, true);
+});
+
+test('a quiet turn shows no tool status, and its words before a tool stay unsaid when it ends silent', async () => {
+  const { renderer, visible, advance, settle } = harness({ quiet: true });
+  renderer.onEvent(text("I'll check."));
+  await settle();
+  renderer.onEvent(response("I'll check."));
+  renderer.onEvent(called('web.fetch'));
+  await advance(1000);
+  assert.deepEqual(visible(), [], 'no status line');
+  renderer.onEvent(completed());
+  renderer.onEvent(text('NO_REPLY'));
+  await advance(1000);
+  const { spoke } = await renderer.finalize('');
+  assert.deepEqual(visible(), []);
+  assert.equal(spoke, false);
+});
+
+test('a quiet turn that answers after a tool posts the words before it too, in order', async () => {
+  const { renderer, visible, advance, settle } = harness({ quiet: true });
+  renderer.onEvent(text("I'll check."));
+  await settle();
+  renderer.onEvent(response("I'll check."));
+  renderer.onEvent(called('web.fetch'));
+  renderer.onEvent(completed());
+  renderer.onEvent(text('It is sunny.'));
+  await advance(1000);
+  assert.deepEqual(visible(), []);
+  await renderer.finalize('It is sunny.');
+  assert.deepEqual(visible(), ["I'll check.", 'It is sunny.']);
+});
+
+test('a quiet turn speaks when a tool posts: the words before it go up, then the post; silence after it adds nothing', async () => {
+  const { renderer, visible, advance, settle } = harness({ quiet: true });
+  renderer.onEvent(text('Counting the PRs.'));
+  await settle();
+  renderer.onEvent(response('Counting the PRs.'));
+  renderer.onEvent(called('chat.card'));
+  await advance(1000);
+  assert.deepEqual(visible(), []);
+  renderer.onEvent(produced(card('13 open PRs')));
+  await settle();
+  assert.deepEqual(visible(), ['Counting the PRs.', '13 open PRs'], 'up as soon as the tool returned it');
+  renderer.onEvent(text('NO_REPLY'));
+  await advance(5000);
+  assert.deepEqual(visible(), ['Counting the PRs.', '13 open PRs'], 'words after it are held');
+  const { spoke } = await renderer.finalize('');
+  assert.deepEqual(visible(), ['Counting the PRs.', '13 open PRs']);
+  assert.equal(spoke, true);
+});
+
+test('a quiet turn keeps words that arrive before a tool\'s post has gone up out of that post\'s sync (Codex on plugins#65)', async () => {
+  const { renderer, visible, advance, settle } = harness({ quiet: true });
+  renderer.onEvent(text('Counting the PRs.'));
+  await settle();
+  renderer.onEvent(response('Counting the PRs.'));
+  renderer.onEvent(called('chat.card'));
+  renderer.onEvent(produced(card('13 open PRs')));
+  // The next response starts before the post's sync has run.
+  renderer.onEvent(text('NO_REPLY heart'));
+  await settle();
+  assert.deepEqual(visible(), ['Counting the PRs.', '13 open PRs'], 'the post and the words before it, not the marker');
+  await advance(5000);
+  const { spoke } = await renderer.finalize('');
+  assert.deepEqual(visible(), ['Counting the PRs.', '13 open PRs']);
+  assert.equal(spoke, true);
+});
+
+test('a quiet turn that answers after a post that went up while it was writing posts the answer after the post', async () => {
+  const { renderer, visible, settle } = harness({ quiet: true });
+  renderer.onEvent(called('chat.card'));
+  renderer.onEvent(produced(card('13 open PRs')));
+  renderer.onEvent(text('Most are'));
+  await settle();
+  renderer.onEvent(text(' Dependabot.'));
+  await renderer.finalize('Most are Dependabot.');
+  assert.deepEqual(visible(), ['13 open PRs', 'Most are Dependabot.']);
+});
+
+test('a quiet turn shows no status for a tool called while an earlier tool\'s post is still going up', async () => {
+  const { renderer, visible, settle } = harness({ quiet: true });
+  renderer.onEvent(called('chat.card'));
+  renderer.onEvent(produced(card('A card.')));
+  // Before the post's sync has run.
+  renderer.onEvent(called('web.fetch'));
+  await settle();
+  assert.deepEqual(visible(), ['A card.']);
+});
+
+test('a quiet turn that fails, or is stopped, still says so', async () => {
+  {
+    const { renderer, visible } = harness({ quiet: true });
+    await renderer.fail('The provider timed out.');
+    assert.deepEqual(visible(), ['⚠ The provider timed out.']);
+  }
+  {
+    const { renderer, visible } = harness({ quiet: true });
+    await renderer.stopped('Dylan');
+    assert.deepEqual(visible(), ['-# Stopped by Dylan.']);
+  }
+});
+
+test('a quiet turn that fails or is stopped says so without the words it was holding: they may be the silent marker (Codex on plugins#65)', async () => {
+  for (const end of [(renderer) => renderer.fail('The provider timed out.'), (renderer) => renderer.stopped('Dylan')]) {
+    const { renderer, visible, advance, settle } = harness({ quiet: true });
+    renderer.onEvent(text('NO_REPLY'));
+    await settle();
+    renderer.onEvent(text(' thumbsup'));
+    await advance(5000);
+    await end(renderer);
+    assert.equal(visible().length, 1);
+    assert.doesNotMatch(visible()[0], /NO_REPLY|thumbsup/);
+    assert.match(visible()[0], /^(⚠ The provider timed out\.|-# Stopped by Dylan\.)$/);
+  }
+});
+
+test('a quiet turn that fails after a tool posted keeps what went up and says so below it', async () => {
+  const { renderer, visible, settle } = harness({ quiet: true });
+  renderer.onEvent(text('Counting the PRs.'));
+  await settle();
+  renderer.onEvent(response('Counting the PRs.'));
+  renderer.onEvent(called('chat.card'));
+  renderer.onEvent(produced(card('13 open PRs')));
+  await settle();
+  renderer.onEvent(text('NO_REPLY'));
+  await renderer.fail('The provider timed out.');
+  assert.deepEqual(visible(), ['Counting the PRs.', '13 open PRs', '⚠ The provider timed out.']);
+});
+
+test('a turn that is not quiet still keeps what it streamed when it fails or is stopped', async () => {
+  for (const [end, notice] of [
+    [(renderer) => renderer.fail('The provider timed out.'), '⚠ The provider timed out.'],
+    [(renderer) => renderer.stopped('Dylan'), '-# Stopped by Dylan.'],
+  ]) {
+    const { renderer, visible, settle } = harness();
+    renderer.onEvent(text('Half an answer'));
+    await settle();
+    await end(renderer);
+    assert.deepEqual(visible(), [`Half an answer\n\n${notice}`]);
+  }
 });

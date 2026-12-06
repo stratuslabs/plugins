@@ -4,6 +4,15 @@ A Discord channel for Stratus: each agent answers as its own Discord bot in
 DMs and in guild channels you allowlist. The plan and its decisions are in
 the private plans repo (roadmap/20, V1 section).
 
+## Needs
+
+Stratus 0.14 or later. On Stratus 0.15.0 or later
+([stratuslabs/agent#728](https://github.com/stratuslabs/agent/pull/728)), an
+approver's yes on a prompt that showed the whole call is also recorded as
+theirs, which is what lets a schedule set after the agent read outside content
+have its prompt count as their request. An older daemon ignores that part, and
+its approvals still settle calls.
+
 ## Setup (as built so far)
 
 1. Create one Discord application per agent. Under Bot, turn on
@@ -25,11 +34,11 @@ the private plans repo (roadmap/20, V1 section).
 ```
 
 4. Invite each bot to its guilds with View Channels, Send Messages, Send
-   Messages in Threads, Create Public Threads, Read Message History and
-   Attach Files. Without Create Public Threads it answers a mention in the
-   channel, as a reply. Replying to one of those answers (Discord's Reply)
-   carries that conversation on, after a restart too; a new mention there
-   starts a new one.
+   Messages in Threads, Create Public Threads, Read Message History, Attach
+   Files and Add Reactions. Without Create Public Threads it answers a
+   mention in the channel, as a reply. Replying to one of those answers
+   (Discord's Reply) carries that conversation on, after a restart too; a
+   new mention there starts a new one.
 
 Every agent with a stored token is on Discord; one with no approvers in
 either place fails the load with its name.
@@ -56,7 +65,9 @@ either place fails the load with its name.
   remembered). Only the agent's approvers can decide; anyone else is told
   privately and the request stays pending. Every ending rewrites the prompt
   without buttons. A request from another surface's conversation is left
-  to that surface.
+  to that surface. A yes on a prompt that showed the call's whole input is
+  sent as shown in full (`shownInFull`); one whose arguments were cut, past
+  1,400 characters, is not.
 - Stop: an approver sending `stop` in a DM or thread, or as a reply to an
   answer in a channel, ends the running turn, which keeps what it said and
   adds who stopped it. With nothing running, `stop` is an ordinary message.
@@ -80,6 +91,15 @@ either place fails the load with its name.
   it isn't. Only conversations the agent has answered in are read, back at
   most a day and 200 messages each.
 
+- Turns it didn't start: when a turn on a Discord conversation's session
+  finishes and this channel wasn't showing it (another surface ran it, or
+  a restart's recovery finished it after an approval), its reply is posted
+  there as messages of their own, under the conversation's first message
+  when it was answered in the channel. A message read again after a
+  restart that was waiting on that same turn doesn't post the reply a
+  second time, unless the first post failed. Only the reply text: such a
+  turn's files aren't posted, and a failed one gets no note.
+
 - Attachments sent to the agent: an image the model can take (PNG, JPEG,
   GIF, WebP, within core's size, pixel and count limits) goes with the
   turn as an image, and a small UTF-8 text file (100 KB each, 200 KB a
@@ -94,6 +114,27 @@ either place fails the load with its name.
   `message.send` destination takes uploads too. Up to 10 MB a file, the
   most Discord takes from a bot in a server with no boosts; a failed upload
   is logged and the turn goes on.
+
+- Posts a tool returns: a tool's ready-made message (an ok result's
+  `post: { text }`, the convention plugin-json-render's `chat.card` uses)
+  shows as its `text`, in its place after that result's files. Slack's
+  blocks (`post.slack`) aren't shown here, a post in an `external` result
+  isn't posted, and like everything the agent writes it pings nobody. A
+  refused post is logged and the turn goes on.
+
+- Messages that may need no answer: in a thread, a person's message that
+  doesn't mention the agent, or another agent's bot naming it, is
+  reply-optional, as on Slack. The agent answers a question or a request,
+  and may stay silent on a thanks or an acknowledgment. Such a turn streams
+  nothing and shows no tool status while it runs (it may be writing the
+  silent answer); its answer goes up when it ends, and a file or post a
+  tool returns goes up when it arrives. One that ends silent posts nothing,
+  not `(no reply)`, and may leave a reaction on the message instead (👍,
+  😆, ❤️ or 🎉, whichever it named). Without Add Reactions there, it stays
+  plain silence and the warning log says so once per channel. A DM, a
+  person's mention and a message that opens a thread are always answered.
+  Reply-optional turns need Stratus 0.14.3 or later, and reactions 0.14.10
+  or later.
 
 ## Not built yet
 

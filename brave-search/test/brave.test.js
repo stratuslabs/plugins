@@ -236,6 +236,43 @@ describe('a failure says what happened', () => {
     assert.equal(result.results.length, 4);
   });
 
+  it('on a plan with no monthly quota (limit 0), a per-second limit still waits and tries once more', async () => {
+    // Brave's documented headers for such a plan: the monthly limit is 0, and
+    // the monthly remaining is then always 0 and means nothing.
+    sleeps.length = 0;
+    reset(
+      answer(429, fixture('error-429.json'), {
+        'x-ratelimit-limit': '50, 0',
+        'x-ratelimit-remaining': '0, 0',
+        'x-ratelimit-reset': '1, 1234567',
+      }),
+      answer(200, fixture('web-search-200.json')),
+    );
+    const result = await toolWith().execute({ query: 'kettles' }, sessionFor('ava'));
+    assert.equal(requests.length, 2);
+    assert.deepEqual(sleeps, [1000]);
+    assert.equal(result.results.length, 4);
+  });
+
+  it('on a plan with no monthly quota, a per-second limit that holds is never called a used-up monthly quota', async () => {
+    sleeps.length = 0;
+    const limited = () => answer(429, fixture('error-429.json'), {
+      'x-ratelimit-limit': '50, 0',
+      'x-ratelimit-remaining': '0, 0',
+      'x-ratelimit-reset': '1, 1234567',
+    });
+    reset(limited(), limited());
+    await assert.rejects(
+      toolWith().execute({ query: 'kettles' }, sessionFor('ava')),
+      (error) => {
+        assert.match(error.message, /per-second rate limit .*HTTP 429, RATE_LIMITED/);
+        assert.doesNotMatch(error.message, /monthly quota/);
+        return true;
+      },
+    );
+    assert.equal(requests.length, 2);
+  });
+
   it('a per-second limit that holds after the retry is reported as a rate limit', async () => {
     sleeps.length = 0;
     const limited = () => answer(429, fixture('error-429.json'), {

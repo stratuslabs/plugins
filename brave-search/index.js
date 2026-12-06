@@ -137,7 +137,11 @@ const rateLimit = (headers) => {
   const [secondLeft, monthLeft] = windows(headers, 'x-ratelimit-remaining');
   const [secondReset, monthReset] = windows(headers, 'x-ratelimit-reset');
   const [, monthLimit] = windows(headers, 'x-ratelimit-limit');
-  return { secondLeft, monthLeft, secondReset, monthReset, monthLimit };
+  // A monthly limit of 0 is a plan with no monthly quota, and its monthly
+  // remaining is then always 0 and means nothing (Brave's rate-limiting
+  // guide), so only a plan with a quota can have used it up.
+  const monthUsedUp = monthLimit !== 0 && monthLeft === 0;
+  return { secondLeft, monthLeft, secondReset, monthReset, monthLimit, monthUsedUp };
 };
 
 const errorParts = (body) => {
@@ -174,7 +178,7 @@ const failure = (response, { retried }) => {
   }
   if (response.status === 429) {
     const limit = rateLimit(response.headers);
-    if (limit.monthLeft === 0) {
+    if (limit.monthUsedUp) {
       const of = Number.isFinite(limit.monthLimit) && limit.monthLimit > 0 ? ` of ${limit.monthLimit} searches` : '';
       const resets = Number.isFinite(limit.monthReset) ? ` It resets in ${inWords(limit.monthReset)}` : ' It resets at the start of the next billing period';
       return new Error(
@@ -198,7 +202,7 @@ const failure = (response, { retried }) => {
 const shouldRetry = (response) => {
   if (response.status !== 429) return false;
   const limit = rateLimit(response.headers);
-  return limit.monthLeft !== 0
+  return !limit.monthUsedUp
     && limit.secondLeft === 0
     && Number.isFinite(limit.secondReset)
     && limit.secondReset >= 0

@@ -72,7 +72,11 @@ the idempotency key, so a turn sent again with the same `turnId` never runs
 a second time: it gets the first one's reply.
 
 The device caps an utterance at 30 s. The plugin also stops taking audio for
-a turn at 30 s (960 000 bytes) and treats that as `listen.stop`.
+a turn at 30 s (960 000 bytes) and treats that as `listen.stop`. A recording
+with no `listen.stop` 35 s after its `listen.start` ends there: with audio it
+runs as the turn, without any it is dropped. A `listen.start` for a new
+`turnId` while a recording is still open drops the open one, so a stop lost
+on the way never leaves the device busy.
 
 One turn at a time per device, but a new push-to-talk takes over from the
 last turn instead of waiting for it:

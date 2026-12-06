@@ -50,6 +50,13 @@ export const SPEECH_CHUNK_BYTES = 16_000;
 export const SPEECH_TEXT_LIMIT = 1_200;
 export const TURN_ID = /^[A-Za-z0-9_-]{8,32}$/;
 /**
+ * A recording with no `listen.stop` this long after its `listen.start` is
+ * ended by the plugin: the 30 s cap plus room for a slow network. Without
+ * it, a press whose stop never arrived held the device on busy until it
+ * reconnected.
+ */
+export const LISTEN_TIMEOUT_MS = 35_000;
+/**
  * The short status the device shows for each error code: its status strip
  * fits 8 characters.
  */
@@ -102,6 +109,7 @@ export const createPagerAdapter = ({
   newId = () => randomBytes(9).toString('base64url'),
   pingIntervalMs,
   drainTimeoutMs = 5_000,
+  listenTimeoutMs = LISTEN_TIMEOUT_MS,
 }) => {
   let gateway;
   let server;
@@ -122,6 +130,12 @@ export const createPagerAdapter = ({
     inFlight.add(tracked);
     void tracked.finally(() => inFlight.delete(tracked));
     return tracked;
+  };
+
+  /** Ends a device's open recording, its timer with it. */
+  const dropListen = (runtime) => {
+    clearTimeout(runtime.listen?.timer);
+    runtime.listen = undefined;
   };
 
   const sessionFor = (agentId, deviceId) => channelSessionKey({ channel: CHANNEL, agentId, team: TEAM, conversation: deviceId });
@@ -504,7 +518,7 @@ export const createPagerAdapter = ({
 
   const finishListening = (runtime) => {
     const listening = runtime.listen;
-    runtime.listen = undefined;
+    dropListen(runtime);
     runtime.busy = listening.turnId;
     // hearing -> thinking -> speaking; the device can take over the last two.
     const turn = { turnId: listening.turnId, phase: 'hearing', superseded: false };
@@ -550,12 +564,32 @@ export const createPagerAdapter = ({
       fail(deviceId, 'agent_not_allowed', 'This device may not start conversations: it is not one of the principals.', turnId);
       return;
     }
-    if (runtime.busy && !runtime.listen) takeOver(runtime);
-    if (runtime.listen || runtime.busy) {
+    if (runtime.listen) {
+      if (runtime.listen.turnId === turnId) return; // the same press, sent again
+      // A new press means the device has given up on the last recording,
+      // whose stop never came: it is dropped, not left to block the device.
+      log(`pager: ${deviceId} turn ${runtime.listen.turnId}: dropped for a new recording (${runtime.listen.bytes} bytes, never stopped)`);
+      dropListen(runtime);
+    }
+    if (runtime.busy) takeOver(runtime);
+    if (runtime.busy) {
+      log(`pager: ${deviceId} turn ${turnId}: busy, the last turn (${runtime.busy}) is still being transcribed`);
       fail(deviceId, 'busy', 'Still on the last turn.', turnId);
       return;
     }
-    runtime.listen = { turnId, agentId, chunks: [], bytes: 0 };
+    const listening = { turnId, agentId, chunks: [], bytes: 0 };
+    listening.timer = setTimeout(() => {
+      if (runtime.listen !== listening) return;
+      if (listening.bytes > 0) {
+        log(`pager: ${deviceId} turn ${turnId}: no listen.stop within ${Math.round(listenTimeoutMs / 1000)} s, so the recording ends here (${listening.bytes} bytes)`);
+        finishListening(runtime);
+      } else {
+        log(`pager: ${deviceId} turn ${turnId}: no listen.stop and no audio within ${Math.round(listenTimeoutMs / 1000)} s, so the recording is dropped`);
+        dropListen(runtime);
+      }
+    }, listenTimeoutMs);
+    listening.timer.unref?.();
+    runtime.listen = listening;
     track(store.setActiveAgent(deviceId, agentId));
   };
 
@@ -627,7 +661,7 @@ export const createPagerAdapter = ({
         if (runtime.listen && runtime.listen.turnId === frame.turnId) finishListening(runtime);
         return;
       case 'listen.cancel':
-        if (runtime.listen && runtime.listen.turnId === frame.turnId) runtime.listen = undefined;
+        if (runtime.listen && runtime.listen.turnId === frame.turnId) dropListen(runtime);
         return;
       case 'approval.answer':
         onApprovalAnswer(runtime, frame);
@@ -651,7 +685,7 @@ export const createPagerAdapter = ({
     const conn = wrap(socket);
     runtime.conn = conn;
     // Audio from the old socket is half an utterance nobody will finish.
-    runtime.listen = undefined;
+    dropListen(runtime);
     if (previous) previous.close(4000, 'replaced by a new connection');
     log(`pager: ${device.id} connected from ${remote}`);
     socket.on('message', (data, isBinary) => {
@@ -663,7 +697,7 @@ export const createPagerAdapter = ({
     socket.on('close', () => {
       if (runtime.conn === conn) {
         runtime.conn = undefined;
-        runtime.listen = undefined;
+        dropListen(runtime);
         log(`pager: ${device.id} disconnected`);
       }
     });
@@ -790,7 +824,7 @@ export const createPagerAdapter = ({
       for (const runtime of devices.values()) {
         runtime.conn?.close(1001, 'stopping');
         runtime.conn = undefined;
-        runtime.listen = undefined;
+        dropListen(runtime);
       }
       await server?.stop();
       server = undefined;

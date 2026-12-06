@@ -20,7 +20,8 @@ import { createDeviceStore } from './lib/store.js';
  *
  * `options.fetch` replaces the HTTP client (avatars, OpenAI speech),
  * `options.run` the process runner (local speech), `options.speech` the
- * whole speech pair, and `options.pingIntervalMs` the keepalive. All for
+ * whole speech pair, and `options.pingIntervalMs` the keepalive, `options.listenTimeoutMs` how long an
+ * unstopped recording lasts. All for
  * tests.
  */
 export const createPlugin = (config = {}, options = {}) => {
@@ -66,6 +67,7 @@ export const createPlugin = (config = {}, options = {}) => {
         log,
         warn,
         ...(options.pingIntervalMs ? { pingIntervalMs: options.pingIntervalMs } : {}),
+        ...(options.listenTimeoutMs ? { listenTimeoutMs: options.listenTimeoutMs } : {}),
       });
       context.channels.register({ adapter, agents: parsed.agents });
     },

@@ -327,6 +327,36 @@ test('a new push-to-talk while a reply is being spoken stops that speech and sta
   await device.close();
 });
 
+test('a recording whose stop never comes ends by itself: with audio it is the turn, without it is dropped', async (t) => {
+  const pager = await startPager({ listenTimeoutMs: 150 });
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  device.send({ type: 'listen.start', turnId: 'turn-0001', agentId: 'blair' });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.ok(pager.logs.some((line) => line.includes('turn-0001: no listen.stop and no audio within 0 s, so the recording is dropped')), pager.logs.join('\n'));
+  speak(device, { turnId: 'turn-0002', stop: false });
+  assert.equal((await device.next('transcript')).turnId, 'turn-0002', 'the stuck recording no longer blocks, and this one ends by itself');
+  await device.next('speak.end');
+  assert.equal(device.of('error').length, 0);
+  await device.close();
+});
+
+test('a new press while a recording is still open drops the old one instead of answering busy', async (t) => {
+  const pager = await startPager();
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  speak(device, { turnId: 'turn-0001', stop: false });
+  speak(device, { turnId: 'turn-0002' });
+  assert.equal((await device.next('transcript')).turnId, 'turn-0002');
+  await device.next('speak.end');
+  assert.equal(device.of('error').length, 0);
+  assert.equal(pager.gateway.dispatches.length, 1);
+  assert.ok(pager.logs.some((line) => line.includes('turn-0001: dropped for a new recording')));
+  await device.close();
+});
+
 test('a new push-to-talk while the last one is still being transcribed is busy', async (t) => {
   let hear;
   const speech = fakeSpeech();
@@ -342,6 +372,7 @@ test('a new push-to-talk while the last one is still being transcribed is busy',
   device.send({ type: 'listen.start', turnId: 'turn-0002', agentId: 'blair' });
   const busy = await device.next('error');
   assert.deepEqual(busy, { type: 'error', code: 'busy', message: 'Busy', turnId: 'turn-0002' });
+  assert.ok(pager.logs.some((line) => line.includes('turn-0002: busy, the last turn (turn-0001) is still being transcribed')), 'a refusal is logged');
   hear();
   await device.next('speak.end');
   await device.close();

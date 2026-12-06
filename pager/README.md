@@ -221,8 +221,9 @@ exits after one turn, for scripts.
 
 ## Limits in v1
 
-- Push-to-talk only, one turn at a time per device, whole utterance in and
-  whole reply out.
+- Push-to-talk only, and one turn at a time per device: a new press takes
+  over from the last turn instead of queueing. The whole utterance is
+  transcribed at once; only ElevenLabs speech streams out as it is made.
 - Replies are cut to about a minute of speech.
 - Alerts are always `normal` priority: nothing lets an agent mark one
   urgent yet.

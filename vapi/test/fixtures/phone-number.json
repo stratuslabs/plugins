@@ -1,0 +1,15 @@
+{
+  "id": "5c1f6a2e-0d3b-4a6e-9b8f-2f4e6c8a0b11",
+  "orgId": "0f1e2d3c-4b5a-4968-8776-655443322110",
+  "provider": "vapi",
+  "status": "active",
+  "number": "+15555550123",
+  "name": "Blair",
+  "server": {
+    "url": "https://voice.example.com/vapi/events",
+    "credentialId": "4a3b2c1d-0e9f-4876-a543-210fedcba987",
+    "timeoutSeconds": 20
+  },
+  "createdAt": "2026-12-01T00:00:00.000Z",
+  "updatedAt": "2026-12-01T00:00:00.000Z"
+}

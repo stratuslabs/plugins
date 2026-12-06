@@ -353,15 +353,26 @@ export const createPagerAdapter = ({
 
   // --- voice turns --------------------------------------------------------
 
-  const deliverReply = async (runtime, agentId, turnId, reply, timing) => {
+  /**
+   * A reply the device can't get now is kept as an alert, except a
+   * greeting's: a greeting never becomes an alert, so it is dropped.
+   */
+  const deliverReply = async (runtime, agentId, turnId, reply, timing, { greeting = false } = {}) => {
     const deviceId = runtime.config.id;
+    const keepForLater = async (why) => {
+      if (greeting) {
+        log(`pager: ${deviceId} turn ${turnId}: the device left ${why}, so the greeting is dropped`);
+        return;
+      }
+      if (reply.trim().length > 0) await queueAlert(deviceId, agentId, reply);
+    };
     // The device can take over a speaking turn by starting another one.
     const turn = runtime.turn?.turnId === turnId ? runtime.turn : undefined;
     if (turn) turn.phase = 'speaking';
     if (!live(runtime)) {
       // Gone (or back but not yet welcomed) before the answer was ready:
       // kept for it as an alert, sent after its next welcome.
-      if (reply.trim().length > 0) await queueAlert(deviceId, agentId, reply);
+      await keepForLater('before the reply was ready');
       return;
     }
     sendTo(deviceId, { type: 'reply', turnId, agentId, screen: screenText(reply) });
@@ -388,6 +399,9 @@ export const createPagerAdapter = ({
     const shape = createSpeakerShaper(config.speech?.speaker ?? {});
     let sent = 0;
     let speaking = false;
+    // Speech belongs to the connection its speak.start went to. A device
+    // back on a new connection can't place frames without that start.
+    let speakingOn;
     let firstAt;
     try {
       while (sent < MAX_SPEECH_BYTES && !turn?.superseded) {
@@ -403,10 +417,12 @@ export const createPagerAdapter = ({
         if (sent + chunk.length > MAX_SPEECH_BYTES) chunk = chunk.subarray(0, MAX_SPEECH_BYTES - sent);
         if (chunk.length === 0) continue;
         const conn = live(runtime);
-        if (!conn) return;
         if (turn?.superseded) break;
+        // Gone, or back on another connection: what's left isn't said.
+        if (!conn || (speaking && conn !== speakingOn)) break;
         if (!speaking) {
           speaking = true;
+          speakingOn = conn;
           if (turn) turn.speaking = true;
           firstAt = Date.now();
           conn.send({ type: 'state', turnId, agentId, state: 'speaking' });
@@ -427,13 +443,27 @@ export const createPagerAdapter = ({
       log(`pager: ${deviceId} turn ${turnId}: a new turn took over, so the rest of this reply isn't spoken`);
       return;
     }
+    const conn = live(runtime);
+    if (!conn) {
+      // The device left before this reply was all said, and isn't back
+      // yet: like a reply ready while it was away, it's kept as an alert.
+      if (!greeting) log(`pager: ${deviceId} turn ${turnId}: the device left before the reply was said, so it's kept as an alert`);
+      await keepForLater('before the reply was said');
+      return;
+    }
+    if (speaking && conn !== speakingOn) {
+      // Back on a new connection partway through: the rest isn't spoken
+      // there, but the reply is shown again as text and the turn ends.
+      log(`pager: ${deviceId} turn ${turnId}: the device came back on a new connection while this reply was spoken, so it gets the reply as text`);
+      conn.send({ type: 'reply', turnId, agentId, screen: screenText(reply) });
+      conn.send({ type: 'state', turnId, agentId, state: 'idle' });
+      return;
+    }
     if (!speaking) {
       fail(deviceId, 'tts_failed', 'The reply could not be spoken.', turnId);
       sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
       return;
     }
-    const conn = live(runtime);
-    if (!conn) return;
     conn.send({ type: 'speak.end', turnId });
     conn.send({ type: 'state', turnId, agentId, state: 'idle' });
     // One line per spoken turn, timings only: where the wait went, without
@@ -492,9 +522,11 @@ export const createPagerAdapter = ({
     // quietly, since the device has already moved on.
     let handedOff = false;
     let handOffTimer;
+    const turnState = runtime.turn?.turnId === turnId ? runtime.turn : undefined;
     const handOffNow = ({ quiet = false } = {}) => {
       if (handedOff) return;
       handedOff = true;
+      if (turnState) turnState.handedOff = true;
       clearTimeout(handOffTimer);
       if (!quiet) {
         if (!greeting) sendTo(deviceId, { type: 'reply', turnId, agentId, screen: HAND_OFF_SCREEN });
@@ -572,7 +604,7 @@ export const createPagerAdapter = ({
       sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
       return;
     }
-    await deliverReply(runtime, agentId, turnId, turnReplyFor(session, key) ?? '', { heardMs, agentMs: Date.now() - asked });
+    await deliverReply(runtime, agentId, turnId, turnReplyFor(session, key) ?? '', { heardMs, agentMs: Date.now() - asked }, { greeting });
   };
 
   const finishListening = (runtime) => {
@@ -661,6 +693,20 @@ export const createPagerAdapter = ({
     }
     if (!admitsSender(config.senderPolicy, deviceId)) {
       fail(deviceId, 'agent_not_allowed', 'This device may not start conversations: it is not one of the principals.', turnId);
+      return;
+    }
+    const inFlight = runtime.turn;
+    if (inFlight?.turnId === turnId) {
+      // The device lost its connection during this turn and asks after it
+      // again on the new one. It is the same turn, not a new press: it
+      // carries on and answers here, and the audio sent with this
+      // `listen.start` is not recorded. A thinking turn says so now; a
+      // handed-off one is over for the device (its answer comes as an
+      // alert); one being heard or spoken has its next frame on the way.
+      log(`pager: ${deviceId} turn ${turnId}: sent again over a new connection, so the turn carries on there`);
+      if (inFlight.phase === 'thinking') {
+        sendTo(deviceId, { type: 'state', turnId, agentId, state: inFlight.handedOff ? 'idle' : 'thinking' });
+      }
       return;
     }
     if (runtime.listen) {

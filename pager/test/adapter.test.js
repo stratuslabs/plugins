@@ -483,7 +483,7 @@ test('a turn sent again with the same turnId reuses its idempotency key: no seco
   await device.close();
 });
 
-test('a turn sent again over a new connection while the agent still thinks ends on the device, and its answer comes as one alert', async (t) => {
+test('a turn sent again over a new connection while the agent thinks picks the turn back up: one dispatch, its answer said on the device, no alert', async (t) => {
   const pager = await startPager();
   t.after(() => pager.adapter.stop());
   let release;
@@ -498,15 +498,79 @@ test('a turn sent again over a new connection while the agent still thinks ends 
   const back = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
   await back.next('welcome');
   speak(back);
-  await until(() => pager.gateway.dispatches.length === 2, 'the resent turn to reach the gateway');
+  const thinking = await back.next('state', 'the turn still thinking');
+  assert.equal(thinking.turnId, TURN);
+  assert.equal(thinking.state, 'thinking');
   release();
-  const alert = await back.next('alert');
-  assert.equal(alert.body, 'Booked for Tuesday.');
-  await until(() => back.of('state').some((frame) => frame.turnId === TURN && frame.state === 'idle'), 'the resent turn to end on the device');
-  const states = back.of('state').filter((frame) => frame.turnId === TURN).map((frame) => frame.state);
-  assert.equal(states.at(-1), 'idle', 'the device is not left on a turn that will never finish');
-  assert.equal(back.of('alert').length, 1, 'the answer comes once');
+  const reply = await back.next('reply');
+  assert.equal(reply.screen, 'Booked for Tuesday.');
+  await back.next('speak.end');
+  await until(() => back.of('state').some((frame) => frame.turnId === TURN && frame.state === 'idle'), 'the turn to end on the device');
+  assert.equal(pager.gateway.dispatches.length, 1, 'the turn was not dispatched again');
+  assert.equal(pager.speech.calls.stt.length, 1, 'the resent audio was not transcribed');
+  assert.equal(back.of('alert').length, 0, 'the answer was said, not queued');
   assert.equal(back.of('error').length, 0);
+  await back.close();
+});
+
+test('a turn sent again over a new connection while it is still being transcribed is not busy: the first transcription answers on the new connection', async (t) => {
+  let hear;
+  const speech = fakeSpeech();
+  const plainStt = speech.stt;
+  speech.stt = (pcm, options) => new Promise((resolve) => {
+    hear = () => resolve(plainStt(pcm, options));
+  });
+  const pager = await startPager({ speech });
+  t.after(() => pager.adapter.stop());
+  const first = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await first.next('welcome');
+  speak(first);
+  await until(() => hear !== undefined, 'transcription to start');
+  await first.close();
+  const back = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await back.next('welcome');
+  speak(back);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(back.of('error').length, 0, 'not busy: it is the same turn');
+  hear();
+  const transcript = await back.next('transcript');
+  assert.equal(transcript.turnId, TURN);
+  await back.next('reply');
+  await back.next('speak.end');
+  await until(() => back.of('state').some((frame) => frame.turnId === TURN && frame.state === 'idle'), 'the turn to end on the device');
+  assert.equal(pager.gateway.dispatches.length, 1);
+  assert.equal(back.of('error').length, 0);
+  await back.close();
+});
+
+test('streamed speech stays on the connection it started on: a new connection gets the reply as text and idle, never stray audio', async (t) => {
+  const speech = fakeSpeech();
+  let more;
+  speech.tts = async () => (async function* stream() {
+    yield Buffer.alloc(3_200, 1);
+    await new Promise((resolve) => {
+      more = resolve;
+    });
+    yield Buffer.alloc(3_200, 1);
+    yield Buffer.alloc(3_200, 1);
+  })();
+  const pager = await startPager({ speech });
+  t.after(() => pager.adapter.stop());
+  pager.gateway.reply = () => 'Here it is.';
+  const first = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await first.next('welcome');
+  speak(first);
+  await first.next('speak.start');
+  await until(() => more !== undefined, 'the stream to wait for its next chunk');
+  await first.close();
+  const back = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await back.next('welcome');
+  more();
+  await until(() => back.of('state').some((frame) => frame.turnId === TURN && frame.state === 'idle'), 'the turn to end on the new connection');
+  assert.equal(back.audio.length, 0, 'no speech frames without a speak.start');
+  assert.equal(back.of('speak.end').length, 0);
+  const reply = back.of('reply').find((frame) => frame.turnId === TURN);
+  assert.equal(reply?.screen, 'Here it is.');
   await back.close();
 });
 

@@ -388,6 +388,10 @@ export const createPagerAdapter = ({
     const shape = createSpeakerShaper(config.speech?.speaker ?? {});
     let sent = 0;
     let speaking = false;
+    // Speech belongs to the connection its speak.start went to. A device
+    // back on a new connection can't place frames without that start.
+    let speakingOn;
+    let moved = false;
     let firstAt;
     try {
       while (sent < MAX_SPEECH_BYTES && !turn?.superseded) {
@@ -405,8 +409,13 @@ export const createPagerAdapter = ({
         const conn = live(runtime);
         if (!conn) return;
         if (turn?.superseded) break;
+        if (speaking && conn !== speakingOn) {
+          moved = true;
+          break;
+        }
         if (!speaking) {
           speaking = true;
+          speakingOn = conn;
           if (turn) turn.speaking = true;
           firstAt = Date.now();
           conn.send({ type: 'state', turnId, agentId, state: 'speaking' });
@@ -434,6 +443,14 @@ export const createPagerAdapter = ({
     }
     const conn = live(runtime);
     if (!conn) return;
+    if (moved || conn !== speakingOn) {
+      // Back on a new connection partway through: the rest isn't spoken
+      // there, but the reply is shown again as text and the turn ends.
+      log(`pager: ${deviceId} turn ${turnId}: the device came back on a new connection while this reply was spoken, so it gets the reply as text`);
+      conn.send({ type: 'reply', turnId, agentId, screen: screenText(reply) });
+      conn.send({ type: 'state', turnId, agentId, state: 'idle' });
+      return;
+    }
     conn.send({ type: 'speak.end', turnId });
     conn.send({ type: 'state', turnId, agentId, state: 'idle' });
     // One line per spoken turn, timings only: where the wait went, without
@@ -492,9 +509,11 @@ export const createPagerAdapter = ({
     // quietly, since the device has already moved on.
     let handedOff = false;
     let handOffTimer;
+    const turnState = runtime.turn?.turnId === turnId ? runtime.turn : undefined;
     const handOffNow = ({ quiet = false } = {}) => {
       if (handedOff) return;
       handedOff = true;
+      if (turnState) turnState.handedOff = true;
       clearTimeout(handOffTimer);
       if (!quiet) {
         if (!greeting) sendTo(deviceId, { type: 'reply', turnId, agentId, screen: HAND_OFF_SCREEN });
@@ -661,6 +680,20 @@ export const createPagerAdapter = ({
     }
     if (!admitsSender(config.senderPolicy, deviceId)) {
       fail(deviceId, 'agent_not_allowed', 'This device may not start conversations: it is not one of the principals.', turnId);
+      return;
+    }
+    const inFlight = runtime.turn;
+    if (inFlight?.turnId === turnId) {
+      // The device lost its connection during this turn and asks after it
+      // again on the new one. It is the same turn, not a new press: it
+      // carries on and answers here, and the audio sent with this
+      // `listen.start` is not recorded. A thinking turn says so now; a
+      // handed-off one is over for the device (its answer comes as an
+      // alert); one being heard or spoken has its next frame on the way.
+      log(`pager: ${deviceId} turn ${turnId}: sent again over a new connection, so the turn carries on there`);
+      if (inFlight.phase === 'thinking') {
+        sendTo(deviceId, { type: 'state', turnId, agentId, state: inFlight.handedOff ? 'idle' : 'thinking' });
+      }
       return;
     }
     if (runtime.listen) {

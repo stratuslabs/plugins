@@ -63,6 +63,19 @@ test('an allowed caller gets the transient assistant', async () => {
   assert.ok(logs.every((line) => !line.includes(CALLER)), 'the full caller number stays out of the log');
 });
 
+test("the assistant-request answer carries the turn-taking plans when set, and leaves them to Vapi when not", async () => {
+  const startSpeakingPlan = { waitSeconds: 0.6, smartEndpointingPlan: { provider: 'livekit' } };
+  const stopSpeakingPlan = { numWords: 2, voiceSeconds: 0.3 };
+  const tuned = await start({ agent: { startSpeakingPlan, stopSpeakingPlan } });
+  const answer = JSON.parse((await postEvent(tuned.port, assistantRequest())).text);
+  assert.deepEqual(answer.assistant.startSpeakingPlan, startSpeakingPlan);
+  assert.deepEqual(answer.assistant.stopSpeakingPlan, stopSpeakingPlan);
+  const plain = await start();
+  const untouched = JSON.parse((await postEvent(plain.port, assistantRequest())).text);
+  assert.equal('startSpeakingPlan' in untouched.assistant, false);
+  assert.equal('stopSpeakingPlan' in untouched.assistant, false);
+});
+
 test('a caller not on the allowlist is refused with a spoken error and nothing else', async () => {
   const { port, gateway, logs } = await start();
   const response = await postEvent(port, assistantRequest(STRANGER));

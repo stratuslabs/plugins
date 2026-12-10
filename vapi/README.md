@@ -120,12 +120,23 @@ default, it isn't merged). `listen` and `publicUrl` are for the whole plugin.
 | `agents.<id>.passcode` | `false` | Ask for the stored keypad code before anything reaches the agent |
 | `agents.<id>.firstMessage` | none | The greeting. With a passcode, it's said once the code is right |
 | `agents.<id>.voice`, `transcriber` | Vapi's | Passed to Vapi as given |
+| `agents.<id>.startSpeakingPlan`, `stopSpeakingPlan` | Vapi's | When the agent may start talking after the caller stops, and what makes it stop when the caller talks over it. Passed to Vapi as given |
 | `agents.<id>.maxDurationSeconds` | `3600` | Vapi ends the call after this |
 | `agents.<id>.timeoutSeconds` | `20` | How long Vapi waits for the first words of an answer |
 | `agents.<id>.fillerAfterSeconds` | `3` | Silence before the caller hears "One moment." `0` for never |
 | `agents.<id>.handOffAfterSeconds` | `12` | Silence before the turn goes on without the caller waiting. Less than `timeoutSeconds` |
 | `agents.<id>.vapiLogs` | `false` | Keep Vapi's call logs and transcript. Off by default: the agent's session is the record |
 | `agents.<id>.summaryTo` | none | Where the agent posts a summary after each call: `channel`, `to` and, optionally, `thread`, as `message.send` takes them. Without it there's no summary |
+
+If the agent starts answering while the caller is still mid-thought, or a
+short "yeah" cuts it off, tune Vapi's turn-taking rather than the agent.
+For example, `"startSpeakingPlan": { "waitSeconds": 0.8 }` makes Vapi wait
+at least 0.8 seconds after the caller stops before the agent speaks (Vapi's
+default is 0.4), and `"stopSpeakingPlan": { "numWords": 2 }` means the
+caller has to say two words before the agent stops talking. Both objects go
+to Vapi unchanged; see
+[Vapi's speech configuration](https://docs.vapi.ai/customization/speech-configuration)
+for every field.
 
 Caller ID can be spoofed, so the allowlist alone isn't authentication. Use
 the passcode.

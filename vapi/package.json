@@ -67,6 +67,12 @@
         "transcriber": {
           "type": "object"
         },
+        "startSpeakingPlan": {
+          "type": "object"
+        },
+        "stopSpeakingPlan": {
+          "type": "object"
+        },
         "maxDurationSeconds": {
           "type": "integer",
           "minimum": 10,

@@ -45,6 +45,16 @@ soul, memory and tools.
 - Nothing can be approved on a call. A tool that needs approval is denied at
   once.
 - A request Vapi sends again never runs a second turn.
+- Each request that waits on the agent writes one timing line to the
+  daemon's log when its answer ends, in milliseconds from when the request
+  came in: when the filler and the first sentence went out, when the answer
+  ended and how (done, handed off, closed by Vapi, replaced by a newer
+  request), and how many sentences it carried. It never carries what was
+  said or the caller's number. For example:
+  `vapi: call <id> to blair, turn timing: filler at 3004 ms, first sentence at 4120 ms, done at 6890 ms, 3 sentences.`
+  A first sentence that went out well before the answer was done, but that
+  the caller only heard at the end, points at something between the
+  listener and Vapi, such as a proxy or tunnel, holding the reply back.
 
 ## After the call
 

@@ -266,7 +266,7 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
     reply(response, 200, {});
   };
 
-  const onModelRequest = async (request, response, raw) => {
+  const onModelRequest = async (request, response, raw, received) => {
     const keyed = [...agents.values()].filter((agent) => bearerMatches(request.headers.authorization, agent.secrets.llmKey));
     if (keyed.length === 0) {
       reply(response, 401);
@@ -329,10 +329,11 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
       reply(response, 503);
       return;
     }
-    await line.turn({ agent, callId, caller, controlUrl: body.call?.monitor?.controlUrl, messages, after, stream, response });
+    await line.turn({ agent, callId, caller, controlUrl: body.call?.monitor?.controlUrl, messages, after, stream, response, received });
   };
 
   const handle = async (request, response) => {
+    const received = now();
     const path = new URL(request.url ?? '/', 'http://localhost').pathname;
     if (path !== EVENTS_PATH && path !== MODEL_PATH) {
       reply(response, 404);
@@ -356,7 +357,7 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
       onEvent(request, response, raw);
       return;
     }
-    await onModelRequest(request, response, raw);
+    await onModelRequest(request, response, raw, received);
   };
 
   const adapter = {
@@ -370,7 +371,7 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
       }
       host = gateway;
       shuttingDown = false;
-      line = createLine({ gateway, fetch, log, warn, ...(callLimit ? { callLimit } : {}) });
+      line = createLine({ gateway, fetch, log, warn, now, ...(callLimit ? { callLimit } : {}) });
       unsubscribe = gateway.bus.subscribe(line.onEvent);
       server = createServer((request, response) => {
         handle(request, response).catch((error) => {

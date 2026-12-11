@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { readFileInside } from './files.js';
+import { maskHandle } from './handles.js';
 import { keyFor } from './send-file.js';
 import { isOneEmoji } from './text.js';
 
@@ -11,9 +12,10 @@ import { isOneEmoji } from './text.js';
  *
  * Both are `safe` for the reason a reply is: they reach only the chat the
  * conversation is already in, and only the person the agent is already
- * answering there (`theirText` refuses any other conversation), with a
- * tapback, or an image from the agent's own workspace, which it could
- * already text them. Each call goes out under a key from the call, so the
+ * answering there (`theirText` refuses any other conversation). A tapback
+ * carries nothing of the agent's. A sticker carries an image from its
+ * workspace, so it goes only to a principal, as `imessage.send_file` does:
+ * under `admit: "anyone"` a stranger gets tapbacks, not files. Each call goes out under a key from the call, so the
  * same call run again after a restart puts it on once.
  *
  * Photon limits: Apple's own sticker packs, Memoji and Genmoji can't be
@@ -114,6 +116,9 @@ export const createStickerTool = ({ getAdapter, workspaces }) => ({
     const adapter = adapterOf(getAdapter);
     // Where first: from anywhere else, nothing is read.
     const target = await adapter.theirText({ agentId, metadata: session?.metadata, words: input?.text });
+    if (!target.principal) {
+      throw new Error(`Stickers go only to your principals in the imessage-photon plugin config, and ${maskHandle(target.handle)} isn't one.`);
+    }
     if (typeof input?.path === 'string' && !IMAGE_TYPES.has(path.extname(input.path).toLowerCase())) {
       throw new Error(`Refusing ${input.path}: it isn't an image (png, jpeg, gif, heic or webp).`);
     }

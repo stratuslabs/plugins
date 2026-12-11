@@ -1230,9 +1230,10 @@ export const createPhotonAdapter = ({
       const says = (text) => wanted === undefined || (text ?? '').replace(/\s+/g, ' ').toLowerCase().includes(wanted);
       const known = (heard.get(sessionIdFor(agentId, handle)) ?? []).filter((text) => text.chatGuid === route.chatGuid);
       const recent = known.findLast((text) => says(text.text));
+      const principal = entry.agent.principals.has(handle);
       if (recent) {
         const text = (recent.text ?? '').trim();
-        return { client: lineEntry.client, chatGuid: route.chatGuid, guid: recent.guid, text: text.length > 0 ? quoteOf(text) : '(a photo or file)' };
+        return { client: lineEntry.client, chatGuid: route.chatGuid, guid: recent.guid, text: text.length > 0 ? quoteOf(text) : '(a photo or file)', principal, handle };
       }
       const page = await lineEntry.client.messages.listInChat(route.chatGuid, { isFromMe: false, pageSize: 100 });
       const theirs = (page?.messages ?? [])
@@ -1247,7 +1248,7 @@ export const createPhotonAdapter = ({
         throw new Error(`None of their recent texts here says "${quoteOf(words)}".`);
       }
       const text = (chosen.content?.text ?? '').trim();
-      return { client: lineEntry.client, chatGuid: route.chatGuid, guid: chosen.guid, text: text.length > 0 ? quoteOf(text) : '(a photo or file)' };
+      return { client: lineEntry.client, chatGuid: route.chatGuid, guid: chosen.guid, text: text.length > 0 ? quoteOf(text) : '(a photo or file)', principal, handle };
     },
     /** A tapback (`reaction`, as Photon takes it) on `target` (`theirText`), under `key`. */
     async setTapback(target, reaction, key) {

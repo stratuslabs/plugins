@@ -178,7 +178,9 @@ The agent has two tools for the conversation it is in:
   text, or with `text`, on their newest text that says those words.
 - `imessage.sticker` takes `path`, a PNG, JPEG, GIF, HEIC or WebP image in
   the agent's workspace (checked through links, like `imessage.send_file`),
-  and places it on the middle of the same text.
+  and places it on the middle of the same text. Like `imessage.send_file`,
+  it works only with the agent's principals: under `admit: "anyone"`, a
+  stranger gets tapbacks but no images.
 
 Both work only in an iMessage conversation, on the texts of the person it
 is with. From anywhere else, a phone call included, they refuse and say

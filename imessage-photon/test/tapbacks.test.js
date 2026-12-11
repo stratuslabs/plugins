@@ -349,6 +349,19 @@ test('imessage.sticker refuses a file that isn\'t an image, or one outside the w
   assert.deepEqual(photon.uploads, []);
 });
 
+test('imessage.sticker puts nothing on a stranger\'s text under admit anyone, while a tapback still goes on', async (t) => {
+  const { tapback, sticker, photon, gateway, workspace } = await toolSetup(t, { config: { ...CONFIG, admit: 'anyone' } });
+  photon.receive({ from: STRANGER, text: 'hi who is this' });
+  await waitFor(() => gateway.dispatched.length === 1);
+  writeFileSync(path.join(workspace, 'star.png'), pngBytes());
+  const withStranger = callSession({ withHandle: STRANGER });
+  await assert.rejects(sticker.execute({ path: 'star.png' }, withStranger, { callId: 'toolu_1' }), /Stickers go only to your principals/);
+  assert.deepEqual(photon.uploads, []);
+  await tapback.execute({ reaction: 'like' }, withStranger, { callId: 'toolu_2' });
+  assert.equal(photon.reactions.length, 1);
+  assert.equal(photon.reactions[0].chat, chatOf(STRANGER));
+});
+
 test('imessage.sticker says so when Photon refuses to place it', async (t) => {
   const { sticker, photon, gateway, workspace } = await toolSetup(t);
   await twoTexts(photon, gateway);

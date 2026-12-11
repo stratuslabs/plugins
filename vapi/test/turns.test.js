@@ -5,6 +5,7 @@ import { parseVapiConfig } from '../lib/config.js';
 import { FILLER, HANDOFF, NOTHING_TO_STOP, RESTARTING, SHUTTING_DOWN, STOPPED, TURN_FAILED } from '../lib/line.js';
 import { CODE_NOTE, LINK } from '../lib/speakable.js';
 import { FLUSH } from '../lib/speech.js';
+import { CHECKING_NOTES, LOOKING_UP } from '../lib/fillers.js';
 import { baseConfig, CALL_ID, CALLER, fakeFetch, fixture, openLlm, pieces, postLlm, scriptedGateway, SECRETS, spokenText, tick } from './helpers.js';
 
 const SESSION = `vapi:blair:${CALL_ID}`;
@@ -206,6 +207,91 @@ test('the filler goes out with a flush right behind it, so Vapi speaks it at onc
   const done = await call.done;
   assert.deepEqual(pieces(done.text), [FILLER, FLUSH, ' Two cards are open.']);
   assert.equal(spokenText(done.text), `${FILLER} Two cards are open.`);
+});
+
+/** The agent starts a tool on the call's session, as core announces it before the tool runs. */
+const toolCalled = (gateway, toolName, input = {}, sessionId = SESSION) => gateway.bus.emit({ type: 'tool.called', sessionId, call: { id: `call-${toolName}`, toolName, input } });
+
+test('a tool the agent starts before saying anything is announced at once, in words that say what is starting, with a flush', async () => {
+  let clock = 0;
+  const { port, gateway, logs } = await start({ now: () => clock, quietMs: 5_000, timing: { fillerAfterSeconds: 3, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('When is my flight?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  clock = 600;
+  await toolCalled(gateway, 'memory.recall', { query: 'flight' });
+  await until(() => pieces(call.raw()).includes(FLUSH), 'the flush');
+  assert.deepEqual(pieces(call.raw()), [CHECKING_NOTES, FLUSH], 'long before the timer, and flushed so Vapi speaks it now');
+  clock = 1_900;
+  await gateway.finish(gateway.started[0], 'Your flight is at six.');
+  const done = await call.done;
+  assert.equal(spokenText(done.text), `${CHECKING_NOTES} Your flight is at six.`);
+  assert.deepEqual(timings(logs), [`vapi: call ${CALL_ID} to blair, turn timing: filler at 600 ms, first sentence at 1900 ms, done at 1900 ms, 1 sentence.`]);
+});
+
+test('one filler per request: a second tool, and the silence timer after it, add nothing', async () => {
+  const { port, gateway } = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 0.1, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('What is the weather in Boston?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  await toolCalled(gateway, 'web.search', { query: 'weather Boston' });
+  await toolCalled(gateway, 'memory.recall', { query: 'Boston' });
+  await tick(250);
+  assert.deepEqual(pieces(call.raw()), [LOOKING_UP, FLUSH]);
+  await gateway.finish(gateway.started[0], 'It is sunny.');
+  assert.equal(spokenText((await call.done).text), `${LOOKING_UP} It is sunny.`);
+});
+
+test('no filler once the agent has said something before its tool, whole sentence or not', async () => {
+  const { port, gateway } = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 0.1, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('When is my flight?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const [turn] = gateway.started;
+  // A model's words before a tool call end with its response, which comes before the tool starts.
+  await gateway.speak(turn, 'Let me check my notes');
+  await gateway.bus.emit({ type: 'provider.response', sessionId: SESSION, parts: [{ type: 'text', text: 'Let me check my notes' }] });
+  await toolCalled(gateway, 'memory.recall', { query: 'flight' });
+  await tick(250);
+  await gateway.finish(turn, 'Your flight is at six.');
+  const spoken = spokenText((await call.done).text);
+  assert.match(spoken, /^Let me check my notes\.? Your flight is at six\.$/);
+  assert.ok(!spoken.includes(CHECKING_NOTES) && !spoken.includes(FILLER), spoken);
+});
+
+test('no tool filler with fillerAfterSeconds 0, on an answer that does not stream, or before the agent hangs up', async () => {
+  const off = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 5 } });
+  const quiet = openLlm(off.port, llmRequest(greeted(user('When is my flight?'))));
+  await until(() => off.gateway.started.length === 1, 'the dispatch');
+  await toolCalled(off.gateway, 'memory.recall');
+  await tick(50);
+  assert.deepEqual(pieces(quiet.raw()), []);
+  await off.gateway.finish(off.gateway.started[0], 'At six.');
+  assert.equal(spokenText((await quiet.done).text), 'At six.');
+
+  const whole = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 3, handOffAfterSeconds: 5 } });
+  const unstreamed = openLlm(whole.port, { ...llmRequest(greeted(user('When is my flight?'))), stream: false });
+  await until(() => whole.gateway.started.length === 1, 'the dispatch');
+  await toolCalled(whole.gateway, 'memory.recall');
+  await whole.gateway.finish(whole.gateway.started[0], 'At six.');
+  assert.equal(JSON.parse((await unstreamed.done).text).choices[0].message.content, 'At six.');
+
+  const bye = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 3, handOffAfterSeconds: 5 } });
+  const leaving = openLlm(bye.port, llmRequest(greeted(user('That is all, bye.'))));
+  await until(() => bye.gateway.started.length === 1, 'the dispatch');
+  await toolCalled(bye.gateway, 'call.hangup', { goodbye: 'Bye.' });
+  await tick(50);
+  assert.deepEqual(pieces(leaving.raw()), []);
+  await bye.gateway.finish(bye.gateway.started[0], '');
+  assert.equal(spokenText((await leaving.done).text), '');
+});
+
+test('a tool in another session, as a background task runs it, leaves the wait to the silence timer and its plain filler', async () => {
+  const { port, gateway } = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 0.1, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('Check every open PR.'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  await toolCalled(gateway, 'web.search', { query: 'open PRs' }, 'task:blair:1');
+  await until(() => call.text() === FILLER, 'the timer\'s filler');
+  assert.deepEqual(pieces(call.raw()), [FILLER, FLUSH]);
+  await gateway.finish(gateway.started[0], 'Three are open.');
+  assert.equal(spokenText((await call.done).text), `${FILLER} Three are open.`);
 });
 
 test('when the agent goes quiet after a sentence, as it does while a tool runs, a flush follows it once; sentences that keep coming get none between them', async () => {

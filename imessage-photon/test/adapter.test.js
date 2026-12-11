@@ -537,6 +537,31 @@ test('an iPhone photo in HEIC is converted when the host can, and named as uncon
   assert.match(plain.gateway.dispatched[0].userMessage, /^and this\n\[Attached, name only: IMG_4\.HEIC \(an iPhone photo format this host can't convert\)/);
 });
 
+test("under admit anyone, a stranger's HEIC photo is not decoded on the host: it is named, and their PNG still goes to the model", async (t) => {
+  const converted = [];
+  const { photon, gateway } = await setup(t, {
+    config: { ...CONFIG, admit: 'anyone' },
+    convertImage: async (bytes) => {
+      converted.push(bytes);
+      return readFileSync(new URL('./fixtures/tiny.jpg', import.meta.url));
+    },
+  });
+  const png = pngBytes();
+  photon.receive({
+    from: STRANGER,
+    text: 'hey',
+    attachments: [
+      photon.file('h', { bytes: Buffer.from('heic'), fileName: 'IMG_6.HEIC', mimeType: 'image/heic' }),
+      photon.file('p', { bytes: png, fileName: 'IMG_7.PNG', mimeType: 'image/png' }),
+    ],
+  });
+  await waitFor(() => photon.sent.length === 1);
+  assert.deepEqual(converted, []);
+  assert.deepEqual(gateway.dispatched[0].images, [{ mediaType: 'image/png', data: png.toString('base64'), name: 'IMG_7.PNG' }]);
+  assert.match(gateway.dispatched[0].userMessage, /IMG_6\.HEIC \(an iPhone photo format converted only for people this agent knows\)/);
+  assert.equal(gateway.dispatched[0].metadata.senderTrust, 'unknown');
+});
+
 test('a text sent after one whose file is still downloading waits for it: the turns start in the order they were sent', async (t) => {
   const { photon, gateway } = await setup(t);
   let release;

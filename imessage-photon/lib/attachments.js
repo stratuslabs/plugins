@@ -59,6 +59,7 @@ const CONVERTIBLE_EXTENSIONS = /\.(heic|heif)$/i;
 const REASON_TEXT = {
   unsupported: 'not a kind of file that can be read here',
   unconvertible: "an iPhone photo format this host can't convert",
+  'not-converted': 'an iPhone photo format converted only for people this agent knows',
   'too-large': 'too large to read here',
   failed: 'could not be downloaded',
   'timed-out': 'not downloaded in time',
@@ -169,13 +170,15 @@ export const defaultConvertImage = process.platform === 'darwin' ? sipsConvert :
 
 /**
  * A text's files, read for its turn. `convertImage(bytes, { signal })`
- * makes a HEIC photo a JPEG; without it, such a photo is named. One
+ * makes a HEIC photo a JPEG; without it, such a photo is named, as one
+ * this host can't convert or, with `convertRefused`, as one it converts
+ * only for people the agent knows. One
  * deadline (`timeoutMs`) covers the whole text's downloads, and `signal`
  * (the daemon stopping, or "stop") ends them too. Limits are core's, so an
  * image that would fail the turn, or every later one once stored, is a
  * name instead. `stickers` counts the images that were sent as stickers.
  */
-export const readAttachments = async (client, attachments, { convertImage, timeoutMs = DOWNLOAD_TIMEOUT_MS, signal, warn = () => {} } = {}) => {
+export const readAttachments = async (client, attachments, { convertImage, convertRefused = false, timeoutMs = DOWNLOAD_TIMEOUT_MS, signal, warn = () => {} } = {}) => {
   const images = [];
   const texts = [];
   const unread = [];
@@ -203,7 +206,7 @@ export const readAttachments = async (client, attachments, { convertImage, timeo
       continue;
     }
     if (convertible && typeof convertImage !== 'function') {
-      skip(attachment, 'unconvertible');
+      skip(attachment, convertRefused ? 'not-converted' : 'unconvertible');
       continue;
     }
     if (typeof attachment.guid !== 'string' || attachment.guid.length === 0 || typeof client?.attachments?.downloadStream !== 'function') {

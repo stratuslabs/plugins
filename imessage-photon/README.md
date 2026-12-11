@@ -58,7 +58,9 @@ over gRPC.
   image, and so does a sticker sent on its own, which the agent is told is
   a sticker. An iPhone photo in HEIC is made a JPEG first, at most 2048
   pixels a side, with macOS `sips`. On another host it can't be converted,
-  so the agent gets its name and says it can't see it. A small UTF-8 text
+  so the agent gets its name and says it can't see it. Under
+  `admit: "anyone"`, a stranger's HEIC photo isn't decoded on the host at
+  all; only principals' photos are. A small UTF-8 text
   file (Markdown, CSV, JSON and the like, up to 100 KB each and 200 KB a
   text) is read into the message. Anything else, or anything over the
   caps (core's for images, 25 MB for a HEIC photo before it's converted)

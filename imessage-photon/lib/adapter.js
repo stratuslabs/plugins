@@ -114,10 +114,14 @@ export const noticeText = (notice, target, { hasImage = false } = {}) => {
   return `[They put a sticker on ${on ? `${on}.` : 'one of your texts.'}${image}]`;
 };
 
-/** The one key a tapback or sticker is known by, however Photon reported it. */
+/**
+ * The one key a tapback or sticker is known by, however Photon reported
+ * it. A sticker is known by its attachment too, so two different stickers
+ * on one text are two.
+ */
 const noticeKeyOf = (agentId, from, message) => {
-  const { target, reaction } = message.notice;
-  return [agentId, from, message.chatGuid, target, reaction ? `${reaction.kind}:${reaction.emoji ?? ''}` : 'sticker'].join('|');
+  const { target, reaction, sticker } = message.notice;
+  return [agentId, from, message.chatGuid, target, reaction ? `${reaction.kind}:${reaction.emoji ?? ''}` : `sticker:${sticker?.guid ?? ''}`].join('|');
 };
 
 /** A text with no files: nothing to read before its turn. */
@@ -800,6 +804,10 @@ export const createPhotonAdapter = ({
     let session;
     let failure;
     const controller = new AbortController();
+    // Whether typing shows for this turn, so it is turned off at the end:
+    // from the start for a text, and for a tapback only once the agent says
+    // something before a tool and keeps working.
+    let typed = !notice;
     const mine = turns.get(sessionId) ?? new Set();
     mine.add(controller);
     turns.set(sessionId, mine);
@@ -812,6 +820,7 @@ export const createPhotonAdapter = ({
         : deliverTo(agentId, verdict.from, text, { key, bubbles: true })),
       typingOn: () => {
         if (lineEntry) {
+          typed = true;
           typing(lineEntry.client, message.chatGuid, true);
         }
       },
@@ -901,7 +910,7 @@ export const createPhotonAdapter = ({
       } else {
         speaking.delete(sessionId);
       }
-      if (lineEntry && !notice) {
+      if (lineEntry && typed) {
         typing(lineEntry.client, message.chatGuid, false);
       }
     }

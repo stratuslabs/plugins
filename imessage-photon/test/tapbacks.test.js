@@ -167,6 +167,44 @@ test('a tapback Photon reports twice, as a tapback row and as a change event, re
   assert.equal(gateway.dispatched[0].userMessage, '[They reacted 👍 (like) to your text: "See you at 5."]');
 });
 
+test('two different stickers on one text both reach the agent; the same sticker reported twice, once', async (t) => {
+  const photon = createFakePhoton();
+  const first = photon.file('stk-1', { bytes: pngBytes(4, 3), fileName: 'cat.png', mimeType: 'image/png', isSticker: true });
+  const second = photon.file('stk-2', { bytes: pngBytes(5, 5), fileName: 'dog.png', mimeType: 'image/png', isSticker: true });
+  const { adapter, gateway } = await setup(t, { photon });
+  const mine = photon.mine({ chat: chatOf(PRINCIPAL), text: 'Done!' });
+  photon.react({ from: PRINCIPAL, on: mine, sticker: first, asRow: true });
+  photon.react({ from: PRINCIPAL, on: mine, sticker: first });
+  photon.react({ from: PRINCIPAL, on: mine, sticker: second });
+  await settledAll(adapter, photon);
+  await waitFor(() => gateway.dispatched.length === 2);
+  await pause(30);
+  assert.equal(gateway.dispatched.length, 2);
+});
+
+test('a tapback turn that says something before a tool leaves no typing indicator on', async (t) => {
+  let gateway;
+  gateway = fakeGateway(async (input) => {
+    gateway.emit({
+      type: 'provider.response',
+      sessionId: input.sessionId,
+      parts: [{ type: 'text', text: 'Let me check.' }, { type: 'tool-call', call: { id: 'c1', toolName: 'web.fetch', input: {} } }],
+    });
+    gateway.emit({ type: 'tool.called', sessionId: input.sessionId, call: { id: 'c1', toolName: 'web.fetch', input: {} } });
+    await waitFor(() => photon.sent.length === 1);
+    await pause(20);
+    return '';
+  });
+  const { adapter, photon } = await setup(t, { gateway });
+  const mine = photon.mine({ chat: chatOf(PRINCIPAL), text: 'Is the venue confirmed?' });
+  photon.react({ from: PRINCIPAL, on: mine, reaction: { kind: 'question' } });
+  await settledAll(adapter, photon);
+  await pause(30);
+  assert.deepEqual(photon.sent.map((entry) => entry.text), ['Let me check.']);
+  assert.ok(photon.typing.length > 0, 'typing came on after the words');
+  assert.equal(photon.typing.at(-1)[1], false, `typing left on: ${JSON.stringify(photon.typing)}`);
+});
+
 test('no turn starts for a tapback on their own text, the agent\'s own, one taken off, or a stranger\'s', async (t) => {
   const { adapter, photon, gateway, logs } = await setup(t);
   const mine = photon.mine({ chat: chatOf(PRINCIPAL), text: 'See you at 5.' });

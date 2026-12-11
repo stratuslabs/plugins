@@ -16,6 +16,14 @@ import { createHash, timingSafeEqual } from 'node:crypto';
  * messages it carries and what the turn says, so a resend gets the same
  * answer and is not counted twice. The gate never hands the entry on: once through, the call's turns
  * start after the message that carried the code (`after`).
+ *
+ * The record lives in memory, so a daemon restart loses it while Vapi keeps
+ * the call up. A call the gate has no record of is checked against its own
+ * history first: every request carries the whole conversation, signed by
+ * the same key, and if the right code is in one of the first MAX_MISSES
+ * caller turns, the call was let through before and still is. Anything
+ * else (no code, a code only after the tries ran out) asks for it as for a
+ * new call. The misses themselves aren't carried over.
  */
 
 export const MAX_MISSES = 3;
@@ -49,6 +57,27 @@ const currentTurn = (messages) => {
   return messages.slice(start);
 };
 
+/**
+ * The caller turns before the current one, in order: each run of user
+ * messages up to the next assistant message, with the index of that
+ * assistant message (where the call's turns would start after it).
+ */
+const earlierTurns = (messages) => {
+  const turns = [];
+  let users = [];
+  messages.forEach((message, index) => {
+    if (message?.role === 'assistant') {
+      if (users.length > 0) {
+        turns.push({ users, end: index });
+      }
+      users = [];
+    } else if (message?.role === 'user') {
+      users.push(message);
+    }
+  });
+  return turns;
+};
+
 /** What identifies a request's turn: a resend has the same one. */
 const turnKey = (messages) => {
   const users = messages.filter((message) => message?.role === 'user').length;
@@ -61,10 +90,21 @@ const same = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), 
 export const createPasscodeGate = ({ code, greeting, limit = CALL_LIMIT }) => {
   const calls = new Map(); // callId -> { misses, after?, hungUp, key, result }
 
-  const stateOf = (callId) => {
+  /** Where a call the gate has no record of was let through, from its history; undefined when it wasn't. */
+  const throughBefore = (messages) => {
+    const turns = earlierTurns(messages).slice(0, MAX_MISSES);
+    const passed = turns.find((turn) => keypadEntries(turn.users).some((entry) => same(entry, code)));
+    return passed?.end;
+  };
+
+  const stateOf = (callId, messages) => {
     let state = calls.get(callId);
     if (!state) {
       state = { misses: 0, hungUp: false };
+      const after = throughBefore(messages);
+      if (after !== undefined) {
+        state.after = after;
+      }
       calls.set(callId, state);
       if (calls.size > limit) {
         calls.delete(calls.keys().next().value);
@@ -94,7 +134,7 @@ export const createPasscodeGate = ({ code, greeting, limit = CALL_LIMIT }) => {
 
   return {
     check(callId, messages) {
-      const state = stateOf(callId);
+      const state = stateOf(callId, messages);
       const key = turnKey(messages);
       if (state.after !== undefined && !state.hungUp) {
         if (state.key === key && state.result?.kind === 'accepted') {

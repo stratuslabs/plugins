@@ -212,6 +212,13 @@ curl -X PATCH "https://api.vapi.ai/phone-number/<phone number id>" \
 A call that is cut off because the daemon stopped isn't resumed. Call back
 and you get a new session.
 
+A restart between turns doesn't cut the call off: Vapi keeps it up, and the
+next turn reaches the restarted daemon in the same session. A caller who
+already entered the passcode isn't asked for it again. The plugin finds the
+right code in the call's own conversation, which Vapi sends with every turn,
+as long as it came within the first three tries. Otherwise the caller is
+asked for the code as on a new call.
+
 ## Reaching the listener through a Cloudflare Tunnel
 
 The plugin listens on loopback. Vapi needs a public HTTPS address that

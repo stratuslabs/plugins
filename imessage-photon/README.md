@@ -96,6 +96,15 @@ over gRPC.
   it writes shows as a preview. With `imessage.effect` it can send a text
   with confetti, slam and the like. See
   [Formatting, effects and link previews](#formatting-effects-and-link-previews).
+- **Edits and unsends.** When the person edits a text before the agent has
+  started on it, the agent gets the new words, and a text unsent by then
+  isn't answered. Once the agent has started on it, an edit or unsend comes
+  to the agent as a note (`[They edited their text "...". It now reads:]`
+  and the new words, or `[They unsent their text: "..."]`), which it may
+  leave unanswered. A text is usually started on as soon as it arrives, so
+  most edits reach the agent as a note. Neither is ever read as `stop` or
+  an approval answer, and the same rules hold for edits caught up after a
+  restart.
 
 ## Set it up
 
@@ -280,6 +289,8 @@ Texts sent since it was last written won't be answered.
 - A file is read whole into memory before it is sent, up to 100 MB, the
   most the Advanced iMessage SDK sends in one call. What Photon itself
   takes per file hasn't been checked.
+- After a restart the plugin no longer knows a text's earlier words, so an
+  edit to a text from before it says only that an earlier text was edited.
 - Whether Photon sends formatting, effects and previews to an SMS or RCS
   chat hasn't been checked. If it refuses them, the text goes out plain.
 - Photon's default quotas apply: 5,000 sent messages per server a day, and

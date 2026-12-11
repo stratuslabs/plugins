@@ -171,6 +171,20 @@ export const replyNote = (target) => {
 };
 
 /**
+ * What the agent is told when the person edits or unsends a text whose turn
+ * already started: the text as it was, when this process heard it (`was`),
+ * and an edit's new words on their own line after the note, as an inline
+ * reply's are.
+ */
+export const changeText = (change, was) => {
+  const quoted = typeof was === 'string' && was.trim().length > 0 ? quoteOf(was) : undefined;
+  if (change.unsent) {
+    return quoted ? `[They unsent their text: "${quoted}"]` : '[They unsent an earlier text.]';
+  }
+  return `${quoted ? `[They edited their text "${quoted}". It now reads:]` : '[They edited an earlier text. It now reads:]'}\n${change.edited}`;
+};
+
+/**
  * The one key a tapback or sticker is known by, however Photon reported
  * it. A sticker is known by its attachment too, so two different stickers
  * on one text are two.
@@ -258,6 +272,12 @@ export const createPhotonAdapter = ({
   // for a tapback to go on, each with the turn of ours running there when
   // it came (`during`).
   const heard = new Map();
+  // `${sessionId}|${guid}` -> a text taken but not yet handed to the
+  // gateway: an edit or unsend that comes meanwhile changes it there
+  // (`edited`, `unsent`) instead of being told as a note, and settles
+  // when the text does (`decided`), so a text kept for the next start
+  // keeps its edit too.
+  const waiting = new Map();
   const stopController = new AbortController();
   const starting = new Set();
   let host;
@@ -867,14 +887,25 @@ export const createPhotonAdapter = ({
   // gateway.dispatch synchronously, so texts reach the gateway in the order
   // intake hands them over; one with files, or behind one, waits its turn
   // (inOrder).
-  const answer = async (gateway, agentId, entry, message) => {
+  const answer = (gateway, agentId, entry, message) => {
+    const registration = {};
+    const answered = answerMessage(gateway, agentId, entry, message, registration);
+    // An edit applied to this text while it waited settles as the text does.
+    answered.then((outcome) => registration.decide?.(outcome === 'kept' ? 'kept' : 'settled'), () => registration.decide?.('settled'));
+    return answered;
+  };
+
+  const answerMessage = async (gateway, agentId, entry, message, registration) => {
     const { agent } = entry;
     const lineEntry = entry.lines.get(message.line);
     const from = normalizeHandle(message.from);
     // A tapback or sticker on a text: nothing anyone typed, so never read
     // as an approval answer or a stop, whatever text it was on.
-    const { notice } = message;
-    const approval = notice ? undefined : answerApproval(agentId, agent, message);
+    // An edit or unsend is said to the agent too, never read as either:
+    // only words typed now answer an approval or stop a turn.
+    const { notice, change } = message;
+    const isText = !notice && !change;
+    const approval = isText ? answerApproval(agentId, agent, message) : undefined;
     if (approval) {
       // Taken as an answer only from an approver over iMessage; anyone
       // else's guess is counted, not read. Never a group: marking it read
@@ -885,20 +916,20 @@ export const createPhotonAdapter = ({
       await approval;
       return 'settled';
     }
-    if (!notice && stopRequest(agentId, agent, message)) {
+    if (isText && stopRequest(agentId, agent, message)) {
       if (lineEntry) {
         markRead(lineEntry.client, message.chatGuid);
       }
       return 'settled';
     }
-    if (!notice && from !== null && agent.approvers.has(from) && message.service === 'iMessage' && !message.group && typeof message.chatGuid === 'string' && lineEntry) {
+    if (isText && from !== null && agent.approvers.has(from) && message.service === 'iMessage' && !message.group && typeof message.chatGuid === 'string' && lineEntry) {
       // Where approvals reach an approver, whether or not they may also
       // talk to the agent: a shared-pool line can't open the chat itself.
       entry.chats.set(from, { line: message.line, chatGuid: message.chatGuid });
     }
     const verdict = admit(message, agent);
     if (!verdict.admit) {
-      log(`imessage-photon: ${agentId} refused ${notice ? 'a tapback' : 'a message'} from ${maskHandle(message.from)}: ${verdict.reason}.`);
+      log(`imessage-photon: ${agentId} refused ${notice ? 'a tapback' : change ? `an ${change.unsent ? 'unsend' : 'edit'}` : 'a message'} from ${maskHandle(message.from)}: ${verdict.reason}.`);
       return 'settled';
     }
     if (notice) {
@@ -918,10 +949,47 @@ export const createPhotonAdapter = ({
       entry.chats.set(verdict.from, { line: message.line, chatGuid: message.chatGuid });
     }
     const sessionId = sessionIdFor(agentId, verdict.from);
-    if (!notice && typeof message.guid === 'string') {
+    let was;
+    if (change) {
+      // The text as this process heard it, kept current: a later edit
+      // quotes the newest words, and an unsent text is no longer one the
+      // agent can react to or answer inline.
+      const texts = heard.get(sessionId) ?? [];
+      const at = texts.findIndex((text) => text.guid === change.target);
+      if (at >= 0) {
+        was = texts[at].text;
+        if (change.unsent) {
+          texts.splice(at, 1);
+        } else {
+          texts[at] = { ...texts[at], text: change.edited };
+        }
+      }
+      const held = waiting.get(`${sessionId}|${change.target}`);
+      if (held) {
+        // Its turn hasn't started: the turn starts with the new words, or
+        // not at all.
+        if (change.unsent) {
+          held.unsent = true;
+        } else {
+          held.edited = change.edited;
+        }
+        return held.decided;
+      }
+    }
+    let wait;
+    if (isText && typeof message.guid === 'string') {
       const texts = heard.get(sessionId) ?? [];
       texts.push({ guid: message.guid, chatGuid: message.chatGuid, text: message.text, during: speakerFor(sessionId)?.turnId });
       heard.set(sessionId, texts.slice(-HEARD_KEPT));
+      const key = `${sessionId}|${message.guid}`;
+      wait = { decided: new Promise((resolve) => { registration.decide = resolve; }) };
+      // Handed over, dropped or kept: an edit from now on is a note.
+      wait.started = () => {
+        if (waiting.get(key) === wait) {
+          waiting.delete(key);
+        }
+      };
+      waiting.set(key, wait);
     }
     const idempotencyKey = idempotencyKeyFor(agentId, message.guid);
     const metadata = {
@@ -936,9 +1004,9 @@ export const createPhotonAdapter = ({
     let failure;
     const controller = new AbortController();
     // Whether typing shows for this turn, so it is turned off at the end:
-    // from the start for a text, and for a tapback only once the agent says
-    // something before a tool and keeps working.
-    let typed = !notice;
+    // from the start for a text, and for a tapback or an edit's note only
+    // once the agent says something before a tool and keeps working.
+    let typed = isText;
     const mine = turns.get(sessionId) ?? new Set();
     mine.add(controller);
     turns.set(sessionId, mine);
@@ -951,7 +1019,7 @@ export const createPhotonAdapter = ({
      * unattached.
      */
     const threadFor = (carried, during) => {
-      if (notice || !lineEntry || message.service !== 'iMessage' || typeof message.guid !== 'string') {
+      if (!isText || !lineEntry || message.service !== 'iMessage' || typeof message.guid !== 'string') {
         return undefined;
       }
       const texts = heard.get(sessionId) ?? [];
@@ -981,7 +1049,7 @@ export const createPhotonAdapter = ({
     speaking.set(sessionId, queue);
     // A tapback may well need no answer: nothing to mark read, and no
     // typing shown for a reply that may not come.
-    if (lineEntry && !notice) {
+    if (lineEntry && isText) {
       markRead(lineEntry.client, message.chatGuid);
       typing(lineEntry.client, message.chatGuid, true);
     }
@@ -991,7 +1059,7 @@ export const createPhotonAdapter = ({
     try {
       let files = NO_FILES;
       let userMessage;
-      let userText = message.text;
+      let replyLine;
       if (notice) {
         await place.before;
         const target = await targetOf(agentId, lineEntry?.client, notice.target);
@@ -1008,13 +1076,15 @@ export const createPhotonAdapter = ({
           });
           userMessage = userMessageFor(noticeText(notice, target?.text, { hasImage: files.images.length > 0 }), files);
         }
+      } else if (change) {
+        await place.before;
+        userMessage = changeText(change, was);
       } else if (place.before || message.attachments.length > 0 || message.replyTo !== undefined) {
         await place.before;
         if (message.replyTo !== undefined) {
           // An inline reply: the text it answers goes ahead of the words.
           const target = await targetOf(agentId, lineEntry?.client, message.replyTo, { chatGuid: message.chatGuid, what: 'a reply was to' });
-          const note = replyNote(target);
-          userText = message.text.length > 0 ? `${note}\n${message.text}` : note;
+          replyLine = replyNote(target);
         }
         // Read only once admitted: nothing is downloaded for a text the
         // agent won't answer. "stop" or the daemon stopping ends it. A
@@ -1027,6 +1097,17 @@ export const createPhotonAdapter = ({
           warn,
         });
       }
+      if (wait?.unsent) {
+        // Unsent before its turn started: nothing to answer.
+        log(`imessage-photon: ${agentId} is not answering a text ${maskHandle(verdict.from)} unsent before its turn started.`);
+        ignored = true;
+        const texts = heard.get(sessionId) ?? [];
+        heard.set(sessionId, texts.filter((text) => text.guid !== message.guid));
+      }
+      // An edit that came while it waited: the turn starts with the new words.
+      const words = wait?.edited ?? message.text;
+      const userText = replyLine === undefined ? words : words.length > 0 ? `${replyLine}\n${words}` : replyLine;
+      wait?.started();
       if (ignored) {
         // Nothing to start.
       } else if (stopping() && !controller.signal.aborted) {
@@ -1038,8 +1119,8 @@ export const createPhotonAdapter = ({
           agentId,
           userMessage: userMessage ?? userMessageFor(userText, files),
           ...(files.images.length > 0 ? { images: files.images } : {}),
-          // A tapback is said to the agent, and may need nothing back.
-          ...(notice ? { replyOptional: true } : {}),
+          // A tapback or an edit is said to the agent, and may need nothing back.
+          ...(isText ? {} : { replyOptional: true }),
           metadata,
           turnId: speaker.turnId,
           signal: controller.signal,
@@ -1058,6 +1139,7 @@ export const createPhotonAdapter = ({
       failure = error;
     } finally {
       place.handed();
+      wait?.started();
       mine.delete(controller);
       if (mine.size === 0 && turns.get(sessionId) === mine) {
         turns.delete(sessionId);

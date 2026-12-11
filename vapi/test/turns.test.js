@@ -4,7 +4,8 @@ import { createVapiAdapter } from '../lib/adapter.js';
 import { parseVapiConfig } from '../lib/config.js';
 import { FILLER, HANDOFF, NOTHING_TO_STOP, RESTARTING, SHUTTING_DOWN, STOPPED, TURN_FAILED } from '../lib/line.js';
 import { CODE_NOTE, LINK } from '../lib/speakable.js';
-import { baseConfig, CALL_ID, CALLER, fakeFetch, fixture, openLlm, postLlm, scriptedGateway, SECRETS, spokenText, tick } from './helpers.js';
+import { FLUSH } from '../lib/speech.js';
+import { baseConfig, CALL_ID, CALLER, fakeFetch, fixture, openLlm, pieces, postLlm, scriptedGateway, SECRETS, spokenText, tick } from './helpers.js';
 
 const SESSION = `vapi:blair:${CALL_ID}`;
 const CONTROL_URL = fixture('llm-request').call.monitor.controlUrl;
@@ -14,12 +15,12 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((adapter) => adapter.stop()));
 });
 
-/** An adapter on a loopback port with a gateway the test drives; `timing` in seconds. */
-const start = async ({ agent = {}, secrets = {}, timing = {}, gateway = scriptedGateway(), fetch = fakeFetch(), now } = {}) => {
+/** An adapter on a loopback port with a gateway the test drives; `timing` in seconds, `quietMs` in ms. */
+const start = async ({ agent = {}, secrets = {}, timing = {}, gateway = scriptedGateway(), fetch = fakeFetch(), now, quietMs } = {}) => {
   const parsed = parseVapiConfig(baseConfig(agent), { blair: { ...SECRETS, ...secrets } });
   Object.assign(parsed.agents.get('blair'), timing);
   const logs = [];
-  const adapter = createVapiAdapter({ ...parsed, log: (line) => logs.push(line), warn: (line) => logs.push(line), fetch: fetch.fetch, ...(now ? { now } : {}) });
+  const adapter = createVapiAdapter({ ...parsed, log: (line) => logs.push(line), warn: (line) => logs.push(line), fetch: fetch.fetch, ...(now ? { now } : {}), ...(quietMs === undefined ? {} : { quietMs }) });
   await adapter.start(gateway);
   running.push(adapter);
   return { adapter, port: adapter.address().port, gateway, fetch, logs };
@@ -193,6 +194,57 @@ test('a request a newer one takes over logs that, and a stop or a request with n
   const empty = await postLlm(port, llmRequest([said('Hi.')]));
   assert.equal(spokenText(empty.text), '');
   assert.deepEqual(timings(logs), [`vapi: call ${CALL_ID} to blair, turn timing: replaced by a newer request at 2500 ms, 0 sentences.`]);
+});
+
+test('the filler goes out with a flush right behind it, so Vapi speaks it at once instead of holding it for more text', async () => {
+  const { port, gateway } = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('What is on the board?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  await until(() => pieces(call.raw()).includes(FLUSH), 'the flush');
+  assert.deepEqual(pieces(call.raw()), [FILLER, FLUSH]);
+  await gateway.finish(gateway.started[0], 'Two cards are open.');
+  const done = await call.done;
+  assert.deepEqual(pieces(done.text), [FILLER, FLUSH, ' Two cards are open.']);
+  assert.equal(spokenText(done.text), `${FILLER} Two cards are open.`);
+});
+
+test('when the agent goes quiet after a sentence, as it does while a tool runs, a flush follows it once; sentences that keep coming get none between them', async () => {
+  const { port, gateway } = await start({ quietMs: 100, timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('Check the board.'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const [turn] = gateway.started;
+  await gateway.speak(turn, 'Let me check. ');
+  await until(() => pieces(call.raw()).includes(FLUSH), 'the flush after the quiet');
+  await tick(250);
+  assert.deepEqual(pieces(call.raw()), ['Let me check.', FLUSH], 'one flush, not one per quiet spell');
+  await gateway.speak(turn, 'Two cards are open. Both wait on you. ');
+  await gateway.finish(turn, '', { streamed: true });
+  const done = await call.done;
+  assert.deepEqual(pieces(done.text), ['Let me check.', FLUSH, ' Two cards are open.', ' Both wait on you.']);
+});
+
+test('with Vapi\'s chunking turned off in the voice config, which would speak the token, no flush is sent', async () => {
+  const voice = { provider: '11labs', voiceId: 'voice-id', chunkPlan: { enabled: false } };
+  const { port, gateway } = await start({ agent: { voice }, quietMs: 20, timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('Check the board.'))));
+  await until(() => call.text() === FILLER, 'the filler');
+  const [turn] = gateway.started;
+  await gateway.speak(turn, 'Still looking. ');
+  await tick(100);
+  await gateway.finish(turn, '', { streamed: true });
+  assert.deepEqual(pieces((await call.done).text), [FILLER, ' Still looking.']);
+});
+
+test('an answer that does not stream carries no flush', async () => {
+  const { port, gateway } = await start({ quietMs: 20, timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, { ...llmRequest(greeted(user('Check the board.'))), stream: false });
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const [turn] = gateway.started;
+  await gateway.speak(turn, 'Let me check. ');
+  await tick(100);
+  await gateway.finish(turn, 'Two cards are open.');
+  const done = await call.done;
+  assert.equal(JSON.parse(done.text).choices[0].message.content, 'Let me check. Two cards are open.');
 });
 
 test('a slow turn gets a filler, then hands off; what it says after that is spoken through the control URL when it ends', async () => {

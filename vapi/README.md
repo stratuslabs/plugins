@@ -41,6 +41,14 @@ soul, memory and tools.
   after that is spoken through the call's control URL when it ends. The
   result of a background task the agent started on the call reaches the
   call the same way.
+- Vapi can hold streamed text back until more of it comes, so a short
+  sentence before a wait would only be heard with what follows. The plugin
+  sends Vapi's [flush token](https://docs.vapi.ai/assistants/flush-syntax)
+  right after "One moment.", and after anything else the agent says once
+  it goes quiet for half a second (a tool running, say), so Vapi speaks
+  what it has. Vapi doesn't speak the token itself, unless
+  `voice.chunkPlan.enabled` is `false`: with that set, the plugin sends
+  none.
 - Talking over the reply doesn't stop the turn. The rest of that reply stays
   in the session, unsaid. Saying only "stop" stops the call's running turn
   and its background tasks.
@@ -65,8 +73,9 @@ soul, memory and tools.
   what was said or the caller's number. For example:
   `vapi: call <id> to blair, turn timing: filler at 3004 ms, first sentence at 4120 ms, done at 6890 ms, 3 sentences.`
   A first sentence that went out well before the answer was done, but that
-  the caller only heard at the end, points at something between the
-  listener and Vapi, such as a proxy or tunnel, holding the reply back.
+  the caller only heard at the end, points at something holding the reply
+  back after it left the listener: a proxy or tunnel on the way, or Vapi
+  itself, which the flush above is for.
 
 ## After the call
 
@@ -141,7 +150,7 @@ default, it isn't merged). `listen` and `publicUrl` are for the whole plugin.
 | `agents.<id>.allowFrom` | required | E.164 numbers that may call |
 | `agents.<id>.passcode` | `false` | Ask for the stored keypad code before anything reaches the agent |
 | `agents.<id>.firstMessage` | none | The greeting. With a passcode, it's said once the code is right |
-| `agents.<id>.voice`, `transcriber` | Vapi's | Passed to Vapi as given |
+| `agents.<id>.voice`, `transcriber` | Vapi's | Passed to Vapi as given. Leave `voice.chunkPlan.enabled` on (Vapi's default), or short sentences before a wait are heard late |
 | `agents.<id>.startSpeakingPlan`, `stopSpeakingPlan` | Vapi's | When the agent may start talking after the caller stops, and what makes it stop when the caller talks over it. Passed to Vapi as given |
 | `agents.<id>.maxDurationSeconds` | `3600` | Vapi ends the call after this |
 | `agents.<id>.timeoutSeconds` | `20` | How long Vapi waits for the first words of an answer |
@@ -288,9 +297,9 @@ service token never leaves Cloudflare's edge:
    Vapi, so the events reach the plugin too.
 5. Set `publicUrl` to `https://voice.example.com`.
 
-Not yet checked: whether Cloudflare passes the plugin's streamed answers
-through without buffering them. If replies arrive all at once, that's the
-first thing to look at.
+A tunnel set up this way passed the plugin's streamed answers through as
+they were written, a piece at a time, when we timed one. If replies still
+arrive all at once, time them on both sides of the tunnel first.
 
 ## Calling in
 

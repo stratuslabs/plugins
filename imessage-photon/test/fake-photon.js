@@ -5,7 +5,8 @@ import { deflateSync } from 'node:zlib';
  * client the channel uses: a numbered, durable event log replayed by
  * `events.catchUp(since)`, live `messages.subscribeEvents()` streams,
  * `messages.sendText` and `messages.sendAttachment` (recording the
- * clientMessageId and dropping a repeat of one, as Photon does),
+ * clientMessageId, and a text's `replyTo`, and dropping a repeat of one,
+ * as Photon does),
  * `attachments.upload`, `chats.create`, `chats.setTyping`,
  * `chats.markRead` and `attachments.downloadStream` (a header frame, then
  * the file's bytes in chunks, then a Live Photo's video if it has one),
@@ -217,7 +218,7 @@ export const createFakePhoton = () => {
         return stream;
       },
       sendText: async (chat, text, options = {}) => {
-        const failure = failSend(chat, text);
+        const failure = failSend(chat, text, options);
         if (failure === true) {
           throw new Error('Photon refused the send: test');
         }
@@ -226,7 +227,7 @@ export const createFakePhoton = () => {
           if (options.clientMessageId) {
             seenIds.add(options.clientMessageId);
           }
-          sent.push({ chat, text, clientMessageId: options.clientMessageId });
+          sent.push({ chat, text, clientMessageId: options.clientMessageId, ...(options.replyTo !== undefined ? { replyTo: options.replyTo } : {}) });
           const mine = `out-${sent.length}`;
           byGuid.set(mine, { guid: mine, chatGuids: [chat], isFromMe: true, dateCreated: new Date(), content: { text, attachments: [] } });
         }
@@ -370,8 +371,12 @@ export const createFakePhoton = () => {
       files.set(guid, { info, bytes, chunk, gate, fail, companion });
       return info;
     },
-    /** A text to the line; returns its event. */
-    receive({ from, text = 'hi', service = 'iMessage', chat, at = Date.now(), attachments = [], fromMe = false } = {}) {
+    /**
+     * A text to the line; returns its event. `replyTo` makes it an inline
+     * reply to that text (`replyTargetGuid`); `threadOriginator` sets the
+     * thread's first text (`threadOriginatorGuid`) as well or instead.
+     */
+    receive({ from, text = 'hi', service = 'iMessage', chat, at = Date.now(), attachments = [], fromMe = false, replyTo, threadOriginator } = {}) {
       sequence += 1;
       guid += 1;
       const chatGuid = chat ?? `any;-;${from}`;
@@ -390,6 +395,8 @@ export const createFakePhoton = () => {
           dateCreated: new Date(at),
           content: { text, attachments, formatting: [], mentions: [] },
           sender: from ? { address: from, service } : undefined,
+          ...(replyTo !== undefined ? { replyTargetGuid: replyTo } : {}),
+          ...(threadOriginator !== undefined ? { threadOriginatorGuid: threadOriginator, threadOriginatorPart: '0:0:1' } : {}),
         },
       };
       byGuid.set(event.message.guid, event.message);

@@ -49,7 +49,11 @@ class CursorRejected extends Error {
 
 const timeOf = (value) => (value instanceof Date ? value.getTime() : typeof value === 'number' ? value : Number.NaN);
 
-/** The message a received event carries for the agent, or undefined when there is none to answer. */
+/**
+ * The message a received event carries for the agent, or undefined when
+ * there is none to answer. `replyTo` is the guid of the text it answers,
+ * when the person used Reply on one.
+ */
 export const messageOf = (event, lineKey) => {
   if (event?.type !== 'message.received') {
     return undefined;
@@ -66,9 +70,14 @@ export const messageOf = (event, lineKey) => {
     return undefined;
   }
   const chatGuid = event.chatGuid ?? message.chatGuids?.[0];
+  // An inline reply: the text it answers. Photon's own client reads
+  // `replyTargetGuid` first, then the thread's first text.
+  const replyTo = [message.replyTargetGuid, message.threadOriginatorGuid]
+    .find((guid) => typeof guid === 'string' && guid.length > 0);
   return {
     sequence: event.sequence,
     guid: message.guid,
+    ...(replyTo !== undefined && replyTo !== message.guid ? { replyTo } : {}),
     from: message.sender?.address,
     service: message.sender?.service ?? 'unknown',
     text,

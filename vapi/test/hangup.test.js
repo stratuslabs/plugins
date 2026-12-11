@@ -204,3 +204,15 @@ test('the call note tells an agent with summaryTo that it gets one more turn aft
     assert.equal(/one more turn/.test(gateway.dispatched[0].userMessage), expected);
   }
 });
+
+test('the call note names a caller the allow list names, and says a text channel that knows them takes that name', async () => {
+  const named = callNote({ caller: CALLER, name: 'Dylan' });
+  assert.match(named, /from Dylan, a caller on this line's allow list\./);
+  assert.match(named, /message\.send takes "Dylan" as to on a text channel that lists them by that name/);
+  assert.ok(!named.includes(CALLER.slice(-4)), named);
+  assert.match(callNote({ caller: CALLER }), /the number ending 0100\./);
+  const { port, gateway } = await start({ agent: { allowFrom: [{ name: 'Dylan', number: CALLER }] }, gateway: scriptedGateway({ autoReply: 'Sure.' }) });
+  await postLlm(port, llmRequest(greeted(user('Text me after this.'))));
+  assert.match(gateway.dispatched[0].userMessage, /from Dylan, a caller/);
+  assert.ok(!gateway.dispatched[0].userMessage.includes('0100'));
+});

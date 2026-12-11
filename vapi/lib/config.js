@@ -16,7 +16,7 @@
  *   agents: {
  *     <agentId>: {
  *       phoneNumberId: '<Vapi phone number id>',
- *       allowFrom: ['+1…'],                    // E.164 numbers that may reach the agent
+ *       allowFrom: ['+1…'],                    // E.164 numbers that may reach the agent, or { name, number }
  *       passcode?: false,                      // true: ask for the keypad code stored as a secret
  *       firstMessage?, voice?, transcriber?,   // passed to Vapi as given
  *       startSpeakingPlan?, stopSpeakingPlan?, // Vapi's turn-taking plans, passed as given
@@ -149,16 +149,53 @@ const summaryToOf = (value, where) => {
   return { channel: trimmed('channel'), to: trimmed('to'), ...(value.thread !== undefined ? { thread: trimmed('thread') } : {}) };
 };
 
+/**
+ * A caller's name: up to 40 letters, digits, spaces, dots, apostrophes and
+ * hyphens, with a letter in it, so never a number. The call note gives it
+ * instead of the number's last digits, and a text channel that knows the
+ * caller by the same name lets the agent text them without their number.
+ */
+const NAME = /^[\p{L}\p{N}][\p{L}\p{N} .'\u2019-]{0,39}$/u;
+
+/** The numbers that may call, and the names some of them go by. */
 const allowFromOf = (value, where) => {
   if (!Array.isArray(value) || value.length === 0) {
     fail(`${where} must list at least one phone number that may call. Without it nobody could get through.`);
   }
-  for (const number of value) {
+  const numbers = new Set();
+  const names = new Map();
+  const owners = new Map();
+  for (const entry of value) {
+    const named = entry !== null && typeof entry === 'object' && !Array.isArray(entry);
+    if (named && Object.keys(entry).some((key) => key !== 'name' && key !== 'number')) {
+      fail(`${where} has an entry with ${Object.keys(entry).map((key) => JSON.stringify(key)).join(', ')}; a named caller has only a "name" and a "number".`);
+    }
+    const number = named ? entry.number : entry;
     if (typeof number !== 'string' || !E164.test(number)) {
-      fail(`${where} has ${JSON.stringify(number)}, which is not an E.164 number like +14155550123.`);
+      fail(`${where} has ${JSON.stringify(number ?? null)}, which is not an E.164 number like +14155550123.`);
+    }
+    numbers.add(number);
+    if (!named) {
+      continue;
+    }
+    const name = typeof entry.name === 'string' ? entry.name.trim().replace(/ {2,}/g, ' ') : '';
+    if (!NAME.test(name) || !/\p{L}/u.test(name)) {
+      fail(`${where} has the name ${JSON.stringify(entry.name)}, which is not a name: up to 40 letters, digits, spaces, dots, apostrophes or hyphens, with at least one letter.`);
+    }
+    const key = name.toLowerCase();
+    const had = names.get(number);
+    if (had !== undefined && had.toLowerCase() !== key) {
+      fail(`${where} names the number ending ${number.slice(-4)} both ${JSON.stringify(had)} and ${JSON.stringify(name)}.`);
+    }
+    if (owners.has(key) && owners.get(key) !== number) {
+      fail(`${where} gives the name ${JSON.stringify(name)} to two callers; a name is one caller's.`);
+    }
+    if (had === undefined) {
+      names.set(number, name);
+      owners.set(key, number);
     }
   }
-  return new Set(value);
+  return { numbers, names };
 };
 
 /** Why an agent's stored secrets can't carry it, or undefined when they can. */
@@ -212,12 +249,13 @@ export const parseVapiConfig = (config = {}, secrets = {}) => {
       fail(`${where} has the same phoneNumberId as agents.${numbers.get(phoneNumberId)}. Each agent needs its own number.`);
     }
     numbers.set(phoneNumberId, agentId);
-    const allowFrom = allowFromOf(entry.allowFrom, `${where}.allowFrom`);
+    const { numbers: allowFrom, names: callerNames } = allowFromOf(entry.allowFrom, `${where}.allowFrom`);
     const wantsPasscode = optional(entry.passcode, 'boolean', `${where}.passcode`) ?? false;
     const agent = {
       id: agentId,
       phoneNumberId,
       allowFrom,
+      callerNames,
       firstMessage: optional(entry.firstMessage, 'string', `${where}.firstMessage`),
       voice: optional(entry.voice, 'object', `${where}.voice`),
       transcriber: optional(entry.transcriber, 'object', `${where}.transcriber`),

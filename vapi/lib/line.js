@@ -116,8 +116,11 @@ const textOf = (content) => {
 };
 
 /** The note the call's first dispatch starts with: the plugin's words, not the caller's. */
-export const callNote = ({ caller, greeting, summary = false }) => [
-  `(A phone call, through Vapi, from the caller on this line's allow list: the number ending ${masked(caller).replace('…', '')}.`,
+export const callNote = ({ caller, name, greeting, summary = false }) => [
+  name !== undefined
+    // By name, never the number: a text channel that knows them by the same name reaches them with it.
+    ? `(A phone call, through Vapi, from ${name}, a caller on this line's allow list. To text them, message.send takes "${name}" as to on a text channel that lists them by that name.`
+    : `(A phone call, through Vapi, from the caller on this line's allow list: the number ending ${masked(caller).replace('…', '')}.`,
   'Their speech reaches you as text, so expect transcription slips, and your reply is spoken aloud.',
   'Answer in short spoken sentences, with no markdown, lists, links or code. If something needs a link, code or a file, send it to a text channel with message.send and say that you did.',
   'For work that takes more than a few seconds, start it as a background task if you can and say you will report back.',
@@ -549,7 +552,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         said = `${NEWS_NOTE}\n\n${spoken}`;
         log(`vapi: call ${callId} to ${agent.id}: ${sentences} sentence${sentences === 1 ? '' : 's'} the caller didn't ask for waited, and ${sentences === 1 ? 'goes' : 'go'} to the agent with the caller's turn.`);
       }
-      const userMessage = call.introduced ? said : `${callNote({ caller, greeting: agent.firstMessage, summary: Boolean(agent.summaryTo) })}\n\n${said}`;
+      const userMessage = call.introduced ? said : `${callNote({ caller, name: agent.callerNames?.get(caller), greeting: agent.firstMessage, summary: Boolean(agent.summaryTo) })}\n\n${said}`;
       call.introduced = true;
       dispatch = { key, userMessage };
       call.last = { index, lastText, ...dispatch };

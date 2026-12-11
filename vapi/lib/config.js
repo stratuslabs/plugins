@@ -19,6 +19,7 @@
  *       allowFrom: ['+1…'],                    // E.164 numbers that may reach the agent
  *       passcode?: false,                      // true: ask for the keypad code stored as a secret
  *       firstMessage?, voice?, transcriber?,   // passed to Vapi as given
+ *       startSpeakingPlan?, stopSpeakingPlan?, // Vapi's turn-taking plans, passed as given
  *       maxDurationSeconds?: 3600,
  *       timeoutSeconds?: 20,                   // how long Vapi waits for a first token
  *       fillerAfterSeconds?: 3,                // silence before "One moment." (0: never)
@@ -185,6 +186,8 @@ export const parseVapiConfig = (config = {}, secrets = {}) => {
       firstMessage: optional(entry.firstMessage, 'string', `${where}.firstMessage`),
       voice: optional(entry.voice, 'object', `${where}.voice`),
       transcriber: optional(entry.transcriber, 'object', `${where}.transcriber`),
+      startSpeakingPlan: optional(entry.startSpeakingPlan, 'object', `${where}.startSpeakingPlan`),
+      stopSpeakingPlan: optional(entry.stopSpeakingPlan, 'object', `${where}.stopSpeakingPlan`),
       maxDurationSeconds: numberRange(entry.maxDurationSeconds, DEFAULT_MAX_DURATION_SECONDS, 10, 43200, `${where}.maxDurationSeconds`),
       timeoutSeconds: numberRange(entry.timeoutSeconds, DEFAULT_TIMEOUT_SECONDS, 0, 300, `${where}.timeoutSeconds`),
       vapiLogs: optional(entry.vapiLogs, 'boolean', `${where}.vapiLogs`) ?? false,

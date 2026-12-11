@@ -59,6 +59,14 @@ export const assistantFor = (agent, { publicUrl }) => {
   if (agent.transcriber) {
     assistant.transcriber = agent.transcriber;
   }
+  // When the caller's turn ends and when the agent stops for an
+  // interruption are Vapi's to decide; these tune it. Unset, Vapi's defaults hold.
+  if (agent.startSpeakingPlan) {
+    assistant.startSpeakingPlan = agent.startSpeakingPlan;
+  }
+  if (agent.stopSpeakingPlan) {
+    assistant.stopSpeakingPlan = agent.stopSpeakingPlan;
+  }
   if (agent.passcode) {
     // The greeting waits until the code is right; the passcode gate says it.
     assistant.firstMessage = PASSCODE_PROMPT;

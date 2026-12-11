@@ -97,6 +97,16 @@ test('voice, transcriber and firstMessage are passed through when they have the 
   assert.throws(() => parseVapiConfig(baseConfig({ vapiLogs: 'no' }), secrets()), /vapiLogs/);
 });
 
+test('turn-taking plans must be objects; a top-level plan is the default and an agent entry replaces it whole', () => {
+  assert.throws(() => parseVapiConfig(baseConfig({ startSpeakingPlan: 0.6 }), secrets()), /startSpeakingPlan must be an object/);
+  assert.throws(() => parseVapiConfig(baseConfig({ stopSpeakingPlan: [2] }), secrets()), /stopSpeakingPlan must be an object/);
+  const fromTop = parseVapiConfig(baseConfig({}, { stopSpeakingPlan: { numWords: 2, voiceSeconds: 0.3 } }), secrets()).agents.get('blair');
+  assert.deepEqual(fromTop.stopSpeakingPlan, { numWords: 2, voiceSeconds: 0.3 });
+  assert.equal(fromTop.startSpeakingPlan, undefined);
+  const replaced = parseVapiConfig(baseConfig({ stopSpeakingPlan: { numWords: 1 } }, { stopSpeakingPlan: { numWords: 2, voiceSeconds: 0.3 } }), secrets()).agents.get('blair');
+  assert.deepEqual(replaced.stopSpeakingPlan, { numWords: 1 });
+});
+
 test('an agent missing a required secret is skipped with a reason that names the secret, not its value', () => {
   const parsed = parseVapiConfig(baseConfig(), { blair: { webhookSecret: SECRETS.webhookSecret, publicKey: SECRETS.publicKey } });
   assert.equal(parsed.agents.size, 0);

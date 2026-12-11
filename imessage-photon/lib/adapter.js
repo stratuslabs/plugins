@@ -77,6 +77,9 @@ const LOOKUP_TIMEOUT_MS = 10_000;
 /** How long a tapback Photon reported twice (a row and a change event) is known, to be told once. */
 const NOTICE_SEEN_MS = 120_000;
 
+/** How many of a person's texts the plugin remembers for the agent's tapbacks. */
+const HEARD_KEPT = 30;
+
 /** The most of a text a tapback's note quotes. */
 const QUOTE_MAX = 160;
 
@@ -191,6 +194,8 @@ export const createPhotonAdapter = ({
   const handing = new Map();
   // noticeKeyOf -> when a tapback or sticker was taken, to take a second report of it as the same one.
   const noticesSeen = new Map();
+  // sessionId -> the person's texts this process took there, newest last, for a tapback to go on.
+  const heard = new Map();
   const stopController = new AbortController();
   const starting = new Set();
   let host;
@@ -778,6 +783,11 @@ export const createPhotonAdapter = ({
       entry.chats.set(verdict.from, { line: message.line, chatGuid: message.chatGuid });
     }
     const sessionId = sessionIdFor(agentId, verdict.from);
+    if (!notice && typeof message.guid === 'string') {
+      const texts = heard.get(sessionId) ?? [];
+      texts.push({ guid: message.guid, chatGuid: message.chatGuid, text: message.text });
+      heard.set(sessionId, texts.slice(-HEARD_KEPT));
+    }
     const idempotencyKey = idempotencyKeyFor(agentId, message.guid);
     const metadata = {
       channel: CHANNEL,
@@ -1194,6 +1204,12 @@ export const createPhotonAdapter = ({
      * newest, or with `words`, the newest that says them. Only from a
      * conversation on this channel: anywhere else there is no chat of
      * theirs the call is in.
+     *
+     * The texts the plugin took there since the daemon started come first:
+     * the newest of them is the one the agent heard last. Photon's list of
+     * the chat is asked only when none is left to choose from (after a
+     * restart, or for words in an older text). It doesn't say in what order
+     * it lists, so its texts are sorted by date here.
      */
     async theirText({ agentId, metadata, words }) {
       if (metadata?.channel !== CHANNEL || typeof metadata.photonTo !== 'string') {
@@ -1210,7 +1226,15 @@ export const createPhotonAdapter = ({
       if (!lineEntry) {
         throw new Error("They haven't texted you here yet, so there is no text of theirs to put it on.");
       }
-      const page = await lineEntry.client.messages.listInChat(route.chatGuid, { isFromMe: false, pageSize: 50 });
+      const wanted = typeof words === 'string' && words.trim().length > 0 ? words.replace(/\s+/g, ' ').trim().toLowerCase() : undefined;
+      const says = (text) => wanted === undefined || (text ?? '').replace(/\s+/g, ' ').toLowerCase().includes(wanted);
+      const known = (heard.get(sessionIdFor(agentId, handle)) ?? []).filter((text) => text.chatGuid === route.chatGuid);
+      const recent = known.findLast((text) => says(text.text));
+      if (recent) {
+        const text = (recent.text ?? '').trim();
+        return { client: lineEntry.client, chatGuid: route.chatGuid, guid: recent.guid, text: text.length > 0 ? quoteOf(text) : '(a photo or file)' };
+      }
+      const page = await lineEntry.client.messages.listInChat(route.chatGuid, { isFromMe: false, pageSize: 100 });
       const theirs = (page?.messages ?? [])
         .filter((message) => !message.isFromMe && message.reactionTargetGuid === undefined && !message.isSystemMessage && !message.isServiceMessage)
         .filter((message) => (message.content?.text ?? '').trim().length > 0 || (message.content?.attachments ?? []).some((attachment) => !attachment.isHidden))
@@ -1218,13 +1242,9 @@ export const createPhotonAdapter = ({
       if (theirs.length === 0) {
         throw new Error("They haven't texted you here yet, so there is no text of theirs to put it on.");
       }
-      let chosen = theirs[0];
-      if (typeof words === 'string' && words.trim().length > 0) {
-        const wanted = words.replace(/\s+/g, ' ').trim().toLowerCase();
-        chosen = theirs.find((message) => (message.content?.text ?? '').replace(/\s+/g, ' ').toLowerCase().includes(wanted));
-        if (!chosen) {
-          throw new Error(`None of their recent texts here says "${quoteOf(words)}".`);
-        }
+      const chosen = theirs.find((message) => says(message.content?.text));
+      if (!chosen) {
+        throw new Error(`None of their recent texts here says "${quoteOf(words)}".`);
       }
       const text = (chosen.content?.text ?? '').trim();
       return { client: lineEntry.client, chatGuid: route.chatGuid, guid: chosen.guid, text: text.length > 0 ? quoteOf(text) : '(a photo or file)' };

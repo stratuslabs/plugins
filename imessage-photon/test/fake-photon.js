@@ -182,6 +182,7 @@ export const createFakePhoton = () => {
   const reactions = [];
   let failReact = () => false;
   let failGet = () => false;
+  let failList = () => false;
   let failUpload = () => false;
   let failAttachment = () => false;
   let sequence = 0;
@@ -264,6 +265,9 @@ export const createFakePhoton = () => {
         return found;
       },
       listInChat: async (chat, filter = {}) => {
+        if (failList() === true) {
+          throw new Error('Photon refused the list: test');
+        }
         const messages = [...byGuid.values()]
           .filter((message) => message.chatGuids.includes(chat))
           .filter((message) => filter.isFromMe === undefined || message.isFromMe === filter.isFromMe)
@@ -394,6 +398,17 @@ export const createFakePhoton = () => {
         stream.push(event);
       }
       return event;
+    },
+    /** A text the person sent before the agent was reading the line: in the chat's history, never on the log. Returns its guid. */
+    theirsBefore({ from, text, at = Date.now() - 3_600_000 }) {
+      guid += 1;
+      const oldGuid = `before-${guid}`;
+      byGuid.set(oldGuid, { guid: oldGuid, chatGuids: [`any;-;${from}`], isFromMe: false, dateCreated: new Date(at), content: { text, attachments: [] }, sender: { address: from, service: 'iMessage' } });
+      return oldGuid;
+    },
+    /** `check()` true makes messages.listInChat throw. */
+    failLists(check) {
+      failList = check;
     },
     /** A text the agent sent before this test, so a tapback has something to land on. Returns its guid. */
     mine({ chat, text = 'Earlier.' }) {

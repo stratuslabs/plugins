@@ -290,6 +290,24 @@ test('imessage.tapback and imessage.sticker are refused outside an iMessage conv
   assert.deepEqual(photon.uploads, []);
 });
 
+test('imessage.tapback goes on the text the agent heard last without asking Photon, and finds older ones in the chat\'s history', async (t) => {
+  const { tapback, photon, gateway } = await toolSetup(t);
+  // Listed oldest first here; Photon doesn't say how it orders the list.
+  const older = photon.theirsBefore({ from: PRINCIPAL, text: 'Can you book the dentist?', at: Date.now() - 7_200_000 });
+  const newer = photon.theirsBefore({ from: PRINCIPAL, text: 'The dentist moved to 3', at: Date.now() - 3_600_000 });
+  const { second } = await twoTexts(photon, gateway);
+  photon.failLists(() => true);
+  await tapback.execute({ reaction: 'love' }, callSession(), { callId: 'toolu_1' });
+  assert.equal(photon.reactions[0].message, second);
+  // Words in texts from before the daemon was reading: Photon's list of the chat, newest first.
+  photon.failLists(() => false);
+  const result = await tapback.execute({ reaction: 'like', text: 'dentist' }, callSession({ callId: 'toolu_2' }), { callId: 'toolu_2' });
+  assert.equal(photon.reactions[1].message, newer);
+  assert.equal(result.on, 'The dentist moved to 3');
+  await tapback.execute({ reaction: 'like', text: 'book the dentist' }, callSession({ callId: 'toolu_3' }), { callId: 'toolu_3' });
+  assert.equal(photon.reactions[2].message, older);
+});
+
 test('imessage.tapback says so when Photon refuses it', async (t) => {
   const { tapback, photon, gateway } = await toolSetup(t);
   await twoTexts(photon, gateway);

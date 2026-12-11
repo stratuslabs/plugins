@@ -1,3 +1,5 @@
+import { spokenKeys } from './speakable.js';
+
 /**
  * The voice layer: an optional fast model, with no tools, that says what
  * the agent is doing while the caller waits. It never answers the caller.
@@ -65,7 +67,7 @@ export const activityOf = (call) => {
 
 /** The model's text as one line to say, or why it can't be said. */
 const lineOf = (text) => {
-  const plain = text
+  const plain = spokenKeys(text)
     .replace(/[*_`#>~]/g, '')
     .replace(/\s+/g, ' ')
     .trim()

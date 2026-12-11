@@ -53,8 +53,22 @@ over gRPC.
   approvers first, and nobody else. On a shared-pool line the person has
   to have texted the agent once; the chat they used is remembered across
   restarts.
-- **Files.** The agent is told the name and type of each photo or file it
-  was sent. It can't open them yet.
+- **Photos and files you send.** Each is downloaded from Photon once the
+  text is admitted. A JPEG, PNG, GIF or WebP photo reaches the turn as an
+  image, and so does a sticker sent on its own, which the agent is told is
+  a sticker. An iPhone photo in HEIC is made a JPEG first, at most 2048
+  pixels a side, with macOS `sips`. On another host it can't be converted,
+  so the agent gets its name and says it can't see it. Under
+  `admit: "anyone"`, a stranger's HEIC photo isn't decoded on the host at
+  all; only principals' photos are. A small UTF-8 text
+  file (Markdown, CSV, JSON and the like, up to 100 KB each and 200 KB a
+  text) is read into the message. Anything else, or anything over the
+  caps (core's for images, 25 MB for a HEIC photo before it's converted)
+  or not downloaded within a minute, reaches the agent by name with the
+  reason. A Live Photo's video and voice memos aren't read. While a text's
+  files download, later texts in that chat wait, so turns start in the
+  order the texts were sent. A file still downloading when the daemon
+  stops is read again at the next start.
 
 ## Set it up
 

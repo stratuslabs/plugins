@@ -1,0 +1,335 @@
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+import {
+  IMAGE_ATTACHMENT_MAX_BYTES,
+  IMAGE_ATTACHMENT_MAX_DIMENSION,
+  IMAGE_ATTACHMENTS_MAX_REPLAY_COUNT,
+  IMAGE_ATTACHMENTS_MAX_TOTAL_BYTES,
+  imageDimensions,
+  isImageAttachmentMediaType,
+} from '@stratusagent/core';
+
+/**
+ * The files a text carries, read for its turn: images the model takes go
+ * as images, an iPhone photo in HEIC is made a JPEG first where the host
+ * can (macOS `sips`), small UTF-8 text files are read into the message,
+ * and everything else reaches the turn by name, with why. Files come down
+ * through Photon (`attachments.downloadStream`), one at a time, under one
+ * deadline for the whole text. The rules and wording are plugin-discord's,
+ * so an agent reads a file the same way on either channel.
+ */
+
+/** The longest one text's downloads may take together. */
+export const DOWNLOAD_TIMEOUT_MS = 60_000;
+
+/** The most one text file may weigh to be read into the message, and all of a text's together. */
+export const TEXT_ATTACHMENT_MAX_BYTES = 100 * 1024;
+export const TEXT_ATTACHMENTS_MAX_TOTAL_BYTES = 200 * 1024;
+
+/** The most a HEIC photo may weigh before it is converted. An iPhone photo is a few MB. */
+export const CONVERTIBLE_MAX_BYTES = 25 * 1024 * 1024;
+
+/** A converted photo's longest side, at most: plenty for a model, and well under the byte cap as a JPEG. */
+export const CONVERTED_MAX_SIDE = 2048;
+
+/** The longest one conversion may take. */
+const CONVERT_TIMEOUT_MS = 30_000;
+
+/** At most this many unread file names are listed; the rest are counted. */
+const MAX_LISTED = 5;
+
+const TEXT_APPLICATION_TYPES = new Set([
+  'application/json',
+  'application/xml',
+  'application/yaml',
+  'application/x-yaml',
+  'application/toml',
+  'application/javascript',
+  'application/x-sh',
+  'application/sql',
+]);
+const TEXT_EXTENSIONS = /\.(md|markdown|txt|text|csv|tsv|json|ya?ml|toml|xml|log|ini|conf)$/i;
+const CONVERTIBLE_TYPES = new Set(['image/heic', 'image/heif']);
+const CONVERTIBLE_EXTENSIONS = /\.(heic|heif)$/i;
+
+const REASON_TEXT = {
+  unsupported: 'not a kind of file that can be read here',
+  unconvertible: "an iPhone photo format this host can't convert",
+  'not-converted': 'an iPhone photo format converted only for people this agent knows',
+  'too-large': 'too large to read here',
+  failed: 'could not be downloaded',
+  'timed-out': 'not downloaded in time',
+  unreadable: 'not readable as text or as an image',
+};
+
+/** The file's type without parameters, lowercased; undefined when absent. */
+const typeOf = (attachment) => attachment?.mimeType?.split(';')[0]?.trim().toLowerCase() || undefined;
+
+const nameOf = (attachment) => attachment?.fileName || 'an unnamed file';
+
+/**
+ * Whether a file is text the model can be handed as it is. HTML is left
+ * out (it is what an error page is too). An unhelpful type falls back to
+ * the name.
+ */
+const isTextAttachment = (attachment) => {
+  const type = typeOf(attachment);
+  if (type === 'text/html') {
+    return false;
+  }
+  if (type !== undefined && (type.startsWith('text/') || TEXT_APPLICATION_TYPES.has(type))) {
+    return true;
+  }
+  return (type === undefined || type === 'application/octet-stream') && TEXT_EXTENSIONS.test(attachment?.fileName ?? '');
+};
+
+const isConvertible = (attachment) => {
+  const type = typeOf(attachment);
+  return CONVERTIBLE_TYPES.has(type) || ((type === undefined || type === 'application/octet-stream') && CONVERTIBLE_EXTENSIONS.test(attachment?.fileName ?? ''));
+};
+
+/**
+ * Downloads one file and reads at most `limit` bytes of it; `truncated`
+ * says there was more. A Live Photo's video, which follows the photo,
+ * isn't read. `signal` ending closes the stream at once.
+ */
+const download = async (client, guid, signal, limit) => {
+  const stream = client.attachments.downloadStream(guid);
+  const close = () => {
+    Promise.resolve().then(() => stream.close?.()).catch(() => {});
+  };
+  signal.addEventListener('abort', close, { once: true });
+  const chunks = [];
+  let size = 0;
+  try {
+    for await (const frame of stream) {
+      if (signal.aborted) {
+        break;
+      }
+      if (frame?.type === 'header') {
+        if (frame.info?.totalBytes > limit) {
+          return { body: Buffer.alloc(0), truncated: true };
+        }
+        continue;
+      }
+      if (frame?.type === 'companionChunk') {
+        break;
+      }
+      if (frame?.type === 'primaryChunk') {
+        size += frame.data.length;
+        if (size > limit) {
+          return { body: Buffer.concat(chunks), truncated: true };
+        }
+        chunks.push(frame.data);
+      }
+    }
+  } finally {
+    signal.removeEventListener('abort', close);
+    close();
+  }
+  if (signal.aborted) {
+    throw signal.reason ?? new Error('aborted');
+  }
+  return { body: Buffer.concat(chunks), truncated: false };
+};
+
+const run = promisify(execFile);
+
+/**
+ * A HEIC photo as a JPEG, through macOS `sips`, at most
+ * `CONVERTED_MAX_SIDE` pixels a side and never enlarged. The photo is
+ * written to a private temporary directory that is removed afterwards.
+ */
+export const sipsConvert = async (bytes, { signal } = {}) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'imessage-photon-'));
+  try {
+    const input = path.join(dir, 'photo.heic');
+    const output = path.join(dir, 'photo.jpg');
+    await writeFile(input, bytes, { mode: 0o600 });
+    const options = { signal, timeout: CONVERT_TIMEOUT_MS };
+    const { stdout } = await run('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', input], options);
+    const width = Number(/pixelWidth:\s*(\d+)/.exec(stdout)?.[1]);
+    const height = Number(/pixelHeight:\s*(\d+)/.exec(stdout)?.[1]);
+    if (!(width > 0) || !(height > 0)) {
+      throw new Error('sips could not read the photo');
+    }
+    const resize = Math.max(width, height) > CONVERTED_MAX_SIDE ? ['-Z', String(CONVERTED_MAX_SIDE)] : [];
+    await run('sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '85', ...resize, input, '--out', output], options);
+    return await readFile(output);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+};
+
+/** How this host makes a HEIC photo a JPEG: `sips` on macOS, nothing elsewhere. */
+export const defaultConvertImage = process.platform === 'darwin' ? sipsConvert : undefined;
+
+/**
+ * A text's files, read for its turn. `convertImage(bytes, { signal })`
+ * makes a HEIC photo a JPEG; without it, such a photo is named, as one
+ * this host can't convert or, with `convertRefused`, as one it converts
+ * only for people the agent knows. One
+ * deadline (`timeoutMs`) covers the whole text's downloads, and `signal`
+ * (the daemon stopping, or "stop") ends them too. Limits are core's, so an
+ * image that would fail the turn, or every later one once stored, is a
+ * name instead. `stickers` counts the images that were sent as stickers.
+ */
+export const readAttachments = async (client, attachments, { convertImage, convertRefused = false, timeoutMs = DOWNLOAD_TIMEOUT_MS, signal, warn = () => {} } = {}) => {
+  const images = [];
+  const texts = [];
+  const unread = [];
+  let stickers = 0;
+  if (!Array.isArray(attachments) || attachments.length === 0) {
+    return { images, texts, unread, stickers };
+  }
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const both = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const skip = (attachment, reason, why) => {
+    if (why) {
+      warn(`imessage-photon: ${nameOf(attachment)} ${why}; the turn is told it cannot be read.`);
+    }
+    unread.push({ name: nameOf(attachment), reason });
+  };
+  let imageBytes = 0;
+  let textBytes = 0;
+  for (const attachment of attachments) {
+    const type = typeOf(attachment);
+    const image = isImageAttachmentMediaType(type);
+    const convertible = !image && isConvertible(attachment);
+    const text = !image && !convertible && isTextAttachment(attachment);
+    if (!image && !convertible && !text) {
+      skip(attachment, 'unsupported');
+      continue;
+    }
+    if (convertible && typeof convertImage !== 'function') {
+      skip(attachment, convertRefused ? 'not-converted' : 'unconvertible');
+      continue;
+    }
+    if (typeof attachment.guid !== 'string' || attachment.guid.length === 0 || typeof client?.attachments?.downloadStream !== 'function') {
+      skip(attachment, 'failed', 'has no Photon download');
+      continue;
+    }
+    let limit;
+    if (image || convertible) {
+      if (images.length >= IMAGE_ATTACHMENTS_MAX_REPLAY_COUNT) {
+        skip(attachment, 'too-large', `is past the ${IMAGE_ATTACHMENTS_MAX_REPLAY_COUNT} images one message can carry`);
+        continue;
+      }
+      limit = convertible ? CONVERTIBLE_MAX_BYTES : Math.min(IMAGE_ATTACHMENT_MAX_BYTES, IMAGE_ATTACHMENTS_MAX_TOTAL_BYTES - imageBytes);
+    } else {
+      limit = Math.min(TEXT_ATTACHMENT_MAX_BYTES, TEXT_ATTACHMENTS_MAX_TOTAL_BYTES - textBytes);
+    }
+    if (typeof attachment.totalBytes === 'number' && attachment.totalBytes > limit) {
+      skip(attachment, 'too-large', `is ${attachment.totalBytes} bytes, over the ${limit} this message could still take`);
+      continue;
+    }
+    if (both.aborted) {
+      skip(attachment, 'timed-out', deadline.aborted ? `was not downloaded: this text's downloads took longer than ${timeoutMs}ms` : undefined);
+      continue;
+    }
+    let got;
+    try {
+      got = await download(client, attachment.guid, both, limit);
+    } catch (error) {
+      if (deadline.aborted) {
+        skip(attachment, 'timed-out', `was not downloaded: this text's downloads took longer than ${timeoutMs}ms`);
+      } else if (signal?.aborted) {
+        skip(attachment, 'timed-out');
+      } else {
+        skip(attachment, 'failed', `could not be downloaded: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      continue;
+    }
+    if (got.truncated) {
+      skip(attachment, 'too-large', `is larger than the ${limit} bytes this message could still take`);
+      continue;
+    }
+    if (image || convertible) {
+      let bytes = got.body;
+      let mediaType = type;
+      if (convertible) {
+        try {
+          bytes = Buffer.from(await convertImage(got.body, { signal: both }));
+          mediaType = 'image/jpeg';
+        } catch (error) {
+          skip(attachment, 'unreadable', `could not be converted to a JPEG: ${error instanceof Error ? error.message : String(error)}`);
+          continue;
+        }
+        const room = Math.min(IMAGE_ATTACHMENT_MAX_BYTES, IMAGE_ATTACHMENTS_MAX_TOTAL_BYTES - imageBytes);
+        if (bytes.length > room) {
+          skip(attachment, 'too-large', `is ${bytes.length} bytes as a JPEG, over the ${room} this message could still take`);
+          continue;
+        }
+      }
+      const dimensions = imageDimensions(bytes, mediaType);
+      if (dimensions === undefined) {
+        skip(attachment, 'unreadable', `is not a complete ${mediaType} image`);
+        continue;
+      }
+      if (dimensions.width > IMAGE_ATTACHMENT_MAX_DIMENSION || dimensions.height > IMAGE_ATTACHMENT_MAX_DIMENSION) {
+        skip(attachment, 'too-large', `is ${dimensions.width}×${dimensions.height}, over the ${IMAGE_ATTACHMENT_MAX_DIMENSION}-pixel side the model can take`);
+        continue;
+      }
+      imageBytes += bytes.length;
+      images.push({ mediaType, data: bytes.toString('base64'), name: nameOf(attachment) });
+      if (attachment.isSticker === true) {
+        stickers += 1;
+      }
+      continue;
+    }
+    let decoded;
+    try {
+      decoded = new TextDecoder('utf-8', { fatal: true }).decode(got.body);
+    } catch {
+      skip(attachment, 'unreadable', 'is not UTF-8 text');
+      continue;
+    }
+    textBytes += got.body.length;
+    texts.push({ name: nameOf(attachment), text: decoded });
+  }
+  return { images, texts, unread, stickers };
+};
+
+/** Read text files, set into the message after what was said. */
+const textBlocks = (texts) =>
+  texts.map(({ name, text }) => `\n[Attached: ${name}. Its contents follow.]\n${text.replace(/\s+$/, '')}\n[End of ${name}]`).join('');
+
+/**
+ * The files the turn could not open, named with why, so the agent says it
+ * has only the names rather than answering as though it had read them.
+ * Images it was shown travel on the dispatch and aren't listed.
+ */
+export const unreadNote = (unread) => {
+  if (unread.length === 0) {
+    return '';
+  }
+  const listed = unread.slice(0, MAX_LISTED);
+  const groups = new Map();
+  for (const { name, reason } of listed) {
+    groups.set(reason, [...(groups.get(reason) ?? []), name]);
+  }
+  const parts = [...groups].map(([reason, names]) => `${names.join(', ')} (${REASON_TEXT[reason]})`);
+  const rest = unread.length - listed.length;
+  const all = rest > 0 ? `${parts.join('; ')}; and ${rest} more` : parts.join('; ');
+  return `\n[Attached, name only: ${all}. You have only the names, so say so rather than guessing at what is in them.]`;
+};
+
+/** A sticker sent on its own says so: the image alone doesn't. */
+const stickerNote = (count) => {
+  if (count === 0) {
+    return '';
+  }
+  return count === 1
+    ? '\n[They sent a sticker. It is attached as an image.]'
+    : `\n[They sent ${count} stickers. They are attached as images.]`;
+};
+
+/** What the person typed, then the files read into it, then a sticker said as one, then the files it has only by name. */
+export const userMessageFor = (text, { texts, unread, stickers }) => {
+  const message = `${text}${textBlocks(texts)}${stickerNote(stickers)}${unreadNote(unread)}`;
+  return text.length > 0 ? message : message.replace(/^\n/, '');
+};

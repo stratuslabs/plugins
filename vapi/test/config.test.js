@@ -160,3 +160,48 @@ test('the filler and the handoff default to 3 and 12 seconds, and must come in t
   assert.equal(parseVapiConfig(baseConfig({ handOffAfterSeconds: 25, timeoutSeconds: 40 }), secrets()).agents.get('blair').handOffAfterSeconds, 25);
   assert.throws(() => parseVapiConfig(baseConfig({ handOffAfterSeconds: 0 }), secrets()), /handOffAfterSeconds must be a number from 1 to 300/);
 });
+
+const VOICE_LAYER = { url: 'https://llm.example.com/v1/chat/completions', model: 'fast-1' };
+
+test('voiceLayer is off unless set; set, it carries the url, the model and the stored voiceKey', () => {
+  assert.equal(parseVapiConfig(baseConfig(), secrets({ voiceKey: 'test-voice-key' })).agents.get('blair').voiceLayer, undefined);
+  const parsed = parseVapiConfig(baseConfig({ voiceLayer: VOICE_LAYER }), secrets({ voiceKey: 'test-voice-key' }));
+  assert.deepEqual(parsed.agents.get('blair').voiceLayer, { ...VOICE_LAYER, key: 'test-voice-key' });
+  assert.deepEqual(parsed.notes, []);
+  const top = parseVapiConfig(baseConfig({}, { voiceLayer: VOICE_LAYER }), secrets({ voiceKey: 'test-voice-key' }));
+  assert.deepEqual(top.agents.get('blair').voiceLayer, { ...VOICE_LAYER, key: 'test-voice-key' }, 'a top-level voiceLayer is every agent\'s default');
+});
+
+test('voiceLayer with no stored voiceKey still carries the agent, with the fixed lines and a note on how to store it', () => {
+  const parsed = parseVapiConfig(baseConfig({ voiceLayer: VOICE_LAYER }), secrets());
+  const blair = parsed.agents.get('blair');
+  assert.ok(blair, 'the phone line itself does not depend on the voice layer');
+  assert.equal(blair.voiceLayer, undefined);
+  assert.equal(parsed.notes.length, 1);
+  assert.match(parsed.notes[0].why, /voiceKey/);
+  assert.match(parsed.notes[0].why, /stratus channel set vapi --agent blair voiceKey/);
+  const local = parseVapiConfig(baseConfig({ voiceLayer: { url: 'http://127.0.0.1:8080/v1/chat/completions', model: 'local' } }), secrets());
+  assert.deepEqual(local.agents.get('blair').voiceLayer, { url: 'http://127.0.0.1:8080/v1/chat/completions', model: 'local' }, 'a model server on this machine needs no key');
+  assert.deepEqual(local.notes, []);
+});
+
+test('voiceLayer takes an https url, or http only on this machine, and a model name, and nothing else', () => {
+  const bad = [
+    'fast',
+    { model: 'fast-1' },
+    { url: 'http://llm.example.com/v1/chat/completions', model: 'fast-1' },
+    { url: 'https://user:pw@llm.example.com/v1/chat/completions', model: 'fast-1' },
+    { url: 'not a url', model: 'fast-1' },
+    { url: VOICE_LAYER.url },
+    { url: VOICE_LAYER.url, model: '' },
+    { url: VOICE_LAYER.url, model: 'fast\n1' },
+    { ...VOICE_LAYER, temperature: 0.2 },
+  ];
+  for (const voiceLayer of bad) {
+    assert.throws(() => parseVapiConfig(baseConfig({ voiceLayer }), secrets({ voiceKey: 'k' })), /voiceLayer/, JSON.stringify(voiceLayer));
+  }
+  for (const host of ['127.0.0.1', 'localhost', '[::1]']) {
+    const url = `http://${host}:8080/v1/chat/completions`;
+    assert.equal(parseVapiConfig(baseConfig({ voiceLayer: { url, model: 'm' } }), secrets()).agents.get('blair').voiceLayer.url, url);
+  }
+});

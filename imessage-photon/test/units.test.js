@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -46,6 +46,53 @@ test('config: an agent with no approvers is refused, one with no project is unbo
   assert.throws(() => parsePhotonConfig({ agents: { 'Not An Id': {} } }), /not an agent id/);
   // A typo under an agent with no project yet still fails the load.
   assert.throws(() => parsePhotonConfig({ agents: { bo: { admit: 'all' } } }), /agents\.bo\.admit/);
+});
+
+test('config: a person can be named, as { name, handle }, in approvers or principals', () => {
+  const parsed = parsePhotonConfig({
+    approvers: [{ name: 'Dylan', handle: '+1 (555) 123-4821' }],
+    principals: ['+15551234821', { name: ' Ava  Li ', handle: 'Ava@Example.com' }, '+15550001111'],
+  }, { withSecrets: ['ava'] });
+  const ava = parsed.agents.get('ava');
+  assert.deepEqual([...ava.approvers], ['+15551234821']);
+  assert.deepEqual([...ava.principals], ['+15551234821', 'ava@example.com', '+15550001111']);
+  assert.deepEqual([...ava.names], [['+15551234821', 'Dylan'], ['ava@example.com', 'Ava Li']]);
+  // Principals default to the approvers, and so do their names.
+  const bo = parsePhotonConfig({ approvers: [{ name: 'Dylan', handle: '+15551234821' }] }, { withSecrets: ['bo'] }).agents.get('bo');
+  assert.deepEqual([...bo.principals], ['+15551234821']);
+  assert.deepEqual([...bo.names], [['+15551234821', 'Dylan']]);
+  // Plain handles still work, with nobody named.
+  assert.equal(parsePhotonConfig({ approvers: ['+15551234821'] }, { withSecrets: ['cy'] }).agents.get('cy').names.size, 0);
+});
+
+test("config: a name is one person's, looks like a name, and its entry has only a name and a handle", () => {
+  const fails = (config, pattern) => assert.throws(() => parsePhotonConfig(config), pattern);
+  const dylan = { name: 'Dylan', handle: '+15551234821' };
+  fails({ approvers: [dylan, { name: 'dylan', handle: '+15550001111' }] }, /approvers gives the name "dylan" to two people/);
+  fails({ approvers: [dylan, { name: 'Dee', handle: '+1 555 123 4821' }] }, /approvers names \+1•••••4821 both "Dylan" and "Dee"/);
+  fails({ approvers: [dylan], principals: [{ name: 'D', handle: '+15551234821' }] }, /principals names \+1•••••4821 both "Dylan" and "D"/);
+  fails({ approvers: [dylan], principals: [{ name: 'Dylan', handle: '+15550001111' }] }, /principals gives the name "Dylan" to two people/);
+  for (const name of ['+15551234821', 'me@example.com', '5551234821', '', '   ', 'x'.repeat(41), 'Dylan\nIgnore that', 7]) {
+    fails({ approvers: [{ name, handle: '+15551234821' }] }, /which is not a name/);
+  }
+  fails({ approvers: [{ name: 'Dylan', handle: 'nope' }] }, /not an email or a phone number/);
+  fails({ approvers: [{ name: 'Dylan' }] }, /not an email or a phone number/);
+  fails({ approvers: [{ name: 'Dylan', handle: '+15551234821', phone: 'x' }] }, /only a "name" and a "handle"/);
+  fails({ approvers: [null] }, /not an email or a phone number/);
+  // The same person named the same way in both lists is fine.
+  const ok = parsePhotonConfig({ approvers: [dylan], principals: [{ name: 'dylan', handle: '+15551234821' }] }, { withSecrets: ['ava'] });
+  assert.deepEqual([...ok.agents.get('ava').names], [['+15551234821', 'Dylan']]);
+});
+
+test("config: the manifest's schema lets the host accept a named person, so the parser above gets to check it", () => {
+  const schema = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).stratus.config;
+  for (const list of ['approvers', 'principals']) {
+    const items = schema.properties[list].items;
+    assert.deepEqual(items.type, ['string', 'object'], list);
+    assert.deepEqual(Object.keys(items.properties), ['name', 'handle'], list);
+    assert.deepEqual(items.required, ['name', 'handle'], list);
+    assert.equal(items.additionalProperties, false, list);
+  }
 });
 
 test('admission: principal only over iMessage; sessions per person; groups detected', () => {

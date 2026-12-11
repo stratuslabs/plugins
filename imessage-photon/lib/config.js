@@ -1,4 +1,4 @@
-import { normalizeHandle } from './handles.js';
+import { maskHandle, normalizeHandle } from './handles.js';
 
 /**
  * The plugin's config, checked once at load, in the host's plugin-block
@@ -7,15 +7,19 @@ import { normalizeHandle } from './handles.js';
  * replaces the default whole; lists are not merged.
  *
  * {
- *   approvers: [handle],         // who may answer its approvals, by text
- *   principals?: [handle],       // trusted senders; defaults to the approvers
+ *   approvers: [person],         // who may answer its approvals, by text
+ *   principals?: [person],       // trusted senders; defaults to the approvers
  *   admit?: 'principals' | 'anyone',  // default 'principals': anyone can text a number
  *   replayCapHours?: 24,         // a message caught up later than this after it was sent is not answered
  *   linkPreviews?: true,         // false: the agent's links go out without Messages' preview
  *   agents?: { <agentId>: { ...any of the above } }
  * }
  *
- * A handle is an Apple ID email or a phone number in E.164 form.
+ * A person is a handle, an Apple ID email or a phone number in E.164
+ * form, or `{ name, handle }`. A named person is texted by name
+ * (`message.send`, schedules, `imessage.send_file`), and the agent sees
+ * the name where it would see their number, so the number never has to
+ * reach its prompt, memory or another channel.
  *
  * What binds an agent to the channel is its Photon project, stored as the
  * channel's transport secrets (`stratus channel set imessage-photon
@@ -26,7 +30,38 @@ import { normalizeHandle } from './handles.js';
 const AGENT_ID = /^[a-z0-9][a-z0-9_-]*$/;
 const KNOWN = new Set(['approvers', 'principals', 'admit', 'replayCapHours', 'linkPreviews']);
 
-const handles = (value, where) => {
+/**
+ * A person's name: up to 40 letters, digits, spaces, dots, apostrophes and
+ * hyphens, with a letter in it. Never an email or a phone number, so a
+ * `to` is a name or a handle and can't be both.
+ */
+const NAME = /^[\p{L}\p{N}][\p{L}\p{N} .'\u2019-]{0,39}$/u;
+
+/** How a name is matched: any case, runs of whitespace as one space. */
+export const nameKey = (name) => name.trim().replace(/\s+/g, ' ').toLowerCase();
+
+/** Records `handle`'s name in `naming`, refusing one that isn't a name or that two people would share. */
+const nameHandle = (naming, handle, raw, where) => {
+  const name = typeof raw === 'string' ? raw.trim().replace(/ {2,}/g, ' ') : '';
+  if (!NAME.test(name) || !/\p{L}/u.test(name)) {
+    throw new Error(`plugin-imessage-photon: ${where} has the name ${JSON.stringify(raw)}, which is not a name: up to 40 letters, digits, spaces, dots, apostrophes or hyphens, with at least one letter, and never an email or a phone number.`);
+  }
+  const key = nameKey(name);
+  const had = naming.names.get(handle);
+  if (had !== undefined && nameKey(had) !== key) {
+    throw new Error(`plugin-imessage-photon: ${where} names ${maskHandle(handle)} both ${JSON.stringify(had)} and ${JSON.stringify(name)}.`);
+  }
+  const owner = naming.byName.get(key);
+  if (owner !== undefined && owner !== handle) {
+    throw new Error(`plugin-imessage-photon: ${where} gives the name ${JSON.stringify(name)} to two people; a name is one person's.`);
+  }
+  if (had === undefined) {
+    naming.names.set(handle, name);
+    naming.byName.set(key, handle);
+  }
+};
+
+const handles = (value, where, naming) => {
   if (value === undefined) {
     return undefined;
   }
@@ -35,13 +70,35 @@ const handles = (value, where) => {
   }
   const out = new Set();
   for (const raw of value) {
-    const handle = normalizeHandle(raw);
+    const named = raw !== null && typeof raw === 'object' && !Array.isArray(raw);
+    if (named && Object.keys(raw).some((key) => key !== 'name' && key !== 'handle')) {
+      throw new Error(`plugin-imessage-photon: ${where} has an entry with ${Object.keys(raw).map((key) => JSON.stringify(key)).join(', ')}; a named person has only a "name" and a "handle".`);
+    }
+    const handle = normalizeHandle(named ? raw.handle : raw);
     if (handle === null) {
-      throw new Error(`plugin-imessage-photon: ${where} has ${JSON.stringify(raw)}, which is not an email or a phone number in E.164 form (like +15551234567).`);
+      throw new Error(`plugin-imessage-photon: ${where} has ${JSON.stringify(named ? raw.handle ?? null : raw)}, which is not an email or a phone number in E.164 form (like +15551234567).`);
     }
     out.add(handle);
+    if (named) {
+      nameHandle(naming, handle, raw.name, where);
+    }
   }
   return out;
+};
+
+/**
+ * The handle `to` means for `agent`: the person it names (any case), or
+ * else `to` as a handle. Null when it is neither. Whether the agent may
+ * text that handle is the caller's to check.
+ */
+export const handleFor = (agent, to) => {
+  if (typeof to === 'string') {
+    const named = agent.byName.get(nameKey(to));
+    if (named !== undefined) {
+      return named;
+    }
+  }
+  return normalizeHandle(to);
 };
 
 /** One agent's settings, every one checked; `refused` says why the agent can't be carried. */
@@ -51,8 +108,9 @@ const settingsFor = (agentId, where, values) => {
       throw new Error(`plugin-imessage-photon: ${where} has an unknown setting ${JSON.stringify(key)}.`);
     }
   }
-  const approvers = handles(values.approvers, `${where}.approvers`) ?? new Set();
-  const principals = handles(values.principals, `${where}.principals`) ?? new Set(approvers);
+  const naming = { names: new Map(), byName: new Map() };
+  const approvers = handles(values.approvers, `${where}.approvers`, naming) ?? new Set();
+  const principals = handles(values.principals, `${where}.principals`, naming) ?? new Set(approvers);
   const admit = values.admit ?? 'principals';
   if (admit !== 'principals' && admit !== 'anyone') {
     throw new Error(`plugin-imessage-photon: ${where}.admit must be "principals" or "anyone".`);
@@ -68,7 +126,7 @@ const settingsFor = (agentId, where, values) => {
   if (approvers.size === 0) {
     return { refused: `no approvers, so nobody could answer its approvals by text. List at least one Apple ID or phone number in approvers, at the top of the plugin block or under agents.${agentId}` };
   }
-  return { agent: { approvers, principals, admit, replayCapMs: replayCapHours * 3_600_000, linkPreviews } };
+  return { agent: { approvers, principals, names: naming.names, byName: naming.byName, admit, replayCapMs: replayCapHours * 3_600_000, linkPreviews } };
 };
 
 /**

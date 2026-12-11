@@ -7,6 +7,7 @@ import { admit, idempotencyKeyFor, sessionIdFor } from './admission.js';
 import { defaultConvertImage, readAttachments, userMessageFor } from './attachments.js';
 import { newCode, outcomeText, parseAnswer, promptText, WRONG_ANSWER_LIMIT } from './approvals.js';
 import { createPhotonAuth } from './cloud.js';
+import { handleFor } from './config.js';
 import { createCursorStore } from './cursor.js';
 import { readOwnFile } from './files.js';
 import { maskHandle, normalizeHandle } from './handles.js';
@@ -222,6 +223,17 @@ const turnFiles = (session, idempotencyKey) => {
 const connectWithSdk = async ({ address, token }) => {
   const { createGrpcClient } = await import('@photon-ai/advanced-imessage');
   return createGrpcClient({ address, token, tls: true, retry: true, autoIdempotency: true });
+};
+
+/**
+ * Why `to` reaches no one: not a handle, and not the name of anyone
+ * `allowed` lets the agent reach, whose names are listed when it has any.
+ */
+const notAHandle = (agentId, agent, to, allowed) => {
+  const names = [...agent.names].filter(([person]) => allowed(person)).map(([, name]) => name);
+  return names.length > 0
+    ? `${JSON.stringify(to)} is not an iMessage handle or the name of someone ${agentId} can text (${names.join(', ')}).`
+    : `${JSON.stringify(to)} is not an iMessage handle: use an Apple ID email or a phone number like +15551234567.`;
 };
 
 /**
@@ -447,7 +459,8 @@ export const createPhotonAdapter = ({
       decline(`${askingAgent} is not on iMessage here`);
       return;
     }
-    const person = normalizeHandle(here ?? scheduled.to);
+    // A schedule may name the person (`to: "Dylan"`) rather than give a handle.
+    const person = handleFor(entry.agent, here ?? scheduled.to);
     const recipients = person !== null && entry.agent.approvers.has(person) ? [person] : [...entry.agent.approvers];
     let code;
     do {
@@ -996,7 +1009,8 @@ export const createPhotonAdapter = ({
       channel: CHANNEL,
       photonTo: verdict.from,
       senderTrust: verdict.senderTrust,
-      conversation: { kind: 'direct', ...(verdict.principal ? { with: verdict.from } : {}) },
+      // A named person by name, so their number stays out of the prompt.
+      conversation: { kind: 'direct', ...(verdict.principal ? { with: entry.agent.names.get(verdict.from) ?? verdict.from } : {}) },
     };
     let repeat;
     let absorbed = false;
@@ -1392,11 +1406,12 @@ export const createPhotonAdapter = ({
       if (!entry) {
         throw new Error(`${agentId} is not on iMessage here.`);
       }
-      const handle = normalizeHandle(to);
+      const { principals, approvers } = entry.agent;
+      const handle = handleFor(entry.agent, to);
       if (handle === null) {
-        throw new Error(`${JSON.stringify(to)} is not an iMessage handle: use an Apple ID email or a phone number like +15551234567.`);
+        throw new Error(notAHandle(agentId, entry.agent, to, (person) => principals.has(person) || approvers.has(person)));
       }
-      if (!entry.agent.principals.has(handle) && !entry.agent.approvers.has(handle)) {
+      if (!principals.has(handle) && !approvers.has(handle)) {
         throw new Error(`${agentId} only texts people listed as its principals or approvers in the imessage-photon plugin config, and ${maskHandle(handle)} isn't one.`);
       }
       return {
@@ -1429,14 +1444,40 @@ export const createPhotonAdapter = ({
         }
         throw new Error(`Say who to send it to (to): ${agentId} has ${principals.size} principals on iMessage.`);
       }
-      const handle = normalizeHandle(to);
+      const handle = handleFor(entry.agent, to);
       if (handle === null) {
-        throw new Error(`${JSON.stringify(to)} is not an iMessage handle: use an Apple ID email or a phone number like +15551234567.`);
+        throw new Error(notAHandle(agentId, entry.agent, to, (person) => principals.has(person)));
       }
       if (!principals.has(handle)) {
-        throw new Error(`${agentId} only sends files to its principals in the imessage-photon plugin config, and ${maskHandle(handle)} isn't one.`);
+        throw new Error(`${agentId} only sends files to its principals in the imessage-photon plugin config, and ${entry.agent.names.get(handle) ?? maskHandle(handle)} isn't one.`);
       }
       return handle;
+    },
+    /**
+     * For the prompt (`ChannelAdapter.outboundHint`): what `to` takes and
+     * whom the agent can text first. Only named people are listed, by
+     * name, so no one's number reaches the prompt; anyone it may text
+     * but has no name in the config is reached by handle, which the
+     * prompt doesn't list. Undefined for an agent not on iMessage here,
+     * which `resolveOutbound` would refuse.
+     */
+    outboundHint(agentId) {
+      const entry = running.get(agentId);
+      if (!entry) {
+        return undefined;
+      }
+      const { principals, approvers, names } = entry.agent;
+      const people = new Set([...principals, ...approvers]);
+      const named = [...people].filter((person) => names.has(person)).map((person) => ({ to: names.get(person) }));
+      if (named.length === 0) {
+        return { to: "an Apple ID email or a phone number like +15551234567, of someone in this agent's iMessage config" };
+      }
+      return {
+        to: named.length === people.size
+          ? 'one of the names listed next'
+          : "one of the names listed next, or the Apple ID email or phone number (like +15551234567) of someone else in this agent's iMessage config",
+        recipients: named,
+      };
     },
     /** For imessage.send_file: `file` ({ name, data }) to `to`, in their direct chat, under `key`. */
     async sendFile({ agentId, to, file, key }) {

@@ -30,8 +30,9 @@ import { turnFailureFor, turnKeyFor, turnReplyFor } from './turns.js';
  * of silence and hands off after `handOffAfterSeconds` without a word from
  * the agent, so Vapi never times out waiting. When the agent starts a tool
  * on the call's session before saying anything, the filler goes out then,
- * saying what's starting (`toolFiller`); a request hears one filler at most. A turn that is only a stop
- * phrase aborts the session's turns and tasks instead of being dispatched.
+ * saying what's starting (`toolFiller`); a request hears one filler at
+ * most. A turn that is only a stop phrase aborts the session's turns and
+ * tasks instead of being dispatched.
  * No approval can be given on a call: one asked from a call's session is
  * denied as undeliverable.
  *

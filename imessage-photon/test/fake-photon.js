@@ -5,7 +5,8 @@ import { deflateSync } from 'node:zlib';
  * client the channel uses: a numbered, durable event log replayed by
  * `events.catchUp(since)`, live `messages.subscribeEvents()` streams,
  * `messages.sendText` and `messages.sendAttachment` (recording the
- * clientMessageId, and a text's `replyTo`, and dropping a repeat of one,
+ * clientMessageId, and a text's `replyTo`, `formatting`, `effect` and
+ * `enableLinkPreview`, and dropping a repeat of one,
  * as Photon does),
  * `attachments.upload`, `chats.create`, `chats.setTyping`,
  * `chats.markRead` and `attachments.downloadStream` (a header frame, then
@@ -227,7 +228,15 @@ export const createFakePhoton = () => {
           if (options.clientMessageId) {
             seenIds.add(options.clientMessageId);
           }
-          sent.push({ chat, text, clientMessageId: options.clientMessageId, ...(options.replyTo !== undefined ? { replyTo: options.replyTo } : {}) });
+          sent.push({
+            chat,
+            text,
+            clientMessageId: options.clientMessageId,
+            ...(options.replyTo !== undefined ? { replyTo: options.replyTo } : {}),
+            ...(options.formatting !== undefined ? { formatting: options.formatting } : {}),
+            ...(options.effect !== undefined ? { effect: options.effect } : {}),
+            ...(options.enableLinkPreview !== undefined ? { enableLinkPreview: options.enableLinkPreview } : {}),
+          });
           const mine = `out-${sent.length}`;
           byGuid.set(mine, { guid: mine, chatGuids: [chat], isFromMe: true, dateCreated: new Date(), content: { text, attachments: [] } });
         }

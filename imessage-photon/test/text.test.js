@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { bubblesOf, splitMessages, toPlainText } from '../lib/text.js';
+import { bubblesOf, formattedTextsOf, hasLink, splitMessages, toPlainText } from '../lib/text.js';
 
 test('markdown becomes text a phone shows as meant', () => {
   assert.equal(toPlainText('# Plan\n\n**Bold**, *italic*, _under_, ~~gone~~ and `code`.'), 'Plan\n\nBold, italic, under, gone and code.');
@@ -68,4 +68,93 @@ test('bubblesOf caps the texts at six and joins the rest to the last one', () =>
 test('bubblesOf still cuts a text over the length limit', () => {
   const long = `${'a'.repeat(60)} ${'b'.repeat(60)}`;
   assert.deepEqual(bubblesOf(`hi\n\n${long}`, { length: 100 }), ['hi', 'a'.repeat(60), 'b'.repeat(60)]);
+});
+
+// Emphasis kept as Photon's formatting ranges.
+
+const textsOf = (markdown, options) => formattedTextsOf(markdown, options).map((piece) => piece.text);
+
+test('bold, italic and strikethrough come through as formatting ranges over the plain text', () => {
+  assert.deepEqual(formattedTextsOf('**Bold**, *italic*, _under_, ~~gone~~ and `code`.'), [{
+    text: 'Bold, italic, under, gone and code.',
+    formatting: [
+      { type: 'bold', start: 0, length: 4 },
+      { type: 'italic', start: 6, length: 6 },
+      { type: 'italic', start: 14, length: 5 },
+      { type: 'strikethrough', start: 21, length: 4 },
+    ],
+  }]);
+  assert.deepEqual(formattedTextsOf('***both*** and __also__'), [{
+    text: 'both and also',
+    formatting: [
+      { type: 'bold', start: 0, length: 4 },
+      { type: 'italic', start: 0, length: 4 },
+      { type: 'bold', start: 9, length: 4 },
+    ],
+  }]);
+  // A heading has no size in a text, so it goes bold.
+  assert.deepEqual(formattedTextsOf('# Plan\n\nGo.'), [{ text: 'Plan\n\nGo.', formatting: [{ type: 'bold', start: 0, length: 4 }] }]);
+  assert.deepEqual(formattedTextsOf('nothing to mark'), [{ text: 'nothing to mark', formatting: [] }]);
+  // Ranges in the order they start, whichever closed first.
+  assert.deepEqual(formattedTextsOf('*a **b** c*')[0].formatting, [
+    { type: 'italic', start: 0, length: 5 },
+    { type: 'bold', start: 2, length: 1 },
+  ]);
+});
+
+test('formatting offsets count UTF-16 code units, so emoji and other surrogate pairs before a range move it right', () => {
+  // 👍🏽 is two surrogate pairs (4 units), 🎉 one (2), é one unit.
+  const [piece] = formattedTextsOf('👍🏽 **ok** 🎉 *yes* é ~~𝒳~~');
+  assert.equal(piece.text, '👍🏽 ok 🎉 yes é 𝒳');
+  assert.deepEqual(piece.formatting, [
+    { type: 'bold', start: 5, length: 2 },
+    { type: 'italic', start: 11, length: 3 },
+    { type: 'strikethrough', start: 17, length: 2 },
+  ]);
+  for (const range of piece.formatting) {
+    assert.ok(!/^[\udc00-\udfff]/.test(piece.text.slice(range.start)), 'never starts inside a pair');
+  }
+  assert.equal(piece.text.slice(5, 7), 'ok');
+  assert.equal(piece.text.slice(11, 14), 'yes');
+  assert.equal(piece.text.slice(17, 19), '𝒳');
+});
+
+test('the texts are exactly the plain ones, formatted or not', () => {
+  const samples = [
+    '# Plan\n\n**Bold**, *italic*, _under_, ~~gone~~ and `code`.',
+    'See [the docs](https://example.com/a_b) or <https://x.dev>.',
+    '* one\n+ **two**\n- three',
+    'Run:\n```sh\nnpm **test**\n\nnpm run lint\n```\nDone.',
+    'snake_case_name and 2*3*4, 2 * 3 * 4, file_name.txt',
+    '***x*** **a**_b_ *a*b* __a__b **unclosed and *also',
+    '**a***b* and *a*__b__ and **a**_b_ and _a___b__',
+    'Top\n\n#  \n\nEnd',
+    'Intro:\n\n- a\n- b\n\nNext **para**.\n\n## Head\n\nLast *one*.',
+    `${'**word** '.repeat(300)}end`,
+  ];
+  for (const sample of samples) {
+    assert.deepEqual(textsOf(sample), splitMessages(toPlainText(sample)), sample.slice(0, 40));
+    assert.deepEqual(textsOf(sample, { bubbles: true }), bubblesOf(sample), sample.slice(0, 40));
+    assert.deepEqual(textsOf(sample, { bubbles: true, length: 100 }), bubblesOf(sample, { length: 100 }), sample.slice(0, 40));
+  }
+});
+
+test('emphasis cut across two texts is formatted in each', () => {
+  const pieces = formattedTextsOf(`**${'a'.repeat(60)} ${'b'.repeat(60)}**`, { bubbles: true, length: 100 });
+  assert.deepEqual(pieces, [
+    { text: 'a'.repeat(60), formatting: [{ type: 'bold', start: 0, length: 60 }] },
+    { text: 'b'.repeat(60), formatting: [{ type: 'bold', start: 0, length: 60 }] },
+  ]);
+});
+
+test('text that already holds the characters used to mark emphasis goes out plain, never garbled', () => {
+  const sample = 'odd  char and **bold**';
+  assert.deepEqual(formattedTextsOf(sample), [{ text: toPlainText(sample), formatting: [] }]);
+});
+
+test('a text says whether it holds a link to preview', () => {
+  assert.equal(hasLink('see https://example.com/a'), true);
+  assert.equal(hasLink('HTTP://x.dev'), true);
+  assert.equal(hasLink('no link, just http:// alone'), false);
+  assert.equal(hasLink('example.com'), false);
 });

@@ -16,7 +16,7 @@ const PROJECT = '0b5c2a52-7a7e-4c1f-9b3e-2f1d6e8a9c10';
 test('config: defaults at the top, an agent entry replaces a key whole, principals default to the approvers', () => {
   const parsed = parsePhotonConfig({
     approvers: ['+1 (555) 123-4821'],
-    agents: { bo: { approvers: ['Bo@Example.com'], principals: ['+15550001111'], admit: 'anyone', replayCapHours: 2 } },
+    agents: { bo: { approvers: ['Bo@Example.com'], principals: ['+15550001111'], admit: 'anyone', replayCapHours: 2, linkPreviews: false } },
   }, { withSecrets: ['ava', 'bo'] });
   assert.deepEqual([...parsed.agents.keys()], ['ava', 'bo']);
   const ava = parsed.agents.get('ava');
@@ -24,11 +24,13 @@ test('config: defaults at the top, an agent entry replaces a key whole, principa
   assert.deepEqual([...ava.principals], ['+15551234821']);
   assert.equal(ava.admit, 'principals');
   assert.equal(ava.replayCapMs, 24 * 3_600_000);
+  assert.equal(ava.linkPreviews, true);
   const bo = parsed.agents.get('bo');
   assert.deepEqual([...bo.approvers], ['bo@example.com']);
   assert.deepEqual([...bo.principals], ['+15550001111']);
   assert.equal(bo.admit, 'anyone');
   assert.equal(bo.replayCapMs, 2 * 3_600_000);
+  assert.equal(bo.linkPreviews, false);
 });
 
 test('config: an agent with no approvers is refused, one with no project is unbound, a bad setting fails the load', () => {
@@ -39,6 +41,7 @@ test('config: an agent with no approvers is refused, one with no project is unbo
   assert.throws(() => parsePhotonConfig({ approvers: ['not a handle'] }), /not an email or a phone number/);
   assert.throws(() => parsePhotonConfig({ approvers: ['+15551234821'], admit: 'everyone' }), /admit must be/);
   assert.throws(() => parsePhotonConfig({ approvers: ['+15551234821'], replayCapHours: 0 }), /replayCapHours/);
+  assert.throws(() => parsePhotonConfig({ approvers: ['+15551234821'], linkPreviews: 'no' }), /linkPreviews must be true or false/);
   assert.throws(() => parsePhotonConfig({ handle: 'x' }), /unknown setting "handle"/);
   assert.throws(() => parsePhotonConfig({ agents: { 'Not An Id': {} } }), /not an agent id/);
   // A typo under an agent with no project yet still fails the load.

@@ -16,8 +16,8 @@ import { isGroupChat } from './admission.js';
  * head without answering anything, so texts from before the agent was on
  * the line are history, and stores the head.
  *
- * Received messages, and the tapbacks and stickers put on texts
- * (`noticeOf`), are handed to `handle` synchronously and in order (it
+ * Received messages, the tapbacks and stickers put on texts
+ * (`noticeOf`), and texts edited or unsent (`changeOf`) are handed to `handle` synchronously and in order (it
  * dispatches before it awaits anything), and settle when it resolves:
  * 'settled' means done, 'kept' means read again at the next start (the
  * daemon was stopping, or the answer couldn't be sent). The stored cursor
@@ -59,8 +59,10 @@ export const messageOf = (event, lineKey) => {
     return undefined;
   }
   const message = event.message;
+  // A text Photon already shows as unsent (a replay can carry that) is
+  // nothing to answer.
   if (!message || message.isFromMe || message.reaction !== undefined || message.reactionTargetGuid !== undefined
-    || message.isSystemMessage || message.isServiceMessage) {
+    || message.isSystemMessage || message.isServiceMessage || message.dateRetracted !== undefined) {
     return undefined;
   }
   const text = typeof message.content?.text === 'string' ? message.content.text : '';
@@ -153,6 +155,48 @@ export const noticeOf = (event, lineKey) => {
   };
 };
 
+/**
+ * A person editing or unsending one of their texts, for the adapter to
+ * apply or tell the agent of, or undefined. Photon reports each as a
+ * change event naming the text (`message.edited` with its new content,
+ * `message.unsent`). The agent's own edits are nothing, and so is an edit
+ * that leaves no words. Its `guid` is the event's place in the line's log,
+ * the same on every replay.
+ */
+export const changeOf = (event, lineKey) => {
+  if ((event?.type !== 'message.edited' && event?.type !== 'message.unsent') || event.isFromMe) {
+    return undefined;
+  }
+  const target = event.messageGuid;
+  if (typeof target !== 'string' || target.length === 0) {
+    return undefined;
+  }
+  let change;
+  if (event.type === 'message.unsent') {
+    change = { target, unsent: true };
+  } else {
+    const text = typeof event.content?.text === 'string' ? event.content.text : '';
+    if (text.trim().length === 0) {
+      return undefined;
+    }
+    change = { target, edited: text };
+  }
+  const chatGuid = event.chatGuid;
+  return {
+    sequence: event.sequence,
+    guid: `change:${lineKey}:${event.sequence}`,
+    change,
+    from: event.actor?.address,
+    service: event.actor?.service ?? 'unknown',
+    text: '',
+    attachments: [],
+    chatGuid,
+    group: isGroupChat(chatGuid),
+    sentAt: timeOf(event.occurredAt ?? event.editedAt ?? event.retractedAt),
+    line: lineKey,
+  };
+};
+
 export const createLineIntake = ({
   client,
   line,
@@ -219,7 +263,7 @@ export const createLineIntake = ({
     if (settled.has(sequence)) {
       return;
     }
-    const message = messageOf(event, line.key) ?? noticeOf(event, line.key);
+    const message = messageOf(event, line.key) ?? noticeOf(event, line.key) ?? changeOf(event, line.key);
     if (!message) {
       settle(sequence);
       return;

@@ -478,6 +478,28 @@ export const createFakePhoton = () => {
       }
       return event;
     },
+    /**
+     * The person edits (`text`) or, with `unsent`, unsends their text `on`,
+     * as Photon's `message.edited` / `message.unsent` change event. An edit
+     * also changes what `messages.get` returns for that text.
+     */
+    change({ from, on, text, unsent = false, chat, fromMe = false, service = 'iMessage', at = Date.now() }) {
+      sequence += 1;
+      const chatGuid = chat ?? `any;-;${from}`;
+      const actor = from ? { address: from, service } : undefined;
+      const event = unsent
+        ? { type: 'message.unsent', sequence, chatGuid, isFromMe: fromMe, actor, occurredAt: new Date(at), messageGuid: on, retractedAt: new Date(at) }
+        : { type: 'message.edited', sequence, chatGuid, isFromMe: fromMe, actor, occurredAt: new Date(at), messageGuid: on, content: { text, attachments: [], formatting: [], mentions: [] }, editedAt: new Date(at) };
+      const known = byGuid.get(on);
+      if (known) {
+        byGuid.set(on, unsent ? { ...known, content: { text: '', attachments: [] }, dateRetracted: new Date(at) } : { ...known, content: { ...known.content, text }, dateEdited: new Date(at) });
+      }
+      events.push(event);
+      for (const stream of live) {
+        stream.push(event);
+      }
+      return event;
+    },
     /** Any other event on the line, such as a read receipt. */
     other(type = 'message.read') {
       sequence += 1;

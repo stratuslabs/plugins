@@ -75,3 +75,63 @@ export const splitMessages = (text, limit = MESSAGE_LIMIT) => {
   }
   return pieces;
 };
+
+/** The most texts one thing the agent says goes out as; past it, the rest joins the last one. */
+export const BUBBLE_LIMIT = 6;
+
+const LIST_ITEM = /^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s+/;
+const HEADING_ONLY = /^\s{0,3}#{1,6}\s+[^\n]*$/;
+
+/** Markdown cut at blank lines, except inside a fenced code block. */
+const blocksOf = (markdown) => {
+  const blocks = [];
+  let current = [];
+  let inCode = false;
+  for (const line of String(markdown ?? '').replace(/\r\n?/g, '\n').split('\n')) {
+    if (FENCE.test(line)) {
+      inCode = !inCode;
+    } else if (!inCode && line.trim().length === 0) {
+      if (current.length > 0) {
+        blocks.push(current.join('\n'));
+        current = [];
+      }
+      continue;
+    }
+    current.push(line);
+  }
+  if (current.length > 0) {
+    blocks.push(current.join('\n'));
+  }
+  return blocks;
+};
+
+/**
+ * One thing the agent said, as the texts it goes out as: a text per
+ * paragraph, the way people text. A list (its items and their indented
+ * lines), a code block and a table stay in one text, and a heading or a
+ * paragraph ending in a colon goes in the same text as what it introduces.
+ * Past `limit` texts, the rest joins the last one, so a long answer
+ * doesn't arrive as twenty. Each text is plain (`toPlainText`) and at most
+ * `length` long (`splitMessages`); one with nothing left once formatted is
+ * dropped.
+ */
+export const bubblesOf = (markdown, { limit = BUBBLE_LIMIT, length = MESSAGE_LIMIT } = {}) => {
+  const groups = [];
+  let previous;
+  for (const block of blocksOf(markdown)) {
+    const list = LIST_ITEM.test(block);
+    const joins = previous !== undefined
+      && (previous.opens || (list && previous.list) || (previous.list && /^\s/.test(block)));
+    if (joins) {
+      previous.blocks.push(block);
+      previous.list = list || previous.list;
+    } else {
+      previous = { blocks: [block], list };
+      groups.push(previous);
+    }
+    previous.opens = HEADING_ONLY.test(block) || block.trimEnd().endsWith(':');
+  }
+  const texts = groups.map((group) => toPlainText(group.blocks.join('\n\n'))).filter((text) => text.length > 0);
+  const capped = texts.length > limit ? [...texts.slice(0, limit - 1), texts.slice(limit - 1).join('\n\n')] : texts;
+  return capped.flatMap((text) => splitMessages(text, length));
+};

@@ -26,14 +26,24 @@ over gRPC.
   `N K7QM2X` or `ALWAYS K7QM2X`. A code only counts when an approver sends
   it over iMessage. Three wrong answers deny every request that's waiting,
   and the approvers are told someone may be guessing.
+- **Replies read like texting.** An answer goes out as one text per
+  paragraph, at most six (the rest stays in the sixth). A list, a code
+  block or a table stays in one text, together with a heading or a line
+  ending in a colon that introduces it. Anything over 4,000 characters is
+  still cut into more texts. What the agent writes before it calls a tool
+  goes out when the tool starts, and the typing indicator comes back while
+  it keeps working. Approval texts, notes and `message.send` stay one text
+  each. Every text counts against Photon's daily send quota.
 - **`stop`.** When an approver texts `stop` during a turn in their chat,
   the turn ends.
 - **Nothing lost across a restart.** Photon keeps a numbered log of each
   line's events. The plugin stores how far it has read each line. At the
   next start it replays the log from there, so texts sent while the daemon
   was down are answered, and none is answered twice. Every text goes out
-  with an id its retries reuse, and a reply keeps its id across a restart,
-  so when Photon gets a text twice it keeps one copy. Catch-up
+  with an id its retries reuse, and each text of a reply keeps its id
+  across a restart, so when Photon gets a text twice it keeps one copy. A
+  reply cut off by a restart is finished at the next start from the
+  session: the texts that went out aren't repeated, and the rest are sent. Catch-up
   skips texts older than `replayCapHours` (default 24) and logs them.
 - **`message.send` and schedules.** The agent can text its principals and
   approvers first, and nobody else. On a shared-pool line the person has

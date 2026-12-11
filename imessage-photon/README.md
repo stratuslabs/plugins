@@ -53,6 +53,14 @@ over gRPC.
   approvers first, and nobody else. On a shared-pool line the person has
   to have texted the agent once; the chat they used is remembered across
   restarts.
+- **People by name.** Give someone a name in the config (see
+  [Configuration](#configuration)) and the agent texts them by that name,
+  in `message.send`, a schedule's destination or `imessage.send_file`, in
+  any case. Their texts say the conversation is with that name, and the
+  agent's prompt lists the named people it can text, by name only. Their
+  number never has to reach the agent's prompt, memory or another
+  channel. The list needs core 0.15.4 or later; an older core leaves it
+  out, and names still work.
 - **Photos and files you send.** Each is downloaded from Photon once the
   text is admitted. A JPEG, PNG, GIF or WebP photo reaches the turn as an
   image, and so does a sticker sent on its own, which the agent is told is
@@ -121,7 +129,7 @@ over gRPC.
      "plugins": {
        "@stratusagent/plugin-imessage-photon": {
          "enabled": true,
-         "approvers": ["+15551234567"],
+         "approvers": [{ "name": "Dylan", "handle": "+15551234567" }],
          "principals": ["+15551234567", "you@icloud.com"]
        }
      }
@@ -151,6 +159,12 @@ they aren't merged.
 | --- | --- | --- |
 | `approvers` | required | Phone numbers (E.164, like `+15551234567`) or Apple ID emails that may answer approvals by text and send `stop`. An approver who isn't a principal gets approvals in the chat they last texted the line from, though the agent doesn't answer their texts. |
 | `principals` | the approvers | Who the agent answers, and trusts as a user, when iMessage carries the text. |
+
+Either list takes a person as a handle or as `{ "name": "Dylan", "handle":
+"+15551234567" }`. A name is up to 40 letters, digits, spaces, dots,
+apostrophes or hyphens, with a letter in it, and is one person's: the load
+fails if two people share a name or one person has two. A name given in
+one list counts in the other, so a person needs it only once.
 | `admit` | `"principals"` | `"anyone"` also answers strangers, as `unknown`. |
 | `replayCapHours` | `24` | Catch-up after an outage skips texts older than this. |
 | `linkPreviews` | `true` | `false` sends the agent's links without Messages' preview. |
@@ -158,7 +172,7 @@ they aren't merged.
 ## Sending a file
 
 `imessage.send_file` takes `path` (absolute, or relative to the agent's
-workspace) and `to` (a principal's phone number or Apple ID email). Leave
+workspace) and `to` (a principal's name, phone number or Apple ID email). Leave
 `to` out to send to the person the iMessage conversation is with, or to the
 agent's only principal. An agent with a `tools` list needs
 `imessage.send_file` on it.

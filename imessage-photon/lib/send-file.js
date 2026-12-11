@@ -23,7 +23,7 @@ export const SEND_FILE_TOOL = 'imessage.send_file';
 const DESCRIPTION = [
   'Text a file from your workspace, such as an image you made, to one of your principals over iMessage.',
   'It works from any conversation, a phone call included.',
-  '`to` is their phone number or Apple ID email. Leave it out to send it to the person this iMessage conversation is with, or to your only principal.',
+  '`to` is their name, phone number or Apple ID email. Leave it out to send it to the person this iMessage conversation is with, or to your only principal.',
   'It sends only to your principals, and only files inside your workspace.',
 ].join(' ');
 
@@ -57,7 +57,7 @@ export const createSendFileTool = ({ getAdapter, workspaces }) => ({
       },
       to: {
         type: 'string',
-        description: 'The principal to send it to: a phone number like +15551234567 or an Apple ID email.',
+        description: 'The principal to send it to: their name, or a phone number like +15551234567 or an Apple ID email.',
       },
     },
     required: ['path'],

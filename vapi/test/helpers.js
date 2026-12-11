@@ -242,20 +242,25 @@ export const openLlm = (port, body, { key = SECRETS.llmKey } = {}) => {
   };
 };
 
-/** A plugin context that hands out the given transport secrets and records what registers. */
+/** A plugin context that hands out the given transport secrets and records what registers: channels, then tools. */
 export const fakeContext = (secrets = { blair: { ...SECRETS } }) => {
   const logs = [];
   const warnings = [];
   const registered = [];
+  const tools = [];
   return {
     logs,
     warnings,
     registered,
+    registeredTools: tools,
     log: (line) => logs.push(line),
     warn: (line) => warnings.push(line),
     channels: {
       transportSecrets: async (kind) => (kind === 'vapi' ? secrets : {}),
       register: (contribution) => registered.push(contribution),
+    },
+    tools: {
+      register: (tool) => tools.push(tool),
     },
   };
 };

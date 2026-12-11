@@ -1,5 +1,6 @@
 import { createVapiAdapter } from './lib/adapter.js';
 import { parseVapiConfig } from './lib/config.js';
+import { createHangUpTool } from './lib/hangup.js';
 
 /**
  * @stratusagent/plugin-vapi: a phone line to an agent, through Vapi.
@@ -15,6 +16,9 @@ import { parseVapiConfig } from './lib/config.js';
  * allowlist, keypad passcode) before a turn reaches the agent, and no
  * approval can be given on a call (lib/line.js).
  *
+ * One tool, `call.hangup`, lets the agent end the call it is on
+ * (lib/hangup.js).
+ *
  * `options.fetch` replaces the HTTP client for the start-up check and the
  * control URL, for tests.
  */
@@ -26,6 +30,9 @@ export const createPlugin = (config = {}, options = {}) => {
     async setup(context) {
       if (!context?.channels) {
         throw new Error('This host hands plugins no channel handle (PluginContext.channels), so @stratusagent/plugin-vapi cannot register.');
+      }
+      if (!context.tools) {
+        throw new Error('This host hands plugins no tool registry (PluginContext.tools), so @stratusagent/plugin-vapi cannot register call.hangup.');
       }
       const secrets = await context.channels.transportSecrets('vapi');
       const parsed = parseVapiConfig(config, secrets);
@@ -41,6 +48,7 @@ export const createPlugin = (config = {}, options = {}) => {
         ...(options.fetch ? { fetch: options.fetch } : {}),
       });
       context.channels.register({ adapter, agents: [...parsed.agents.keys()] });
+      context.tools.register(createHangUpTool(() => adapter));
     },
     async dispose() {
       await adapter?.stop();

@@ -24,6 +24,8 @@ import { turnFailureFor } from './turns.js';
  *   `llmKey`. The caller is checked again, then the passcode gate, and only
  *   then does the turn reach the agent (lib/line.js).
  *
+ * `endCall` is the `call.hangup` tool's way in (lib/hangup.js).
+ *
  * Every request is authenticated before its body is parsed, and a request
  * authenticated as one agent never reaches another agent's number. How
  * Vapi reaches this listener (a tunnel, a proxy, Fly's edge) is the
@@ -364,6 +366,11 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
     name: 'vapi',
     checked: Promise.resolve(),
     address: () => server?.address() ?? undefined,
+    /** The agent hangs up the call `sessionId` is on (the `call.hangup` tool). See line.hangUp. */
+    async endCall({ sessionId, goodbye }) {
+      if (!line) return { result: 'no-line' };
+      return line.hangUp({ sessionId, goodbye });
+    },
     async start(gateway) {
       if (agents.size === 0) {
         log('vapi: no agent has a phone number and its secrets, so the line is not listening.');

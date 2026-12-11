@@ -23,6 +23,12 @@
         {
           "name": "vapi"
         }
+      ],
+      "tools": [
+        {
+          "name": "call.hangup",
+          "risk": "safe"
+        }
       ]
     },
     "config": {

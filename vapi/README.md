@@ -29,7 +29,9 @@ soul, memory and tools.
 - Each caller turn is a turn of the agent's, in one session per call. Its
   first message tells the agent it's on a phone call: short spoken
   sentences, no markdown, links or code (anything like that goes to a text
-  channel with `message.send`).
+  channel with `message.send`). With `summaryTo`, it also tells the agent it
+  gets one more turn after the call, so it can promise to send something
+  then.
 - The reply streams back as it's written, a sentence at a time. Markdown
   that slips through is read as plain words: a link by its text, an address
   as "a link", and a code block is left out with a short note.
@@ -44,13 +46,23 @@ soul, memory and tools.
   and its background tasks.
 - Nothing can be approved on a call. A tool that needs approval is denied at
   once.
+- The agent can hang up with the `call.hangup` tool, when the caller asks it
+  to or the call is clearly over. The caller hears what the agent has said
+  so far, then its `goodbye` ("Goodbye." if it gives none), and Vapi ends
+  the call after that. Nothing the agent writes after the tool is said, and
+  what the caller says before the line drops starts no turn. The agent's
+  turn goes on, so it can still post with `message.send`, and the summary
+  turn still comes. If Vapi won't take the request, the agent is told it
+  didn't hang up and the call goes on. The tool is `safe`, so it never
+  waits on an approval, and it works only in a call's own session. If the
+  agent's soul lists its `tools:`, add `call.hangup` to the list.
 - A request Vapi sends again never runs a second turn.
 - Each request that waits on the agent writes one timing line to the
   daemon's log when its answer ends, in milliseconds from when the request
   came in: when the filler and the first sentence went out, when the answer
   ended and how (done, handed off, closed by Vapi, replaced by a newer
-  request), and how many sentences it carried. It never carries what was
-  said or the caller's number. For example:
+  request, hung up), and how many sentences it carried. It never carries
+  what was said or the caller's number. For example:
   `vapi: call <id> to blair, turn timing: filler at 3004 ms, first sentence at 4120 ms, done at 6890 ms, 3 sentences.`
   A first sentence that went out well before the answer was done, but that
   the caller only heard at the end, points at something between the

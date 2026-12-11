@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createPlugin } from '../index.js';
-import { baseConfig, fakeContext, fakeFetch, fakeGateway, fixture, postLlm, SECRETS, spokenText } from './helpers.js';
+import { baseConfig, fakeContext, fakeFetch, fakeGateway, fixture, openLlm, postLlm, scriptedGateway, SECRETS, spokenText, tick } from './helpers.js';
 
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
-test('the manifest declares one channel, vapi, and no tools', () => {
+test('the manifest declares one channel, vapi, and one safe tool, call.hangup', () => {
   assert.equal(manifest.name, '@stratusagent/plugin-vapi');
-  assert.deepEqual(manifest.stratus.contributes, { channels: [{ name: 'vapi' }] });
+  assert.deepEqual(manifest.stratus.contributes, { channels: [{ name: 'vapi' }], tools: [{ name: 'call.hangup', risk: 'safe' }] });
   assert.equal(manifest.stratus.pluginVersion, 1);
 });
 
@@ -27,6 +27,39 @@ test('setup registers the vapi channel for the agents that have a number and the
   assert.equal(context.registered.length, 1);
   assert.equal(context.registered[0].adapter.name, 'vapi');
   assert.deepEqual(context.registered[0].agents, ['blair']);
+});
+
+test('setup registers call.hangup, which ends a live call through the line the channel started', async () => {
+  const context = fakeContext();
+  const { fetch, calls } = fakeFetch();
+  const plugin = createPlugin(baseConfig(), { fetch });
+  await plugin.setup(context);
+  assert.deepEqual(context.registeredTools.map((tool) => tool.name), ['call.hangup']);
+  const [tool] = context.registeredTools;
+  const sessionId = `vapi:blair:${fixture('llm-request').call.id}`;
+  await assert.rejects(tool.execute({}, { id: sessionId }), /isn't running/, 'before the line starts');
+  const { adapter } = context.registered[0];
+  const gateway = scriptedGateway();
+  await adapter.start(gateway);
+  try {
+    const { port } = adapter.address();
+    const request = fixture('llm-request');
+    request.messages = [{ role: 'assistant', content: 'Hi.' }, { role: 'user', content: 'You can hang up.' }];
+    const call = openLlm(port, request);
+    for (let waited = 0; gateway.started.length === 0 && waited < 1000; waited += 5) await tick(5);
+    assert.deepEqual(await tool.execute({ goodbye: 'Bye.' }, { id: sessionId }), { hungUp: true, said: 'Bye.' });
+    await call.done;
+    const control = calls.filter((sent) => sent.url === request.call.monitor.controlUrl).map((sent) => JSON.parse(sent.init.body));
+    assert.deepEqual(control, [{ type: 'say', content: 'Bye.', endCallAfterSpoken: true }]);
+  } finally {
+    await plugin.dispose();
+  }
+});
+
+test('a host with no tool registry is refused by name', async () => {
+  const context = fakeContext();
+  delete context.tools;
+  await assert.rejects(createPlugin(baseConfig()).setup(context), /PluginContext\.tools/);
 });
 
 test('an agent without its secrets is not registered, and the warning says how to store them', async () => {

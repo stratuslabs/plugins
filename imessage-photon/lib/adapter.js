@@ -1454,12 +1454,12 @@ export const createPhotonAdapter = ({
       return handle;
     },
     /**
-     * For the prompt (`ChannelAdapter.outboundHint`): what \`to\` takes and
+     * For the prompt (`ChannelAdapter.outboundHint`): what `to` takes and
      * whom the agent can text first. Only named people are listed, by
      * name, so no one's number reaches the prompt; anyone it may text
      * but has no name in the config is reached by handle, which the
      * prompt doesn't list. Undefined for an agent not on iMessage here,
-     * which \`resolveOutbound\` would refuse.
+     * which `resolveOutbound` would refuse.
      */
     outboundHint(agentId) {
       const entry = running.get(agentId);

@@ -688,6 +688,17 @@ test('an approver with no chat yet gets one opened on the line; nobody reachable
   assert.equal(resolved.length, 1);
 });
 
+test('a scheduled turn that texts an approver by name puts its approvals to that approver', async (t) => {
+  const SECOND = 'bo@example.com';
+  const gateway = fakeGateway();
+  const { photon } = await setup(t, { gateway, config: { approvers: [APPROVER, { name: 'Bo', handle: SECOND }], principals: [APPROVER, PRINCIPAL] } });
+  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run' }, risk: 'gated', metadata: {}, scheduleDestination: { channel: 'imessage-photon', to: 'bo' } });
+  await waitFor(() => photon.sent.length > 0);
+  await pause(30);
+  assert.deepEqual(photon.created, [SECOND]);
+  assert.equal(photon.sent.length, 1);
+});
+
 test('an approval settled while its prompt is still going out is put to nobody else', async (t) => {
   const SECOND = 'bo@example.com';
   const gateway = fakeGateway();
@@ -896,6 +907,58 @@ test('message.send reaches principals and approvers only', async (t) => {
   await assert.rejects(adapter.resolveOutbound({ agentId: 'ava', to: STRANGER }), /only texts people listed/);
   await assert.rejects(adapter.resolveOutbound({ agentId: 'ava', to: 'not a handle' }), /not an iMessage handle/);
   await assert.rejects(adapter.resolveOutbound({ agentId: 'bo', to: APPROVER }), /bo is not on iMessage here/);
+});
+
+const NAMED = { approvers: [{ name: 'Dylan', handle: APPROVER }], principals: [APPROVER, { name: 'Ava', handle: PRINCIPAL }] };
+
+test('message.send and schedules reach a named person by name, in any case, and refuse a name nobody has', async (t) => {
+  const { adapter, photon } = await setup(t, { config: NAMED });
+  const target = await adapter.resolveOutbound({ agentId: 'ava', to: '  dylan ' });
+  await target.post('texting you first');
+  assert.deepEqual(photon.created, [APPROVER]);
+  assert.deepEqual(photon.sent.map((entry) => [entry.chat, entry.text]), [[`any;-;${APPROVER}`, 'texting you first']]);
+  // Their handle still works.
+  await (await adapter.resolveOutbound({ agentId: 'ava', to: PRINCIPAL })).post('hi Ava');
+  assert.equal(photon.sent[1].chat, `any;-;${PRINCIPAL}`);
+  await assert.rejects(adapter.resolveOutbound({ agentId: 'ava', to: 'Bob' }), /"Bob" is not an iMessage handle or the name of someone ava can text \(Dylan, Ava\)/);
+});
+
+test('the prompt hint lists the people the agent can text by name, never by number', async (t) => {
+  const { adapter } = await setup(t, { config: NAMED });
+  const hint = adapter.outboundHint('ava');
+  assert.deepEqual(hint.recipients, [{ to: 'Dylan' }, { to: 'Ava' }]);
+  assert.equal(hint.to, 'one of the names listed next');
+  assert.ok(!JSON.stringify(hint).includes('4821') && !JSON.stringify(hint).includes('@'), JSON.stringify(hint));
+  // An agent the plugin doesn't carry gets no hint.
+  assert.equal(adapter.outboundHint('bo'), undefined);
+});
+
+test('the prompt hint leaves out people with no name, and says how to text them', async (t) => {
+  const { adapter } = await setup(t, { config: { approvers: [{ name: 'Dylan', handle: APPROVER }], principals: [APPROVER, PRINCIPAL] } });
+  const hint = adapter.outboundHint('ava');
+  assert.deepEqual(hint.recipients, [{ to: 'Dylan' }]);
+  assert.match(hint.to, /^one of the names listed next, or the Apple ID email or phone number \(like \+15551234567\) of someone else/);
+  assert.ok(hint.to.length <= 200);
+  assert.ok(!JSON.stringify(hint).includes(PRINCIPAL));
+});
+
+test('with nobody named, the prompt hint says what an address looks like and lists no one', async (t) => {
+  const { adapter } = await setup(t);
+  const hint = adapter.outboundHint('ava');
+  assert.equal(hint.recipients, undefined);
+  assert.match(hint.to, /^an Apple ID email or a phone number like \+15551234567/);
+  assert.ok(!JSON.stringify(hint).includes('4821'));
+});
+
+test("a named person's text says the conversation is with them by name, and an unnamed one's by handle", async (t) => {
+  const { gateway, photon } = await setup(t, { config: { approvers: [{ name: 'Dylan', handle: APPROVER }], principals: [APPROVER, PRINCIPAL] } });
+  photon.receive({ from: APPROVER, text: 'hi' });
+  await waitFor(() => photon.sent.length === 1);
+  photon.receive({ from: PRINCIPAL, text: 'hello' });
+  await waitFor(() => photon.sent.length === 2);
+  assert.deepEqual(gateway.dispatched.map((input) => input.metadata.conversation), [{ kind: 'direct', with: 'Dylan' }, { kind: 'direct', with: PRINCIPAL }]);
+  // Where replies go is still the handle.
+  assert.equal(gateway.dispatched[0].metadata.photonTo, APPROVER);
 });
 
 test('message.send with nothing left to text once formatted fails instead of reporting it sent', async (t) => {

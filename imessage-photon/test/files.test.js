@@ -309,6 +309,14 @@ test('imessage.send_file refuses anyone who is not a principal, before reading a
   assert.equal(photon.uploads.length, 0);
 });
 
+test('imessage.send_file takes a principal by name', async (t) => {
+  const { tool, workspace, photon } = await toolSetup(t, { config: { approvers: [APPROVER], principals: [APPROVER, { name: 'Ava', handle: PRINCIPAL }] } });
+  writeFileSync(path.join(workspace, 'out', 'draft.png'), 'draft image');
+  await tool.execute({ path: 'out/draft.png', to: 'AVA' }, callSession(), { callId: 'toolu_1' });
+  assert.equal(photon.sent[0].chat, `any;-;${PRINCIPAL}`);
+  await assert.rejects(tool.execute({ path: 'out/draft.png', to: 'Bob' }, callSession(), { callId: 'toolu_2' }), /is not an iMessage handle or the name of someone ava can text/);
+});
+
 test('imessage.send_file refuses a path outside the agent\'s workspace, including through a link', async (t) => {
   const { tool, workspace, dir, photon } = await toolSetup(t);
   const outside = path.join(dir, 'secret.txt');

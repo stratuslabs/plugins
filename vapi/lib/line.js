@@ -317,8 +317,13 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
    * filler when the timer runs out. A request hears one filler at most, and
    * none once the agent has said something; a tool in another session (a
    * background task's) leaves the wait to the timer.
+   *
+   * A tool call also ends the words before it. A provider that runs its own
+   * tool loop sends no model response in between, so what the agent said
+   * is said first, even a sentence it left unfinished.
    */
   const toolStarted = (call, toolCall) => {
+    deliver(call, call.speech.flush());
     const hold = call.hold;
     if (!hold?.stream || hold.timing === undefined || hold.reply.spoke || !(call.agent.fillerAfterSeconds > 0) || call.hangingUp !== undefined) return;
     const filler = toolFiller(toolCall);

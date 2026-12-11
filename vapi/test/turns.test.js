@@ -256,6 +256,22 @@ test('no filler once the agent has said something before its tool, whole sentenc
   assert.ok(!spoken.includes(CHECKING_NOTES) && !spoken.includes(FILLER), spoken);
 });
 
+test('a provider that runs its own tool loop sends no response between its words and the tool: the tool still ends what was held, so it is said first and no filler goes out', async () => {
+  const { port, gateway } = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 0.1, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('When is my flight?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const [turn] = gateway.started;
+  await gateway.speak(turn, 'Let me check my notes');
+  await toolCalled(gateway, 'memory.recall', { query: 'flight' });
+  await until(() => call.text().startsWith('Let me check my notes'), 'the words before the tool');
+  await gateway.speak(turn, 'Your flight is at six.');
+  await tick(250);
+  await gateway.finish(turn, 'Let me check my notesYour flight is at six.', { streamed: true });
+  const spoken = spokenText((await call.done).text);
+  assert.match(spoken, /^Let me check my notes\.? Your flight is at six\.$/);
+  assert.ok(!spoken.includes(CHECKING_NOTES) && !spoken.includes(FILLER), spoken);
+});
+
 test('no tool filler with fillerAfterSeconds 0, on an answer that does not stream, or before the agent hangs up', async () => {
   const off = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 5 } });
   const quiet = openLlm(off.port, llmRequest(greeted(user('When is my flight?'))));

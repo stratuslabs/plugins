@@ -169,7 +169,7 @@ default, it isn't merged). `listen` and `publicUrl` are for the whole plugin.
 | `listen` | `127.0.0.1:4131` | Where the plugin listens |
 | `publicUrl` | required | The https origin Vapi reaches the listener at |
 | `agents.<id>.phoneNumberId` | required | The Vapi number that rings this agent. One number per agent |
-| `agents.<id>.allowFrom` | required | E.164 numbers that may call |
+| `agents.<id>.allowFrom` | required | E.164 numbers that may call. An entry can be `{ "name": "Dylan", "number": "+14155550123" }` to name the caller (see [Calling in](#calling-in)) |
 | `agents.<id>.passcode` | `false` | Ask for the stored keypad code before anything reaches the agent |
 | `agents.<id>.firstMessage` | none | The greeting. With a passcode, it's said once the code is right |
 | `agents.<id>.voice`, `transcriber` | Vapi's | Passed to Vapi as given. Leave `voice.chunkPlan.enabled` on (Vapi's default), or short sentences before a wait are heard late |
@@ -373,6 +373,15 @@ be spoofed, so set `passcode: true` and store a code: the caller hears
 "Please enter your passcode, then press pound.", types the code and `#`,
 and only then hears the greeting. Three tries without the right code end
 the call. The code never reaches the agent.
+
+The agent hears who's calling as the last four digits of the number. If
+the caller is named in `allowFrom` (`{ "name": "Dylan", "number":
+"+14155550123" }`), it hears the name instead, and that `message.send`
+takes the name as `to` on a text channel that lists them by the same name,
+such as plugin-imessage-photon with the same person named there. Then
+"text me after the call" works without the number ever reaching the
+agent. A name is up to 40 letters, digits, spaces, dots, apostrophes or
+hyphens, with a letter in it, and is one caller's.
 
 ## What Vapi keeps
 

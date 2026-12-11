@@ -205,3 +205,19 @@ test('voiceLayer takes an https url, or http only on this machine, and a model n
     assert.equal(parseVapiConfig(baseConfig({ voiceLayer: { url, model: 'm' } }), secrets()).agents.get('blair').voiceLayer.url, url);
   }
 });
+
+test("allowFrom can name a caller as { name, number }, and a name is one caller's", () => {
+  const blair = parseVapiConfig(baseConfig({ allowFrom: [{ name: ' Dylan ', number: CALLER }, '+15555550142'] }), secrets()).agents.get('blair');
+  assert.deepEqual([...blair.allowFrom], [CALLER, '+15555550142']);
+  assert.deepEqual([...blair.callerNames], [[CALLER, 'Dylan']]);
+  assert.equal(parseVapiConfig(baseConfig(), secrets()).agents.get('blair').callerNames.size, 0);
+  const fails = (allowFrom, pattern) => assert.throws(() => parseVapiConfig(baseConfig({ allowFrom }), secrets()), pattern);
+  fails([{ name: 'Dylan', number: CALLER }, { name: 'dylan', number: '+15555550142' }], /allowFrom gives the name "dylan" to two callers/);
+  fails([{ name: 'Dylan', number: CALLER }, { name: 'Dee', number: CALLER }], /allowFrom names the number ending 0100 both "Dylan" and "Dee"/);
+  for (const name of ['', '   ', '+15555550142', 'me@example.com', '5550142', 'x'.repeat(41), 'Dylan\nsays hi', 7]) {
+    fails([{ name, number: CALLER }], /which is not a name/);
+  }
+  fails([{ name: 'Dylan', number: '555-0100' }], /E\.164/);
+  fails([{ name: 'Dylan' }], /E\.164/);
+  fails([{ name: 'Dylan', number: CALLER, handle: CALLER }], /only a "name" and a "number"/);
+});

@@ -27,7 +27,10 @@ const waitFor = async (check, ms = 3000) => {
   assert.fail('timed out waiting');
 };
 
-/** A gateway that answers every dispatch with `reply(input)` as one turn. */
+/**
+ * A gateway that answers every dispatch with `reply(input)` as one turn:
+ * its `text` as the answer, or `messages` as everything the turn added.
+ */
 const fakeGateway = (reply = (input) => ({ text: `echo: ${input.userMessage}` })) => {
   const dispatched = [];
   const listeners = new Set();
@@ -55,7 +58,10 @@ const fakeGateway = (reply = (input) => ({ text: `echo: ${input.userMessage}` })
       const session = {
         id: input.sessionId,
         status: 'completed',
-        messages: [{ role: 'user', content: input.userMessage, idempotencyKey: input.idempotencyKey }, ...(outcome.text !== undefined ? [{ role: 'assistant', content: outcome.text }] : [])],
+        messages: [
+          { role: 'user', content: input.userMessage, idempotencyKey: input.idempotencyKey },
+          ...(outcome.messages ?? (outcome.text !== undefined ? [{ role: 'assistant', content: outcome.text }] : [])),
+        ],
       };
       finished.set(input.idempotencyKey, session);
       return session;
@@ -290,6 +296,119 @@ test('a later text answered while an earlier one is kept is not answered again a
   await pause(30);
   assert.deepEqual(second.gateway.dispatched.map((input) => input.userMessage), ['first']);
   assert.deepEqual(photon.sent.map((entry) => entry.text), ['echo: second', 'echo: first']);
+});
+
+/** A turn that says something, calls a tool, and answers, the way core's loop records it. */
+const toolTurn = (before, after) => [
+  { role: 'assistant', content: before },
+  { role: 'assistant', content: '', toolCalls: [{ id: 'c1', toolName: 'web.fetch', input: {} }] },
+  { role: 'tool', content: 'ok', toolResult: { callId: 'c1', ok: true, output: 'ok' } },
+  ...(after === undefined ? [] : [{ role: 'assistant', content: after }]),
+];
+
+const toolCalled = (sessionId) => ({ type: 'tool.called', sessionId, call: { id: 'c1', toolName: 'web.fetch', input: {} } });
+
+test('a reply goes out as one text per paragraph, in order, each with its own id', async (t) => {
+  const gateway = fakeGateway(() => ({ text: 'On it.\n\nThe build passed.\n\nWant me to merge it?' }));
+  const { photon } = await setup(t, { gateway });
+  photon.receive({ from: APPROVER, text: 'status?' });
+  await waitFor(() => photon.sent.length === 3);
+  assert.deepEqual(photon.sent.map((entry) => entry.text), ['On it.', 'The build passed.', 'Want me to merge it?']);
+  assert.equal(new Set(photon.sent.map((entry) => entry.clientMessageId)).size, 3);
+  assert.ok(photon.sent.every((entry) => entry.chat === `any;-;${APPROVER}`));
+});
+
+test('words written before a tool call go out when the tool starts, before it finishes', async (t) => {
+  let photon;
+  const gateway = fakeGateway(async (input) => {
+    gateway.emit({ type: 'provider.delta', sessionId: input.sessionId, delta: { type: 'text', text: 'Let me ' } });
+    gateway.emit({ type: 'provider.delta', sessionId: input.sessionId, delta: { type: 'text', text: 'check.' } });
+    gateway.emit({
+      type: 'provider.response',
+      sessionId: input.sessionId,
+      parts: [{ type: 'text', text: 'Let me check.' }, { type: 'tool-call', call: { id: 'c1', toolName: 'web.fetch', input: {} } }],
+    });
+    gateway.emit(toolCalled(input.sessionId));
+    // The tool is still running: the words before it are already out.
+    await waitFor(() => photon.sent.length === 1);
+    gateway.emit({ type: 'tool.completed', sessionId: input.sessionId, result: { callId: 'c1', ok: true, output: 'ok' } });
+    gateway.emit({ type: 'provider.response', sessionId: input.sessionId, parts: [{ type: 'text', text: 'Found it.' }] });
+    return { messages: toolTurn('Let me check.', 'Found it.') };
+  });
+  ({ photon } = await setup(t, { gateway }));
+  photon.receive({ from: APPROVER, text: 'look it up' });
+  await waitFor(() => photon.sent.length === 2);
+  await pause(30);
+  assert.deepEqual(photon.sent.map((entry) => entry.text), ['Let me check.', 'Found it.']);
+  // Typing again while the turn went on after the first text, then off.
+  await waitFor(() => photon.typing.length === 3);
+  assert.deepEqual(photon.typing.map(([, on]) => on), [true, true, false]);
+});
+
+test('a provider that runs its own tool loop: the words streamed before a tool go out at the tool, and the answer after', async (t) => {
+  let photon;
+  const gateway = fakeGateway(async (input) => {
+    gateway.emit({ type: 'provider.delta', sessionId: input.sessionId, delta: { type: 'text', text: 'Checking your calendar.' } });
+    gateway.emit(toolCalled(input.sessionId));
+    await waitFor(() => photon.sent.length === 1);
+    gateway.emit({ type: 'provider.delta', sessionId: input.sessionId, delta: { type: 'text', text: 'You are free at 3.' } });
+    gateway.emit({ type: 'provider.response', sessionId: input.sessionId, parts: [{ type: 'text', text: 'You are free at 3.' }] });
+    // Its transcript keeps the hosted call and the final text, not the words before the call.
+    return { messages: [...toolTurn('').slice(1), { role: 'assistant', content: 'You are free at 3.' }] };
+  });
+  ({ photon } = await setup(t, { gateway }));
+  photon.receive({ from: APPROVER, text: 'am I free?' });
+  await waitFor(() => photon.sent.length === 2);
+  await pause(30);
+  assert.deepEqual(photon.sent.map((entry) => entry.text), ['Checking your calendar.', 'You are free at 3.']);
+});
+
+test('an answer that repeats the words before the last tool call is not texted twice, and words said twice are', async (t) => {
+  const gateway = fakeGateway(async (input) => {
+    if (input.userMessage === 'repeat') {
+      gateway.emit({ type: 'provider.response', sessionId: input.sessionId, parts: [{ type: 'text', text: 'Done.' }, { type: 'tool-call', call: { id: 'c1', toolName: 'web.fetch', input: {} } }] });
+      gateway.emit(toolCalled(input.sessionId));
+      // The last response said nothing, so the turn's reply is the words before the call.
+      return { messages: [...toolTurn('Done.'), { role: 'assistant', content: '' }] };
+    }
+    for (let step = 0; step < 2; step += 1) {
+      gateway.emit({ type: 'provider.response', sessionId: input.sessionId, parts: [{ type: 'text', text: 'Checking.' }, { type: 'tool-call', call: { id: `c${step}`, toolName: 'web.fetch', input: {} } }] });
+      gateway.emit(toolCalled(input.sessionId));
+    }
+    return { messages: [...toolTurn('Checking.'), ...toolTurn('Checking.', 'Both fine.')] };
+  });
+  const { photon } = await setup(t, { gateway });
+  photon.receive({ from: APPROVER, text: 'repeat' });
+  await waitFor(() => photon.sent.length === 1);
+  photon.receive({ from: APPROVER, text: 'twice' });
+  await waitFor(() => photon.sent.length === 4);
+  await pause(30);
+  assert.deepEqual(photon.sent.map((entry) => entry.text), ['Done.', 'Checking.', 'Checking.', 'Both fine.']);
+});
+
+test('a restart between the texts of a reply sends the rest under the same ids: no text twice, none missing', async (t) => {
+  const photon = createFakePhoton();
+  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const gateway = fakeGateway(async (input) => {
+    gateway.emit({ type: 'provider.response', sessionId: input.sessionId, parts: [{ type: 'text', text: 'Let me check.' }, { type: 'tool-call', call: { id: 'c1', toolName: 'web.fetch', input: {} } }] });
+    gateway.emit(toolCalled(input.sessionId));
+    return { messages: toolTurn('Let me check.', 'First part.\n\nSecond part.') };
+  });
+  const first = await setup(t, { photon, directory, gateway });
+  // Photon takes the words before the tool and the answer's first text, then the line drops.
+  photon.failSends((_chat, text) => text === 'Second part.');
+  photon.receive({ from: APPROVER, text: 'look it up' });
+  await waitFor(() => first.logs.some((line) => line.includes('could not send its answer')));
+  assert.deepEqual(photon.sent.map((entry) => entry.text), ['Let me check.', 'First part.']);
+  assert.deepEqual(first.adapter.status().ava[0].kept, [1]);
+  await first.stop();
+  photon.failSends(() => false);
+  const second = await setup(t, { photon, directory, gateway });
+  await waitFor(() => second.adapter.status().ava[0].cursor === 1);
+  assert.deepEqual(photon.sent.map((entry) => entry.text), ['Let me check.', 'First part.', 'Second part.']);
+  // The second delivery found the finished turn instead of running it again.
+  assert.equal(gateway.dispatched.length, 2);
 });
 
 test('strangers, a principal over SMS, and group chats are refused before a turn; under admit anyone a stranger gets an unknown turn', async (t) => {

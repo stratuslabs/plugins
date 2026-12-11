@@ -113,8 +113,14 @@ test('askVoice never throws: an error status, a broken body, an empty line or a 
 });
 
 test('askVoice gives up when the signal it is handed aborts, and when the model takes longer than timeoutMs', async () => {
+  // A real request holds its socket open while it waits; this holds a timer, or an
+  // unref'd timeout alone would let the test process end before it fires (Node 22).
   const hanging = async (url, init) => new Promise((resolve, reject) => {
-    init.signal.addEventListener('abort', () => reject(init.signal.reason));
+    const held = setTimeout(() => {}, 10_000);
+    init.signal.addEventListener('abort', () => {
+      clearTimeout(held);
+      reject(init.signal.reason);
+    });
   });
   const controller = new AbortController();
   const asked = askVoice({ fetch: hanging, voice: VOICE, moment: 'opening', turns: [], signal: controller.signal });

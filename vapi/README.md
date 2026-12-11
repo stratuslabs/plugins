@@ -35,7 +35,9 @@ soul, memory and tools.
   then.
 - The reply streams back as it's written, a sentence at a time. Markdown
   that slips through is read as plain words: a link by its text, an address
-  as "a link", and a code block is left out with a short note.
+  as "a link", and a code block is left out with a short note. A key like
+  `ABC-123` (a ticket id, or a name like GPT-4) is said without its hyphen,
+  so the voice doesn't read it as "minus".
 - While the agent works before saying anything, the caller hears a short
   filler, once per answer. When the agent starts a tool first, the filler
   goes out then and says what's starting: "Checking my notes." for a

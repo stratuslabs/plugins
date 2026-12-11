@@ -69,3 +69,16 @@ test('discard drops what was held and starts a fresh line', () => {
 test('blank text and blank lines say nothing', () => {
   assert.deepEqual(speakAll(['', '\n\n', '   ']), []);
 });
+
+test('a key like a card id or model name is said without its hyphen, so the voice never reads "minus"', () => {
+  assert.equal(
+    spoken(['I moved AGT-461 and `INF-23` to Done. See [STL-12](https://example.com/c/STL-12).']),
+    'I moved AGT 461 and INF 23 to Done. See STL 12.',
+  );
+  assert.equal(spoken(['GPT-4, COVID-19 and SHA-256.']), 'GPT 4, COVID 19 and SHA 256.');
+  assert.equal(spoken(['Moved AGT', '-4', '61 to Done.']), 'Moved AGT 461 to Done.');
+});
+
+test('other hyphens stay: dates, hyphenated words, number ranges and a single capital', () => {
+  assert.equal(spoken(['On 2026-12-11 a well-known X-1 flew 3-4 times.']), 'On 2026-12-11 a well-known X-1 flew 3-4 times.');
+});

@@ -36,6 +36,12 @@
         {
           "name": "imessage-photon"
         }
+      ],
+      "tools": [
+        {
+          "name": "imessage.send_file",
+          "risk": "safe"
+        }
       ]
     },
     "config": {

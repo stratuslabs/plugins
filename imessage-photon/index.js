@@ -1,10 +1,15 @@
 import { CHANNEL, createPhotonAdapter } from './lib/adapter.js';
 import { parsePhotonConfig } from './lib/config.js';
+import { createSendFileTool, SEND_FILE_TOOL } from './lib/send-file.js';
 
 /**
  * @stratusagent/plugin-imessage-photon: text an agent from your phone,
  * on an iMessage line Photon hosts (photon.codes), with no Mac or Apple ID
  * of your own.
+ *
+ * It also offers the tool `imessage.send_file` (lib/send-file.js), which
+ * texts a file from the agent's workspace to one of its principals, from
+ * any conversation.
  *
  * Each agent has its own Photon project, stored as the channel's transport
  * secrets: `stratus channel set imessage-photon --agent <id> projectId
@@ -48,5 +53,10 @@ export const createPlugin = (config = {}, options = {}) => ({
       ...(options.now ? { now: options.now } : {}),
     });
     context.channels.register({ adapter, agents: [...parsed.agents.keys()] });
+    if (context.tools) {
+      context.tools.register(createSendFileTool({ getAdapter: () => adapter, workspaces: context.workspaces }));
+    } else {
+      warn(`imessage-photon: this host hands plugins no tool registry (PluginContext.tools), so ${SEND_FILE_TOOL} isn't offered.`);
+    }
   },
 });

@@ -2,8 +2,9 @@
  * A stand-in Photon line with the parts of the Advanced iMessage SDK's
  * client the channel uses: a numbered, durable event log replayed by
  * `events.catchUp(since)`, live `messages.subscribeEvents()` streams,
- * `messages.sendText` (recording the clientMessageId and dropping a
- * repeat of one, as Photon does), `chats.create` and `chats.setTyping`.
+ * `messages.sendText` and `messages.sendAttachment` (recording the
+ * clientMessageId and dropping a repeat of one, as Photon does),
+ * `attachments.upload`, `chats.create` and `chats.setTyping`.
  *
  * `receive` appends a received message to the log and pushes it to every
  * live stream; `drop` fails the live streams, as a lost connection does;
@@ -116,6 +117,10 @@ export const createFakePhoton = () => {
   const created = [];
   const catchUps = [];
   const seenIds = new Set();
+  const uploads = [];
+  const attachmentSends = [];
+  let failUpload = () => false;
+  let failAttachment = () => false;
   let sequence = 0;
   let guid = 0;
   let offline;
@@ -164,6 +169,34 @@ export const createFakePhoton = () => {
         }
         return { guid: repeat ? 'repeat' : `out-${sent.length}` };
       },
+      sendAttachment: async (chat, attachment, options = {}) => {
+        attachmentSends.push({ chat, attachment, clientMessageId: options.clientMessageId });
+        const upload = uploads.find((entry) => entry.guid === attachment);
+        if (!upload) {
+          throw new Error(`no attachment ${attachment}: test`);
+        }
+        if (failAttachment(chat, upload.fileName) === true) {
+          throw new Error('Photon refused the attachment: test');
+        }
+        const repeat = options.clientMessageId !== undefined && seenIds.has(options.clientMessageId);
+        if (!repeat) {
+          if (options.clientMessageId) {
+            seenIds.add(options.clientMessageId);
+          }
+          sent.push({ chat, fileName: upload.fileName, data: upload.data, clientMessageId: options.clientMessageId });
+        }
+        return { guid: repeat ? 'repeat' : `out-${sent.length}` };
+      },
+    },
+    attachments: {
+      upload: async ({ fileName, data }) => {
+        if (failUpload(fileName) === true) {
+          throw new Error('Photon refused the upload: test');
+        }
+        const guid = `att-${uploads.length + 1}`;
+        uploads.push({ guid, fileName, data: Buffer.from(data) });
+        return { attachment: { guid, fileName, mimeType: 'application/octet-stream', totalBytes: data.length } };
+      },
     },
     chats: {
       create: async ([handle]) => {
@@ -184,6 +217,8 @@ export const createFakePhoton = () => {
     client,
     events,
     sent,
+    uploads,
+    attachmentSends,
     typing,
     created,
     catchUps,
@@ -239,6 +274,12 @@ export const createFakePhoton = () => {
     },
     failSends(check) {
       failSend = check;
+    },
+    failUploads(check) {
+      failUpload = check;
+    },
+    failAttachments(check) {
+      failAttachment = check;
     },
     /** Runs `fn` as the next catch-up starts, before it reads the log: what it adds is in both streams. */
     onNextCatchUp(fn) {

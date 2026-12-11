@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
 
-import { latestTurnReply, turnFailureFor, turnReplyFor } from '@stratusagent/core';
+import { latestTurnReply, turnFailureFor, turnFilesFor, turnReplyFor } from '@stratusagent/core';
 
 import { admit, idempotencyKeyFor, sessionIdFor } from './admission.js';
 import { newCode, outcomeText, parseAnswer, promptText, WRONG_ANSWER_LIMIT } from './approvals.js';
 import { createPhotonAuth } from './cloud.js';
 import { createCursorStore } from './cursor.js';
+import { readOwnFile } from './files.js';
 import { maskHandle, normalizeHandle } from './handles.js';
 import { createLineIntake } from './intake.js';
 import { splitMessages, toPlainText } from './text.js';
@@ -34,6 +36,23 @@ const piecesOf = (text, markdown) => splitMessages(markdown ? toPlainText(text) 
 const clientMessageIdFor = (key) => {
   const hex = createHash('sha256').update(key).digest('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+};
+
+/**
+ * The files a turn's tool results named (`turnFilesFor`), in the order
+ * they were made, each path once, at its last mention: a path named twice
+ * in one turn was written again in between, and only the last version is
+ * still there. Each carries a key from its place in the transcript, which
+ * is the same when the turn is answered again after a restart.
+ */
+const turnFiles = (session, idempotencyKey) => {
+  const counted = new Map();
+  const keyed = turnFilesFor(session, idempotencyKey).map((file) => {
+    const index = counted.get(file.position) ?? 0;
+    counted.set(file.position, index + 1);
+    return { ...file, key: `${idempotencyKey}:file:${file.position}:${index}` };
+  });
+  return keyed.filter((file, index) => !keyed.slice(index + 1).some((later) => later.path === file.path));
 };
 
 /** What the person typed, then a note naming the files the agent can't open on this channel yet. */
@@ -134,6 +153,34 @@ export const createPhotonAdapter = ({
       }
     }
     return true;
+  };
+
+  /**
+   * Sends one file: uploaded to Photon, then sent in the chat under a
+   * client message id from `key`, so a retry, or the same send after a
+   * restart, arrives once. Photon refusing either step is retried, then
+   * thrown, so the caller can say the file didn't go out.
+   */
+  const sendAttachment = async (agentId, client, chatGuid, file, key) => {
+    const retrying = async (call) => {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          return await call();
+        } catch (error) {
+          if (attempt >= sendRetryMs.length || stopping()) {
+            throw error;
+          }
+          warn(`imessage-photon: ${agentId} could not send ${file.name}, retrying: ${error.message}`);
+          await sleepFor(sendRetryMs[attempt], stopController.signal);
+        }
+      }
+    };
+    const uploaded = await retrying(() => client.attachments.upload({ fileName: file.name, data: file.data }));
+    const guid = uploaded?.attachment?.guid;
+    if (typeof guid !== 'string' || guid.length === 0) {
+      throw new Error('Photon took the upload but named no attachment');
+    }
+    await retrying(() => client.messages.sendAttachment(chatGuid, guid, { clientMessageId: clientMessageIdFor(key) }));
   };
 
   /**
@@ -352,6 +399,28 @@ export const createPhotonAdapter = ({
     return true;
   };
 
+  /**
+   * Sends the files a turn's tools made (a tool result's `file` /
+   * `files`) in the chat the turn answers. Each is read as itself and
+   * only if unchanged since its result was recorded (lib/files.js). Returns
+   * what didn't go out, `name: why`, for the person to be told.
+   */
+  const sendTurnFiles = async (agentId, entry, lineEntry, chatGuid, to, session, idempotencyKey) => {
+    const trouble = [];
+    for (const file of turnFiles(session, idempotencyKey)) {
+      const name = path.basename(file.path);
+      try {
+        const read = await readOwnFile(file.path, { producedAt: Date.parse(file.producedAt) });
+        const target = lineEntry ? { client: lineEntry.client, chatGuid } : await chatFor(entry, to);
+        await sendAttachment(agentId, target.client, target.chatGuid, read, file.key);
+      } catch (error) {
+        warn(`imessage-photon: ${agentId} could not send ${name}: ${error.message}`);
+        trouble.push(`${name}: ${error.message}`);
+      }
+    }
+    return trouble;
+  };
+
   const typing = (client, chatGuid, on) => {
     Promise.resolve()
       .then(() => client.chats?.setTyping?.(chatGuid, on))
@@ -469,32 +538,48 @@ export const createPhotonAdapter = ({
       warn(`imessage-photon: ${agentId} could not start a turn: ${failure instanceof Error ? failure.message : String(failure)}`);
       reply = `I couldn't start on that: ${failure instanceof Error ? failure.message : String(failure)}`;
     }
-    if (reply === undefined || reply.trim().length === 0) {
-      return outcome;
-    }
-    if (piecesOf(reply, outcome !== 'kept').length === 0) {
-      // Only formatting, like a lone ---: nothing to text, so answered by
-      // saying nothing, as an empty reply is.
-      log(`imessage-photon: ${agentId}'s answer was empty once formatted for iMessage; nothing sent.`);
-      return outcome;
-    }
-    try {
-      if (outcome === 'kept') {
-        // A note, not the answer: no idempotency key, so the real answer
-        // after the restart isn't taken for a repeat of it.
-        if (lineEntry) {
-          await sendPieces(agentId, lineEntry.client, message.chatGuid, reply, { markdown: false });
-        } else {
-          await deliverTo(agentId, verdict.from, reply, { markdown: false });
-        }
+    // The files the turn's tools made go first: they were made before the
+    // answer, which usually speaks of them.
+    const trouble = session ? await sendTurnFiles(agentId, entry, lineEntry, message.chatGuid, verdict.from, session, idempotencyKey) : [];
+    if (reply !== undefined && reply.trim().length > 0) {
+      if (piecesOf(reply, outcome !== 'kept').length === 0) {
+        // Only formatting, like a lone ---: nothing to text, so answered by
+        // saying nothing, as an empty reply is.
+        log(`imessage-photon: ${agentId}'s answer was empty once formatted for iMessage; nothing sent.`);
       } else {
-        await replyTo(reply);
+        try {
+          if (outcome === 'kept') {
+            // A note, not the answer: no idempotency key, so the real answer
+            // after the restart isn't taken for a repeat of it.
+            if (lineEntry) {
+              await sendPieces(agentId, lineEntry.client, message.chatGuid, reply, { markdown: false });
+            } else {
+              await deliverTo(agentId, verdict.from, reply, { markdown: false });
+            }
+          } else {
+            await replyTo(reply);
+          }
+        } catch (error) {
+          // The turn's reply is in the session; the next start reads this
+          // message again and the gateway hands back the finished turn.
+          warn(`imessage-photon: ${agentId} could not send its answer; it will be sent after the next start: ${error.message}`);
+          return 'kept';
+        }
       }
-    } catch (error) {
-      // The turn's reply is in the session; the next start reads this
-      // message again and the gateway hands back the finished turn.
-      warn(`imessage-photon: ${agentId} could not send its answer; it will be sent after the next start: ${error.message}`);
-      return 'kept';
+    }
+    if (trouble.length > 0) {
+      // Keyed, so the same note after a restart arrives once.
+      const note = `I couldn't send ${trouble.join('; ')}.`;
+      const options = { markdown: false, key: `${idempotencyKey}:files` };
+      try {
+        if (lineEntry) {
+          await sendPieces(agentId, lineEntry.client, message.chatGuid, note, options);
+        } else {
+          await deliverTo(agentId, verdict.from, note, options);
+        }
+      } catch (error) {
+        warn(`imessage-photon: ${agentId} could not say which files didn't go out: ${error.message}`);
+      }
     }
     return outcome;
   };
@@ -627,6 +712,47 @@ export const createPhotonAdapter = ({
           return { channel: handle, ts: String(now()) };
         },
       };
+    },
+    /**
+     * For imessage.send_file: whom a file goes to. `to` when it is one of
+     * the agent's principals. With no one named, the person the
+     * conversation is with, when it is on this channel and they are a
+     * principal, or else the agent's only principal. Anyone else is
+     * refused, approvers who aren't principals included.
+     */
+    fileRecipient({ agentId, to, metadata }) {
+      const entry = running.get(agentId);
+      if (!entry) {
+        throw new Error(`${agentId} is not on iMessage here, so nothing was sent.`);
+      }
+      const { principals } = entry.agent;
+      if (to === undefined || to === null || (typeof to === 'string' && to.trim().length === 0)) {
+        const here = metadata?.channel === CHANNEL ? normalizeHandle(metadata.photonTo) : null;
+        if (here !== null && principals.has(here)) {
+          return here;
+        }
+        if (principals.size === 1) {
+          return [...principals][0];
+        }
+        throw new Error(`Say who to send it to (to): ${agentId} has ${principals.size} principals on iMessage.`);
+      }
+      const handle = normalizeHandle(to);
+      if (handle === null) {
+        throw new Error(`${JSON.stringify(to)} is not an iMessage handle: use an Apple ID email or a phone number like +15551234567.`);
+      }
+      if (!principals.has(handle)) {
+        throw new Error(`${agentId} only sends files to its principals in the imessage-photon plugin config, and ${maskHandle(handle)} isn't one.`);
+      }
+      return handle;
+    },
+    /** For imessage.send_file: `file` ({ name, data }) to `to`, in their direct chat, under `key`. */
+    async sendFile({ agentId, to, file, key }) {
+      const entry = running.get(agentId);
+      if (!entry) {
+        throw new Error(`${agentId} is not on iMessage here`);
+      }
+      const { client, chatGuid } = await chatFor(entry, to);
+      await sendAttachment(agentId, client, chatGuid, file, key);
     },
     /** For doctor and tests: where each agent's lines stand. */
     status: () => Object.fromEntries([...running].map(([agentId, entry]) => [

@@ -35,7 +35,7 @@ const DESCRIPTION = [
  * Photon keeps one copy. Without a call id the key is fresh, and a repeat
  * of the call is a second send.
  */
-const keyFor = (session, callId) => {
+export const keyFor = (session, callId) => {
   if (typeof callId !== 'string' || callId.length === 0) {
     return `tool:${randomUUID()}`;
   }

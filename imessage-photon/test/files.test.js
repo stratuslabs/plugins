@@ -353,7 +353,7 @@ test('imessage.send_file defaults to the only principal', async (t) => {
   assert.equal(photon.sent[0].chat, `any;-;${APPROVER}`);
 });
 
-test('the plugin registers imessage.send_file as the manifest declares it', async (t) => {
+test('the plugin registers imessage.send_file, imessage.tapback and imessage.sticker as the manifest declares them', async (t) => {
   const dir = tempDir(t);
   const tools = [];
   const plugin = createPlugin({ approvers: [APPROVER] }, { connect: async () => createFakePhoton().client, fetch: fakeTokenFetch().fetch });
@@ -366,7 +366,12 @@ test('the plugin registers imessage.send_file as the manifest declares it', asyn
     workspaces: { forAgent: (agentId) => path.join(dir, agentId) },
     stateDirectory: { prepare: () => dir },
   });
-  assert.deepEqual(tools.map((tool) => [tool.name, tool.risk]), [[SEND_FILE_TOOL, 'safe']]);
+  const registered = tools.map((tool) => ({ name: tool.name, risk: tool.risk }));
+  assert.deepEqual(registered, [
+    { name: SEND_FILE_TOOL, risk: 'safe' },
+    { name: 'imessage.tapback', risk: 'safe' },
+    { name: 'imessage.sticker', risk: 'safe' },
+  ]);
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.deepEqual(manifest.stratus.contributes.tools, [{ name: SEND_FILE_TOOL, risk: 'safe' }]);
+  assert.deepEqual(manifest.stratus.contributes.tools, registered);
 });

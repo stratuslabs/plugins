@@ -72,12 +72,18 @@ export const postLlm = (port, body, options = {}) => {
   return post(port, '/vapi/llm/chat/completions', body, key === undefined ? {} : { authorization: `Bearer ${key}` });
 };
 
-/** The text an SSE chat-completions answer streamed, joined. */
-export const spokenText = (sse) => sse
+/** Each piece of text an SSE chat-completions answer streamed, in order. */
+export const pieces = (sse) => sse
   .split('\n')
   .filter((line) => line.startsWith('data: ') && line !== 'data: [DONE]')
   .map((line) => JSON.parse(line.slice('data: '.length)).choices?.[0]?.delta?.content ?? '')
-  .join('');
+  .filter((piece) => piece.length > 0);
+
+/** Vapi's pattern for its flush token, which it acts on and never speaks. */
+const FLUSH_TOKEN = /<\s*flush\s*\/?>|<\s*\/\s*flush\s*>/gi;
+
+/** The text an SSE chat-completions answer streamed, joined, as Vapi speaks it: without flush tokens. */
+export const spokenText = (sse) => pieces(sse).join('').replace(FLUSH_TOKEN, '');
 
 /** Waits for pending timers and I/O to run. */
 export const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));

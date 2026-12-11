@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isVapiControlUrl, sayOnCall } from './control.js';
-import { openReply } from './speech.js';
+import { openReply, QUIET_MS } from './speech.js';
 import { createSpeakable } from './speakable.js';
 import { isStopPhrase } from './stop.js';
 import { turnFailureFor, turnKeyFor, turnReplyFor } from './turns.js';
@@ -137,7 +137,7 @@ const timingLine = (call, hold, ending, at) => {
   ].join(' ') + '.';
 };
 
-export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, callLimit = CALL_LIMIT, now = Date.now }) => {
+export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, callLimit = CALL_LIMIT, now = Date.now, quietMs = QUIET_MS }) => {
   const calls = new Map(); // sessionId -> call state
   const saying = new Set();
   let stopped = false;
@@ -276,7 +276,9 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     if (call.hold) {
       release(call, call.hold, 'replaced by a newer request');
     }
-    const hold = { reply: openReply(response, { stream }), stream };
+    // Vapi reads the flush token out when its chunking is off, so only ask for flushes when it's on (its default).
+    const flushes = call.agent.voice?.chunkPlan?.enabled !== false;
+    const hold = { reply: openReply(response, { stream, flushes, quietMs }), stream };
     if (waits) {
       hold.timing = { received, filler: undefined, first: undefined, sentences: 0 };
     }
@@ -298,7 +300,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     if (waits) {
       if (stream && call.agent.fillerAfterSeconds > 0) {
         hold.filler = setTimeout(() => {
-          if (call.hold === hold && !hold.reply.spoke && hold.reply.write(FILLER) && hold.timing) hold.timing.filler = now();
+          if (call.hold === hold && !hold.reply.spoke && hold.reply.write(FILLER, { flush: true }) && hold.timing) hold.timing.filler = now();
         }, call.agent.fillerAfterSeconds * 1000);
       }
       armHandoff(call, hold);

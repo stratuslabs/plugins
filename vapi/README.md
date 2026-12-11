@@ -6,10 +6,11 @@ the number, speech-to-text, turn-taking and text-to-speech. With a
 every caller turn comes to this plugin, so the agent answers with its own
 soul, memory and tools.
 
-> **Status: not yet tried on a real Vapi number.** Calls are checked, the
-> agent talks on them, and it posts a summary afterward. Everything here is
-> tested against payloads written from Vapi's documentation, not recorded
-> from a live call.
+> **Status: early.** 0.1.0 has taken real calls on a Vapi number through a
+> Cloudflare Tunnel: the allowlist, passcode, talking and the summary
+> afterward all worked, and 0.2.0's fixes come from those calls. The tests
+> still use payloads written from Vapi's documentation, not recorded from a
+> live call.
 
 ## How a call is checked
 

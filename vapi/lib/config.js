@@ -22,7 +22,7 @@
  *       startSpeakingPlan?, stopSpeakingPlan?, // Vapi's turn-taking plans, passed as given
  *       maxDurationSeconds?: 3600,
  *       timeoutSeconds?: 20,                   // how long Vapi waits for a first token
- *       fillerAfterSeconds?: 3,                // silence before "One moment." (0: never)
+ *       fillerAfterSeconds?: 3,                // silence before "Give me a sec." (0: no filler, a tool's included)
  *       handOffAfterSeconds?: 12,              // silence before the turn goes on without the caller waiting
  *       vapiLogs?: false,                      // keep Vapi's call logs and transcript
  *       summaryTo?: { channel: 'slack', to: 'C…', thread?: '…' },  // where the agent posts a summary after the call

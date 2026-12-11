@@ -84,7 +84,7 @@ export const createPhotonAdapter = ({
   retryMs,
   random,
 }) => {
-  // agentId -> { agent, lines: Map(lineKey -> { line, client, intake }), chats: Map(handle -> { line, chatGuid }) }
+  // agentId -> { agent, lines: Map(lineKey -> { line, client, intake }), chats: routes (handle -> { line, chatGuid }), kept across restarts }
   const running = new Map();
   // requestId -> an approval request put to approvers by text, while it is pending.
   const asks = new Map();
@@ -326,10 +326,12 @@ export const createPhotonAdapter = ({
    * "stop" from an approver over iMessage, while a turn runs in their
    * conversation: ends it, including a turn the host recovered after a
    * restart that no adapter started. With nothing running it is an
-   * ordinary message. Only an approver, since a stop throws away work.
+   * ordinary message. Only an approver, since a stop throws away work, and
+   * only in a direct chat: their session is the direct one, so a "stop" said
+   * in a group must not end it.
    */
   const stopRequest = (agentId, agent, message) => {
-    if (!/^\s*stop[\s.!]*$/i.test(message.text) || message.service !== 'iMessage') {
+    if (!/^\s*stop[\s.!]*$/i.test(message.text) || message.service !== 'iMessage' || message.group) {
       return false;
     }
     const from = normalizeHandle(message.from);
@@ -499,6 +501,32 @@ export const createPhotonAdapter = ({
     return outcome;
   };
 
+  /**
+   * Where each person was last texted from, kept in the agent's record so a
+   * restart doesn't lose it: a shared-pool line can't open a chat, so
+   * without it `message.send` and approval texts would fail until the
+   * person texted again. Written only when a route changes.
+   */
+  const routesFor = (agentId, record) => {
+    const chats = new Map(Object.entries(record.chats ?? {}));
+    return {
+      get: (handle) => chats.get(handle),
+      set: (handle, route) => {
+        const known = chats.get(handle);
+        if (known?.line === route.line && known?.chatGuid === route.chatGuid) {
+          return;
+        }
+        chats.set(handle, route);
+        record.chats = Object.fromEntries(chats);
+        try {
+          store.save(agentId, record);
+        } catch (error) {
+          warn(`imessage-photon: ${agentId} could not save where to text ${maskHandle(handle)}; it is kept until the next restart: ${error.message}`);
+        }
+      },
+    };
+  };
+
   const positionFor = (agentId, record, lineKey) => ({
     get: () => record.lines[lineKey],
     set: (value) => {
@@ -547,7 +575,7 @@ export const createPhotonAdapter = ({
       warn(`imessage-photon: ${agentId}'s Photon project has no iMessage line yet. Add one at app.photon.codes, then restart the daemon.`);
       return;
     }
-    const entry = { agent, lines: new Map(), chats: new Map() };
+    const entry = { agent, lines: new Map(), chats: routesFor(agentId, record) };
     running.set(agentId, entry);
     for (const line of lines) {
       let client;

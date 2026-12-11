@@ -144,7 +144,7 @@ test('a text sent while the daemon was down is answered at the next start, and n
   assert.deepEqual(photon.sent.map((entry) => entry.text), ['echo: one', 'echo: two, while you were down']);
   assert.equal(photon.catchUps.at(-1), 2);
   const stored = JSON.parse(readFileSync(path.join(directory, 'state', 'ava.json'), 'utf8'));
-  assert.deepEqual(stored, { version: 1, lines: { shared: { cursor: 3, settled: [] } } });
+  assert.deepEqual(stored, { version: 1, lines: { shared: { cursor: 3, settled: [] } }, chats: { [APPROVER]: { line: 'shared', chatGuid: `any;-;${APPROVER}` } } });
   assert.equal(statSync(path.join(directory, 'state', 'ava.json')).mode & 0o777, 0o600);
 });
 
@@ -418,6 +418,46 @@ test('"stop" from an approver ends the turn running in their conversation', asyn
   assert.equal(photon.sent[0].text, 'Stopped.');
   assert.equal(gateway.dispatched.length, 1);
   release?.({ text: 'late' });
+});
+
+test('"stop" in a group chat does not end the turn running in the approver\'s own conversation', async (t) => {
+  let release;
+  let aborted = false;
+  const gateway = fakeGateway((input) => new Promise((resolve) => {
+    release = resolve;
+    input.signal.addEventListener('abort', () => {
+      aborted = true;
+      resolve({ text: 'cut short' });
+    }, { once: true });
+  }));
+  const { photon, logs } = await setup(t, { gateway });
+  photon.receive({ from: APPROVER, text: 'do the long thing' });
+  await waitFor(() => gateway.dispatched.length === 1);
+  photon.receive({ from: APPROVER, text: 'stop', chat: 'any;+;group-1' });
+  await waitFor(() => logs.some((line) => line.includes('group chat')));
+  assert.equal(aborted, false);
+  release({ text: 'done' });
+  await waitFor(() => photon.sent.length === 1);
+  assert.deepEqual(photon.sent.map((entry) => [entry.chat, entry.text]), [[`any;-;${APPROVER}`, 'done']]);
+});
+
+test('after a restart, message.send reaches someone in the chat they last texted from, without opening one', async (t) => {
+  const photon = createFakePhoton();
+  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const chat = `iMessage;-;${APPROVER}`;
+  const first = await setup(t, { photon, directory });
+  photon.receive({ from: APPROVER, text: 'hi', chat });
+  await waitFor(() => photon.sent.length === 1);
+  await waitFor(() => first.adapter.status().ava[0].cursor === 1);
+  await first.stop();
+
+  const second = await setup(t, { photon, directory });
+  const target = await second.adapter.resolveOutbound({ agentId: 'ava', to: APPROVER });
+  await target.post('texting you first');
+  // A shared-pool line can't open a chat, so the stored one is used.
+  assert.deepEqual(photon.created, []);
+  assert.deepEqual(photon.sent.map((entry) => [entry.chat, entry.text]), [[chat, 'echo: hi'], [chat, 'texting you first']]);
 });
 
 test('message.send reaches principals and approvers only', async (t) => {

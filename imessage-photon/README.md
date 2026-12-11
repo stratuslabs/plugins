@@ -37,7 +37,8 @@ over gRPC.
   skips texts older than `replayCapHours` (default 24) and logs them.
 - **`message.send` and schedules.** The agent can text its principals and
   approvers first, and nobody else. On a shared-pool line the person has
-  to have texted the agent first.
+  to have texted the agent once; the chat they used is remembered across
+  restarts.
 - **Files.** The agent is told the name and type of each photo or file it
   was sent. It can't open them yet.
 

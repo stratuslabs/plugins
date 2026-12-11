@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isVapiControlUrl, sayOnCall } from './control.js';
+import { FILLER, toolFiller } from './fillers.js';
 import { openReply, QUIET_MS } from './speech.js';
 import { createSpeakable } from './speakable.js';
 import { isStopPhrase } from './stop.js';
@@ -27,8 +28,11 @@ import { turnFailureFor, turnKeyFor, turnReplyFor } from './turns.js';
  *
  * A request that holds the line hears a filler after `fillerAfterSeconds`
  * of silence and hands off after `handOffAfterSeconds` without a word from
- * the agent, so Vapi never times out waiting. A turn that is only a stop
- * phrase aborts the session's turns and tasks instead of being dispatched.
+ * the agent, so Vapi never times out waiting. When the agent starts a tool
+ * on the call's session before saying anything, the filler goes out then,
+ * saying what's starting (`toolFiller`); a request hears one filler at
+ * most. A turn that is only a stop phrase aborts the session's turns and
+ * tasks instead of being dispatched.
  * No approval can be given on a call: one asked from a call's session is
  * denied as undeliverable.
  *
@@ -50,7 +54,7 @@ import { turnFailureFor, turnKeyFor, turnReplyFor } from './turns.js';
  * sentences it carried. Never the words, never the caller's number.
  */
 
-export const FILLER = 'One moment.';
+export { FILLER };
 export const HANDOFF = "I'm working on that and I'll tell you when it's done.";
 export const STOPPED = "Okay, I've stopped.";
 export const NOTHING_TO_STOP = 'Okay.';
@@ -308,6 +312,27 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     return hold;
   };
 
+  /**
+   * The agent starts a tool before saying anything to the request holding
+   * the line: the caller hears what's starting now, rather than the plain
+   * filler when the timer runs out. A request hears one filler at most, and
+   * none once the agent has said something; a tool in another session (a
+   * background task's) leaves the wait to the timer.
+   *
+   * A tool call also ends the words before it. A provider that runs its own
+   * tool loop sends no model response in between, so what the agent said
+   * is said first, even a sentence it left unfinished.
+   */
+  const toolStarted = (call, toolCall) => {
+    deliver(call, call.speech.flush());
+    const hold = call.hold;
+    if (!hold?.stream || hold.timing === undefined || hold.reply.spoke || !(call.agent.fillerAfterSeconds > 0) || call.hangingUp !== undefined) return;
+    const filler = toolFiller(toolCall);
+    if (filler === undefined || !hold.reply.write(filler, { flush: true })) return;
+    clearTimeout(hold.filler);
+    hold.timing.filler = now();
+  };
+
   const stopCall = (call, response, stream) => {
     const reason = 'Stopped by the caller on the phone.';
     const turns = gateway.abortTurns?.(call.sessionId, reason) ?? 0;
@@ -479,6 +504,9 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         }
         deliver(call, call.speech.flush());
         call.streamed = false;
+        return;
+      case 'tool.called':
+        toolStarted(call, event.call);
         return;
       case 'session.completed':
       case 'session.failed':

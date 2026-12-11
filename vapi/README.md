@@ -35,16 +35,25 @@ soul, memory and tools.
 - The reply streams back as it's written, a sentence at a time. Markdown
   that slips through is read as plain words: a link by its text, an address
   as "a link", and a code block is left out with a short note.
-- After `fillerAfterSeconds` with nothing said, the caller hears "One
-  moment." After `handOffAfterSeconds` without a word from the agent, the
-  caller hears that it's still working, and the turn goes on. What it says
-  after that is spoken through the call's control URL when it ends. The
-  result of a background task the agent started on the call reaches the
-  call the same way.
+- While the agent works before saying anything, the caller hears a short
+  filler, once per answer. When the agent starts a tool first, the filler
+  goes out then and says what's starting: "Checking my notes." for a
+  memory lookup (`memory.recall`), "Looking that up." for `web.*`,
+  "Checking Slack." for a Slack `message.read` ("Checking messages." for
+  another channel's), and "Give me a sec." for anything else. Hanging up
+  gets none. With no tool started, the caller hears "Give me a sec." after
+  `fillerAfterSeconds` of silence. A background task's tools run in
+  another session, so they don't choose the words. Once the agent has said
+  something, there's no filler.
+- After `handOffAfterSeconds` without a word from the agent, the caller
+  hears that it's still working, and the turn goes on. What it says after
+  that is spoken through the call's control URL when it ends. The result
+  of a background task the agent started on the call reaches the call the
+  same way.
 - Vapi can hold streamed text back until more of it comes, so a short
   sentence before a wait would only be heard with what follows. The plugin
   sends Vapi's [flush token](https://docs.vapi.ai/assistants/flush-syntax)
-  right after "One moment.", and after anything else the agent says once
+  right after a filler, and after anything else the agent says once
   it goes quiet for half a second (a tool running, say), so Vapi speaks
   what it has. Vapi doesn't speak the token itself, unless
   `voice.chunkPlan.enabled` is `false`: with that set, the plugin sends
@@ -154,7 +163,7 @@ default, it isn't merged). `listen` and `publicUrl` are for the whole plugin.
 | `agents.<id>.startSpeakingPlan`, `stopSpeakingPlan` | Vapi's | When the agent may start talking after the caller stops, and what makes it stop when the caller talks over it. Passed to Vapi as given |
 | `agents.<id>.maxDurationSeconds` | `3600` | Vapi ends the call after this |
 | `agents.<id>.timeoutSeconds` | `20` | How long Vapi waits for the first words of an answer |
-| `agents.<id>.fillerAfterSeconds` | `3` | Silence before the caller hears "One moment." `0` for never |
+| `agents.<id>.fillerAfterSeconds` | `3` | Silence before the caller hears "Give me a sec." when no tool has started. `0` for no filler at all, a tool's included |
 | `agents.<id>.handOffAfterSeconds` | `12` | Silence before the turn goes on without the caller waiting. Less than `timeoutSeconds` |
 | `agents.<id>.vapiLogs` | `false` | Keep Vapi's call logs and transcript. Off by default: the agent's session is the record |
 | `agents.<id>.summaryTo` | none | Where the agent posts a summary after each call: `channel`, `to` and, optionally, `thread`, as `message.send` takes them. Without it there's no summary |

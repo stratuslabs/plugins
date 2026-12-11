@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parseVapiConfig } from '../lib/config.js';
 import { baseConfig, CALLER, PHONE_NUMBER_ID, SECRETS } from './helpers.js';
@@ -220,4 +221,12 @@ test("allowFrom can name a caller as { name, number }, and a name is one caller'
   fails([{ name: 'Dylan', number: '555-0100' }], /E\.164/);
   fails([{ name: 'Dylan' }], /E\.164/);
   fails([{ name: 'Dylan', number: CALLER, handle: CALLER }], /only a "name" and a "number"/);
+});
+
+test("the manifest's schema lets the host accept a named caller, so the parser gets to check it", () => {
+  const items = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).stratus.config.properties.allowFrom.items;
+  assert.deepEqual(items.type, ['string', 'object']);
+  assert.deepEqual(Object.keys(items.properties), ['name', 'number']);
+  assert.deepEqual(items.required, ['name', 'number']);
+  assert.equal(items.additionalProperties, false);
 });

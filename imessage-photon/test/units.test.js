@@ -62,6 +62,8 @@ test('messageOf: own messages, reactions, empty ones and other events carry noth
   assert.equal(messageOf({ ...base, message: { ...base.message, isFromMe: true } }), undefined);
   assert.equal(messageOf({ ...base, message: { ...base.message, reaction: { kind: 'love' } } }), undefined);
   assert.equal(messageOf({ ...base, message: { ...base.message, content: { text: '  ', attachments: [{ isHidden: true }] } } }), undefined);
+  const sticker = { guid: 's', fileName: 'sticker.png', mimeType: 'image/png', isHidden: false, isSticker: true };
+  assert.deepEqual(messageOf({ ...base, message: { ...base.message, content: { text: '', attachments: [sticker] } } }).attachments, [sticker]);
   assert.equal(messageOf({ type: 'message.read', sequence: 5 }), undefined);
   assert.equal(messageOf({ ...base, message: { ...base.message, sender: undefined } }).service, 'unknown');
 });

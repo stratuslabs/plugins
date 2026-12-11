@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { createPlugin } from '../index.js';
 import { createPhotonAdapter } from '../lib/adapter.js';
 import { parsePhotonConfig } from '../lib/config.js';
-import { createFakePhoton, fakeTokenFetch } from './fake-photon.js';
+import { createFakePhoton, fakeTokenFetch, pngBytes } from './fake-photon.js';
 
 const PROJECT = '0b5c2a52-7a7e-4c1f-9b3e-2f1d6e8a9c10';
 const APPROVER = '+15551234821';
@@ -72,7 +72,7 @@ const fakeGateway = (reply = (input) => ({ text: `echo: ${input.userMessage}` })
 
 const CONFIG = { approvers: [APPROVER], principals: [APPROVER, PRINCIPAL] };
 
-const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), directory, config = CONFIG, now, retryMs = [5], tokens = fakeTokenFetch() } = {}) => {
+const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), directory, config = CONFIG, now, retryMs = [5], tokens = fakeTokenFetch(), convertImage = null } = {}) => {
   const dir = directory ?? mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
   if (!directory) {
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -93,6 +93,7 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
     sendRetryMs: [1],
     startRetryMs: [5],
     retryMs,
+    convertImage,
     ...(now ? { now } : {}),
   });
   await adapter.start(gateway);
@@ -489,11 +490,115 @@ test('strangers, a principal over SMS, and group chats are refused before a turn
   assert.deepEqual(open.gateway.dispatched[0].metadata.conversation, { kind: 'direct' });
 });
 
-test('a file is named to the agent, not opened', async (t) => {
+test('a photo texted to the agent reaches its turn as an image, a text file is read into the message, and anything else is named with why', async (t) => {
   const { photon, gateway } = await setup(t);
-  photon.receive({ from: APPROVER, text: 'look', attachments: [{ fileName: 'IMG_1.HEIC', mimeType: 'image/heic', isHidden: false, isSticker: false }] });
-  await waitFor(() => gateway.dispatched.length === 1);
-  assert.equal(gateway.dispatched[0].userMessage, "look\n\n[They also sent a file this channel can't open yet: IMG_1.HEIC (image/heic).]");
+  const png = pngBytes(4, 3);
+  photon.receive({
+    from: APPROVER,
+    text: 'look',
+    attachments: [
+      photon.file('p', { bytes: png, fileName: 'IMG_1.PNG', mimeType: 'image/png' }),
+      photon.file('n', { bytes: Buffer.from('ship it\n'), fileName: 'notes.txt', mimeType: 'text/plain' }),
+      photon.file('d', { bytes: Buffer.from('%PDF'), fileName: 'deck.pdf', mimeType: 'application/pdf' }),
+    ],
+  });
+  await waitFor(() => photon.sent.length === 1);
+  const input = gateway.dispatched[0];
+  assert.deepEqual(input.images, [{ mediaType: 'image/png', data: png.toString('base64'), name: 'IMG_1.PNG' }]);
+  assert.equal(input.userMessage, 'look\n[Attached: notes.txt. Its contents follow.]\nship it\n[End of notes.txt]\n[Attached, name only: deck.pdf (not a kind of file that can be read here). You have only the names, so say so rather than guessing at what is in them.]');
+  assert.equal(input.metadata.senderTrust, 'user');
+});
+
+test('a photo alone is a question, a sticker alone is said to be one, and a text with no files carries no images', async (t) => {
+  const { photon, gateway } = await setup(t);
+  photon.receive({ from: APPROVER, text: '', attachments: [photon.file('p', { bytes: pngBytes(), fileName: 'IMG_2.PNG', mimeType: 'image/png' })] });
+  photon.receive({ from: APPROVER, text: '', attachments: [photon.file('s', { bytes: pngBytes(), fileName: 'sticker.png', mimeType: 'image/png', isSticker: true })] });
+  photon.receive({ from: APPROVER, text: 'plain' });
+  await waitFor(() => photon.sent.length === 3);
+  assert.deepEqual(gateway.dispatched.map((input) => [input.userMessage, input.images?.length]), [
+    ['', 1],
+    ['[They sent a sticker. It is attached as an image.]', 1],
+    ['plain', undefined],
+  ]);
+});
+
+test('an iPhone photo in HEIC is converted when the host can, and named as unconvertible when it cannot', async (t) => {
+  const jpeg = readFileSync(new URL('./fixtures/tiny.jpg', import.meta.url));
+  const converting = await setup(t, { convertImage: async () => jpeg });
+  converting.photon.receive({ from: APPROVER, text: 'what is this', attachments: [converting.photon.file('h', { bytes: Buffer.from('heic'), fileName: 'IMG_3.HEIC', mimeType: 'image/heic' })] });
+  await waitFor(() => converting.photon.sent.length === 1);
+  assert.deepEqual(converting.gateway.dispatched[0].images, [{ mediaType: 'image/jpeg', data: jpeg.toString('base64'), name: 'IMG_3.HEIC' }]);
+  assert.equal(converting.gateway.dispatched[0].userMessage, 'what is this');
+
+  const plain = await setup(t);
+  plain.photon.receive({ from: APPROVER, text: 'and this', attachments: [plain.photon.file('h', { bytes: Buffer.from('heic'), fileName: 'IMG_4.HEIC', mimeType: 'image/heic' })] });
+  await waitFor(() => plain.photon.sent.length === 1);
+  assert.equal(plain.gateway.dispatched[0].images, undefined);
+  assert.match(plain.gateway.dispatched[0].userMessage, /^and this\n\[Attached, name only: IMG_4\.HEIC \(an iPhone photo format this host can't convert\)/);
+});
+
+test('a text sent after one whose file is still downloading waits for it: the turns start in the order they were sent', async (t) => {
+  const { photon, gateway } = await setup(t);
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  photon.receive({ from: APPROVER, text: 'first, with a file', attachments: [photon.file('slow', { bytes: Buffer.from('slow\n'), fileName: 'slow.txt', mimeType: 'text/plain', gate })] });
+  photon.receive({ from: APPROVER, text: 'second' });
+  await pause(50);
+  assert.equal(gateway.dispatched.length, 0);
+  // Picked up all the same: read, and typing, while the file comes down.
+  assert.equal(photon.read.length, 2);
+  release();
+  await waitFor(() => photon.sent.length === 2);
+  assert.deepEqual(gateway.dispatched.map((input) => input.userMessage.split('\n')[0]), ['first, with a file', 'second']);
+});
+
+test('a text with a photo sent while the daemon was down reaches the turn with its photo at the next start', async (t) => {
+  const photon = createFakePhoton();
+  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const first = await setup(t, { photon, directory });
+  await first.stop();
+  const png = pngBytes(5, 5);
+  photon.receive({ from: APPROVER, text: 'sent while you were down', attachments: [photon.file('p', { bytes: png, fileName: 'IMG_5.PNG', mimeType: 'image/png' })] });
+  const second = await setup(t, { photon, directory });
+  await waitFor(() => photon.sent.length === 1);
+  assert.equal(second.gateway.dispatched[0].userMessage, 'sent while you were down');
+  assert.deepEqual(second.gateway.dispatched[0].images, [{ mediaType: 'image/png', data: png.toString('base64'), name: 'IMG_5.PNG' }]);
+});
+
+test('a text whose file is downloading when the daemon stops is kept, and answered with its file after the restart', async (t) => {
+  const photon = createFakePhoton();
+  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const first = await setup(t, { photon, directory });
+  const attachment = photon.file('slow', { bytes: Buffer.from('notes\n'), fileName: 'n.txt', mimeType: 'text/plain', gate });
+  photon.receive({ from: APPROVER, text: 'read this', attachments: [attachment] });
+  await waitFor(() => photon.downloads.length === 1);
+  await first.stop();
+  assert.equal(first.gateway.dispatched.length, 0);
+  assert.equal(photon.sent.length, 0);
+  assert.equal(photon.downloads[0].closed, true);
+  release();
+  const second = await setup(t, { photon, directory });
+  await waitFor(() => photon.sent.length === 1);
+  assert.equal(second.gateway.dispatched[0].userMessage, 'read this\n[Attached: n.txt. Its contents follow.]\nnotes\n[End of n.txt]');
+});
+
+test('"stop" while a file is downloading ends it there: no turn starts, and the approver is told it stopped', async (t) => {
+  const { photon, gateway } = await setup(t);
+  photon.receive({ from: APPROVER, text: 'read this', attachments: [photon.file('slow', { fileName: 'n.txt', mimeType: 'text/plain', gate: new Promise(() => {}) })] });
+  await waitFor(() => photon.downloads.length === 1);
+  photon.receive({ from: APPROVER, text: 'stop' });
+  await waitFor(() => photon.sent.length === 1);
+  assert.equal(photon.sent[0].text, 'Stopped.');
+  assert.equal(gateway.dispatched.length, 0);
+  assert.equal(photon.downloads[0].closed, true);
 });
 
 test('approvals go to the approver by text with a code, and Y CODE allows', async (t) => {

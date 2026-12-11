@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { turnFailureFor } from '@stratusagent/core';
 
 import { admit, idempotencyKeyFor, sessionIdFor } from './admission.js';
+import { defaultConvertImage, readAttachments, userMessageFor } from './attachments.js';
 import { newCode, outcomeText, parseAnswer, promptText, WRONG_ANSWER_LIMIT } from './approvals.js';
 import { createPhotonAuth } from './cloud.js';
 import { createCursorStore } from './cursor.js';
@@ -62,15 +63,8 @@ const clientMessageIdFor = (key) => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 };
 
-/** What the person typed, then a note naming the files the agent can't open on this channel yet. */
-const userMessageFor = (message) => {
-  if (message.attachments.length === 0) {
-    return message.text;
-  }
-  const names = message.attachments.map((file) => `${file.fileName || 'a file'} (${file.mimeType || 'unknown type'})`).join(', ');
-  const note = `[They also sent ${message.attachments.length === 1 ? 'a file' : `${message.attachments.length} files`} this channel can't open yet: ${names}.]`;
-  return message.text.trim().length > 0 ? `${message.text}\n\n${note}` : note;
-};
+/** A text with no files: nothing to read before its turn. */
+const NO_FILES = Object.freeze({ images: [], texts: [], unread: [], stickers: 0 });
 
 /**
  * The default connection to one Photon line: Photon's Advanced iMessage
@@ -109,6 +103,7 @@ export const createPhotonAdapter = ({
   startRetryMs = START_RETRY_MS,
   retryMs,
   random,
+  convertImage = defaultConvertImage,
 }) => {
   // agentId -> { agent, lines: Map(lineKey -> { line, client, intake }), chats: routes (handle -> { line, chatGuid }), kept across restarts }
   const running = new Map();
@@ -119,6 +114,10 @@ export const createPhotonAdapter = ({
   // sessionId -> the speakers of turns this adapter dispatched there, oldest first.
   const speaking = new Map();
   const toldStopped = new WeakSet();
+  // sessionId -> the newest text there still to reach the gateway: a text
+  // waits for the one before it, so turns start in the order texts came in
+  // even while one's files are downloading.
+  const handing = new Map();
   const stopController = new AbortController();
   const starting = new Set();
   let host;
@@ -550,8 +549,39 @@ export const createPhotonAdapter = ({
     return 'settled';
   };
 
-  // Everything up to gateway.dispatch runs synchronously, so messages reach
-  // the gateway in the order intake hands them over.
+  /**
+   * A text's place in its conversation's line to the gateway: `before`
+   * settles once the text ahead of it has been handed over (undefined when
+   * none is waiting), and `handed()` lets the next one go.
+   */
+  const inOrder = (sessionId) => {
+    const before = handing.get(sessionId);
+    let release;
+    const handed = new Promise((resolve) => {
+      release = resolve;
+    });
+    const tail = (before ?? Promise.resolve()).then(() => handed);
+    handing.set(sessionId, tail);
+    let done = false;
+    return {
+      before,
+      handed: () => {
+        if (done) {
+          return;
+        }
+        done = true;
+        release();
+        if (handing.get(sessionId) === tail) {
+          handing.delete(sessionId);
+        }
+      },
+    };
+  };
+
+  // A text with no files and none ahead of it waiting reaches
+  // gateway.dispatch synchronously, so texts reach the gateway in the order
+  // intake hands them over; one with files, or behind one, waits its turn
+  // (inOrder).
   const answer = async (gateway, agentId, entry, message) => {
     const { agent } = entry;
     const lineEntry = entry.lines.get(message.line);
@@ -622,25 +652,47 @@ export const createPhotonAdapter = ({
       markRead(lineEntry.client, message.chatGuid);
       typing(lineEntry.client, message.chatGuid, true);
     }
+    const place = inOrder(sessionId);
+    let held = false;
     try {
-      session = await gateway.dispatch({
-        sessionId,
-        agentId,
-        userMessage: userMessageFor(message),
-        metadata,
-        turnId: speaker.turnId,
-        signal: controller.signal,
-        idempotencyKey,
-        onRepeat: (kind) => {
-          repeat = kind;
-        },
-        onAbsorbed: () => {
-          absorbed = true;
-        },
-      });
+      let files = NO_FILES;
+      if (place.before || message.attachments.length > 0) {
+        await place.before;
+        // Read only once admitted: nothing is downloaded for a text the
+        // agent won't answer. "stop" or the daemon stopping ends it.
+        files = await readAttachments(lineEntry?.client, message.attachments, {
+          convertImage: convertImage ?? undefined,
+          signal: AbortSignal.any([stopController.signal, controller.signal]),
+          warn,
+        });
+      }
+      if (stopping() && !controller.signal.aborted) {
+        // Stopped before its turn could start: read again, whole, at the next start.
+        held = true;
+      } else if (!controller.signal.aborted) {
+        const dispatched = gateway.dispatch({
+          sessionId,
+          agentId,
+          userMessage: userMessageFor(message.text, files),
+          ...(files.images.length > 0 ? { images: files.images } : {}),
+          metadata,
+          turnId: speaker.turnId,
+          signal: controller.signal,
+          idempotencyKey,
+          onRepeat: (kind) => {
+            repeat = kind;
+          },
+          onAbsorbed: () => {
+            absorbed = true;
+          },
+        });
+        place.handed();
+        session = await dispatched;
+      }
     } catch (error) {
       failure = error;
     } finally {
+      place.handed();
       mine.delete(controller);
       if (mine.size === 0 && turns.get(sessionId) === mine) {
         turns.delete(sessionId);
@@ -654,6 +706,9 @@ export const createPhotonAdapter = ({
       if (lineEntry) {
         typing(lineEntry.client, message.chatGuid, false);
       }
+    }
+    if (held) {
+      return 'kept';
     }
     // What it said before a tool call goes out ahead of anything said now.
     await speaker.drain();

@@ -51,6 +51,9 @@ soul, memory and tools.
   that is spoken through the call's control URL when it ends. The result
   of a background task the agent started on the call reaches the call the
   same way.
+- With a [voice layer](#a-voice-layer-for-the-wait), the filler and the
+  handoff line are made for the moment by a fast model instead of being
+  fixed.
 - Vapi can hold streamed text back until more of it comes, so a short
   sentence before a wait would only be heard with what follows. The plugin
   sends Vapi's [flush token](https://docs.vapi.ai/assistants/flush-syntax)
@@ -168,6 +171,7 @@ default, it isn't merged). `listen` and `publicUrl` are for the whole plugin.
 | `agents.<id>.handOffAfterSeconds` | `12` | Silence before the turn goes on without the caller waiting. Less than `timeoutSeconds` |
 | `agents.<id>.vapiLogs` | `false` | Keep Vapi's call logs and transcript. Off by default: the agent's session is the record |
 | `agents.<id>.summaryTo` | none | Where the agent posts a summary after each call: `channel`, `to` and, optionally, `thread`, as `message.send` takes them. Without it there's no summary |
+| `agents.<id>.voiceLayer` | none | `url` (an OpenAI-compatible chat completions endpoint: https, or http on this machine) and `model` of a fast model that says the filler and handoff lines. See [A voice layer for the wait](#a-voice-layer-for-the-wait) |
 
 If the agent starts answering while the caller is still mid-thought, or a
 short "yeah" cuts it off, tune Vapi's turn-taking rather than the agent.
@@ -213,6 +217,47 @@ stratus channel set vapi --agent blair webhookSecret llmKey publicKey passcode a
 - `accessClientId` and `accessClientSecret` (optional, both or neither): a
   Cloudflare Access service token. The plugin adds them to every model
   request as `CF-Access-Client-Id` and `CF-Access-Client-Secret`.
+- `voiceKey` (optional): the API key for `voiceLayer`'s endpoint. Without
+  it, an agent with a `voiceLayer` on a remote endpoint keeps the fixed
+  lines, and the daemon's log says so when it starts.
+
+## A voice layer for the wait
+
+The caller hears fixed lines while the agent works: "Give me a sec." and
+"I'm working on that and I'll tell you when it's done." With `voiceLayer`,
+a fast model with no tools says those lines instead, in its own words for
+what the caller just asked, while the agent answers on its own model as
+always.
+
+```jsonc
+"voiceLayer": { "url": "https://api.openai.com/v1/chat/completions", "model": "gpt-4.1-mini" }
+```
+
+- When a caller turn comes in, the plugin asks the voice model for one
+  short line that acknowledges it ("Sure, let me look at the board."). It's
+  said where the filler would be: when the agent starts a tool, or after
+  `fillerAfterSeconds` of silence. Once the agent has said something,
+  nothing is.
+- Shortly before the handoff (two seconds, or half the wait if that's
+  shorter), it asks for a line about what the agent is still doing, from the
+  tools it started ("I'm still going through my notes."). The caller hears
+  that, then "I'll tell you when it's done."
+- The voice model never answers. Every caller turn goes to the agent as
+  before, and the agent's own words are the answer. The model is told not
+  to state facts or results, and a line over 120 characters isn't said.
+- A line that isn't back in time, an error, or no line at all leaves the
+  fixed line in its place. A failure is logged once per call, without the
+  key. A request whose answer ends cuts off what it still asked for.
+- Each caller turn that waits on the agent asks for one line, and one more
+  at a handoff.
+
+What the voice model sees: the last few turns of the call after the
+passcode (the caller's words and the agent's replies, never the keypad
+code) and the plain names of the tools the agent started ("checking notes",
+"reading Slack", or "using fs.read"). Never the agent's memory, notes, tool
+inputs or results. That's still the call going to one more provider, so
+pick one you'd trust with it. Pick a fast model without long reasoning:
+the line has a second or two to come back.
 
 ## Setting up Vapi
 

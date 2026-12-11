@@ -12,14 +12,21 @@ agent's core any bigger.
 | [`plugin-fleet`](./fleet) | `fleet.agents`, `fleet.sessions`, `fleet.schedules`, `fleet.approvals`: read-only fleet metadata for an agent that reports what needs a person | Needs `PluginContext.fleet` (agent#412). No messages, prompts or approval inputs |
 | [`plugin-peer`](./peer) | `peer.delegate`: hand a task to an agent on another Stratus daemon and get its answer | Signed HTTP, a secret per pair of agents, and one hop budget (`maxDepth`, default 3) shared by every daemon in a chain |
 | [`plugin-a2ui`](./a2ui) | `ui.render`, `ui.catalog`: an agent shows a native screen as A2UI v1.0, validated against your catalogs | Comes with the `a2ui-screens` skill |
+| [`plugin-json-render`](./json-render) | `chat.card`: an agent posts a native Slack card (fields, a table, charts, link buttons) from a json-render spec, checked before it goes out | Comes with the `json-render-cards` skill. Needs a daemon with tool posts (agent#626) |
+| [`plugin-discord`](./discord) | A `discord` channel: each agent answers as its own Discord bot in DMs and the guild channels you allowlist, and asks for approvals with buttons only its approvers can press | One Discord application per agent, with Message Content Intent on. Its bot token is the channel's secret (`stratus channel set discord`). Needs Stratus 0.14 or later |
+| [`plugin-vapi`](./vapi) | A `vapi` channel: a phone line to an agent through [Vapi](https://vapi.ai). Numbers you allow call in, the agent answers with its own soul, memory and tools, and with `summaryTo` it posts a summary of the call where you say | Not yet tried on a real Vapi number. Needs a Vapi account, a number per agent, and a public HTTPS address for its loopback listener (its README has a Cloudflare Tunnel setup) |
+| [`plugin-pager`](./pager) | A `pager` channel: a handheld device on your network talks to agents by push-to-talk, shows their replies and alerts, and answers approvals | Experimental. Device protocol in [PROTOCOL.md](./pager/PROTOCOL.md); local speech needs a Mac |
 | [`plugin-sandbox`](./sandbox) | A `sandbox` executor: every agent command runs under `sandbox-exec` and can write only the agent's workspace | macOS. Turn it on with `"executor": "sandbox"` |
 | [`plugin-backup`](./backup) | `stratus-backup`: a nightly, model-free copy of a Stratus home in a private git repo, with age encryption you choose per kind of file | A command, not an agent tool |
 | [`plugin-dreams`](./dreams) | Overnight experiment dreams: in a nightly window, run [overnight-experimenter](https://github.com/dylanfeltus/overnight-experimenter) at most once per experiment, and `dreams.report` in the morning | macOS. Runs host code under `sandbox-exec`; read its README first |
 | [`provider-openai`](./provider-openai) | `openai-compatible`: any OpenAI-compatible chat-completions endpoint as a provider a soul selects, with the key resolved per agent | Moved here from the agent repository; keeps its name |
 | [`memory-sqlite`](./memory-sqlite) | A memory store named `sqlite`: every agent's memory in one owner-only SQLite file, selected with `"memoryStore": "sqlite"` | Moved here from the agent repository; keeps its name |
+| [`memory-upkeep`](./memory-upkeep) | Decides when an agent's memory passes run: a save pass once a conversation goes quiet or its floor rises, and a nightly tidy | Needs `PluginContext.memoryPasses` (core 0.14.3). Core runs the passes; this never sees a message or a fact |
 
 Each is released to npm as `@stratusagent/plugin-<name>` from the directory
 of the same name, on its own version (see [Releasing a plugin](#releasing-a-plugin)).
+Most haven't had their first release yet, so check
+`npm view @stratusagent/plugin-<name>` before you install one.
 A package that moved here from the agent repository keeps its npm name, so
 `provider-openai` is still `@stratusagent/provider-openai` and `memory-sqlite`
 is still `@stratusagent/memory-sqlite`.
@@ -28,6 +35,11 @@ Each directory's README covers setup and configuration.
 [`index`](./index) isn't a plugin. It's the curated list `stratus setup`
 offers under Plugins → More plugins, published as `@stratusagent/plugin-index`.
 To list a plugin there, add it to that package's `stratusPluginIndex`.
+
+[`dashboard`](./dashboard) isn't a plugin either. It's the web dashboard that
+`@stratusagent/control-api` serves when it's installed, and `stratus dashboard`
+opens. It moved here from the agent repository and is still
+`@stratusagent/dashboard`.
 
 ## Installing one grants nothing
 
@@ -155,8 +167,8 @@ package needs this once:
 ## Built into the agent
 
 Some capabilities ship with the agent itself rather than here: files, shell,
-web fetch, browser, MCP servers, Slack, and the control API with its
-dashboard. Their packages are in
+web fetch, browser, MCP servers, Slack, and the control API. Their packages
+are in
 [`stratuslabs/agent/packages`](https://github.com/stratuslabs/agent/tree/main/packages).
 
 ## License

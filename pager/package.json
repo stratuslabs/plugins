@@ -1,0 +1,270 @@
+{
+  "name": "@stratusagent/plugin-pager",
+  "version": "0.1.0",
+  "description": "Pager channel for Stratus (experimental): a handheld device on your network talks to agents by push-to-talk, shows their replies and alerts, and answers approvals.",
+  "type": "module",
+  "exports": "./index.js",
+  "bin": {
+    "pager-setup": "bin/pager-setup.js",
+    "pager-sim": "bin/pager-sim.js"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stratuslabs/plugins.git",
+    "directory": "pager"
+  },
+  "engines": {
+    "node": ">=22.16 <23 || >=24"
+  },
+  "scripts": {
+    "test": "node --test --test-timeout=30000 test/*.test.js"
+  },
+  "dependencies": {
+    "@stratusagent/core": "^0.14.23 || ^0.15.0",
+    "sharp": "^0.34.5",
+    "ws": "^8.18.3"
+  },
+  "stratus": {
+    "pluginVersion": 1,
+    "contributes": {
+      "channels": [
+        {
+          "name": "pager"
+        }
+      ]
+    },
+    "credentials": [
+      "elevenlabs.apiKey"
+    ],
+    "config": {
+      "type": "object",
+      "properties": {
+        "listen": {
+          "type": "object",
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "port": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
+        },
+        "devices": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "tokenSha256": {
+                "type": "string"
+              },
+              "agents": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "defaultAgent": {
+                "type": "string"
+              },
+              "owner": {
+                "type": "string"
+              },
+              "greetOnWake": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "tokenSha256",
+              "agents"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "principals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "admit": {
+          "type": "string",
+          "enum": [
+            "principals",
+            "anyone"
+          ]
+        },
+        "approvers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "speech": {
+          "type": "object",
+          "properties": {
+            "stt": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "local",
+                    "openai",
+                    "fake"
+                  ]
+                },
+                "model": {
+                  "type": "string"
+                },
+                "binary": {
+                  "type": "string"
+                },
+                "language": {
+                  "type": "string"
+                },
+                "voice": {
+                  "type": "string"
+                },
+                "baseUrl": {
+                  "type": "string"
+                },
+                "fixtures": {
+                  "type": "string"
+                },
+                "timeoutMs": {
+                  "type": "integer"
+                },
+                "fallback": {
+                  "type": "string",
+                  "enum": [
+                    "local",
+                    "none"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "tts": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "local",
+                    "openai",
+                    "elevenlabs",
+                    "fake"
+                  ]
+                },
+                "model": {
+                  "type": "string"
+                },
+                "binary": {
+                  "type": "string"
+                },
+                "language": {
+                  "type": "string"
+                },
+                "voice": {
+                  "type": "string"
+                },
+                "baseUrl": {
+                  "type": "string"
+                },
+                "fixtures": {
+                  "type": "string"
+                },
+                "timeoutMs": {
+                  "type": "integer"
+                },
+                "fallback": {
+                  "type": "string",
+                  "enum": [
+                    "local",
+                    "none"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "speaker": {
+              "type": "object",
+              "properties": {
+                "highPassHz": {
+                  "type": "number"
+                },
+                "compress": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "alerts": {
+          "type": "object",
+          "properties": {
+            "queueLimit": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
+        },
+        "epaperAvatar": {
+          "type": "string"
+        },
+        "avatar": {
+          "type": "string"
+        },
+        "avatarTuning": {
+          "type": "object",
+          "properties": {
+            "black": {
+              "type": "number"
+            },
+            "gamma": {
+              "type": "number"
+            },
+            "focus": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            },
+            "zoom": {
+              "type": "number"
+            },
+            "smallZoom": {
+              "type": "number"
+            },
+            "background": {
+              "type": "string",
+              "enum": [
+                "black",
+                "white"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "voice": {
+          "type": "string"
+        },
+        "fallbackVoice": {
+          "type": "string"
+        },
+        "handOffAfterSeconds": {
+          "type": "number"
+        },
+        "timeZone": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

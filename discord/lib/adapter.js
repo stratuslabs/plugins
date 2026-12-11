@@ -1,16 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { admit } from './admission.js';
-import { approvalMessage, EPHEMERAL, outcomeMessage, parseCustomId } from './approvals.js';
+import { approvalMessage, EPHEMERAL, outcomeMessage, parseCustomId, shownInput } from './approvals.js';
 import { CDN_HOSTS, readAttachments, textBlocks, unreadNote } from './attachments.js';
 import { connectBot, isRetryable } from './gateway.js';
 import { normalizeMessage } from './normalize.js';
 import { createAddressing } from './outbound.js';
 import { createPositions } from './positions.js';
 import { createRenderer } from './render.js';
-import { answerInteraction, editPrompt, editText, postPrompt, postText, removeMessage, threadFrom, threadOn, typing, uploadFile } from './send.js';
+import { answerInteraction, editPrompt, editText, postPrompt, postText, react, REACTION_EMOJI, removeMessage, threadFrom, threadOn, typing, uploadFile } from './send.js';
 import { routeFor, sessionIdFor } from './sessions.js';
 import { isStopRequest } from './stop.js';
-import { latestTurnReply, turnFailureFor, turnReplyFor } from './turns.js';
+import { isLatestTurn, latestTurnReaction, latestTurnReply, turnFailureFor, turnReactionFor, turnReplyFor } from './turns.js';
 
 /** How many message ids per agent are remembered to drop a gateway replay. */
 const SEEN_LIMIT = 2000;
@@ -48,7 +48,7 @@ export const CONNECT_TIMEOUT_MS = 60_000;
 
 export const createDiscordAdapter = ({ config, secrets, api, log = () => {}, warn = () => {}, connect = connectBot, drainTimeoutMs = DRAIN_TIMEOUT_MS, reconnectDelaysMs = RECONNECT_DELAYS_MS, connectTimeoutMs = CONNECT_TIMEOUT_MS, cdnHosts = CDN_HOSTS, stateDirectory, positionsWriteDelayMs }) => {
   const bots = new Map();
-  const renderers = new Map(); // sessionId -> [{ turnId, renderer, controller, stoppedBy?, halted? }]
+  const renderers = new Map(); // sessionId -> [{ turnId, renderer, controller, stoppedBy?, halted?, reportedAhead? }]
   const prompts = new Map(); // requestId -> a posted approval prompt
   const rendering = new Set(); // requestIds whose prompt is being posted
   const settledWhileRendering = new Map(); // requestId -> the resolved event
@@ -136,6 +136,9 @@ export const createDiscordAdapter = ({ config, secrets, api, log = () => {}, war
       oneShot: event.oneShot === true,
       always: event.always,
       approvers: agent.approvers,
+      // Read from the same input the prompt renders, so a yes is vouched
+      // for as shown in full only when the post didn't cut anything.
+      shownInFull: shownInput(event.call.input).whole,
     };
     rendering.add(event.requestId);
     let failure;
@@ -237,7 +240,7 @@ export const createDiscordAdapter = ({ config, secrets, api, log = () => {}, war
       await tell(`You are not an approver for ${post.agentName}, so that decision was not recorded.`);
       return;
     }
-    if (!gateway.resolveApproval({ requestId: parsed.requestId, answer: parsed.answer, actor: clicker })) {
+    if (!gateway.resolveApproval({ requestId: parsed.requestId, answer: parsed.answer, actor: clicker, ...(post.shownInFull ? { shownInFull: true } : {}) })) {
       await tell('That approval request is no longer pending.');
       return;
     }
@@ -265,6 +268,51 @@ export const createDiscordAdapter = ({ config, secrets, api, log = () => {}, war
     return running.length > 0 || onSession > 0;
   };
 
+  /**
+   * A turn finished that no renderer here was showing: one this adapter
+   * did not start, such as a turn another surface ran in a Discord
+   * conversation, or one the restart's recovery finished after an
+   * approval. Its reply is posted as messages of its own
+   * where the session's conversation is, as channel-slack's
+   * `reportUnrenderedReply` does. Resolves `{ said }`: whether all of it
+   * reached Discord.
+   */
+  const reportUnrenderedReply = async (sessionId) => {
+    let routing;
+    try {
+      routing = await gateway.sessionRouting(sessionId);
+    } catch (error) {
+      warn(`discord: could not read where a finished turn came from: ${errorText(error)}`);
+      return { said: false };
+    }
+    const metadata = routing?.metadata;
+    const reply = routing?.reply;
+    if (metadata?.channel !== 'discord' || typeof metadata.discordChannel !== 'string' || typeof reply !== 'string' || reply.trim().length === 0) {
+      return { said: false };
+    }
+    const where = metadata.discordChannel;
+    const bot = bots.get(routing.agentId);
+    if (!bot) {
+      warn(`discord: ${routing.agentId} has no Discord connection, so the reply of a turn it finished was not posted to ${where}`);
+      return { said: false };
+    }
+    // Answered in the channel, not a thread: under the message the
+    // conversation started from, so a reply to it carries the
+    // conversation on, as the turn's own answer would.
+    const root = where === metadata.discordConversation && typeof metadata.discordThread === 'string' ? metadata.discordThread : undefined;
+    try {
+      const ids = await postText(bot.rest, where, reply, root ? { replyTo: root } : {});
+      if (root) {
+        positions.answered(routing.agentId, ids, root);
+      }
+      log(`discord: posted the reply of a turn nobody here was rendering to ${where}`);
+      return { said: true };
+    } catch (error) {
+      warn(`discord: could not post the reply of a turn nobody here was rendering to ${where}: ${errorText(error)}`);
+      return { said: false };
+    }
+  };
+
   const onBusEvent = (event) => {
     if (event?.type === 'tool.approval-requested') {
       track(askApproval(event));
@@ -279,6 +327,17 @@ export const createDiscordAdapter = ({ config, secrets, api, log = () => {}, war
     }
     const entry = rendererFor(event.sessionId);
     if (!entry) {
+      if (event.type === 'session.completed' && gateway.sessionRouting && event.sessionId.startsWith('discord:')) {
+        const report = reportUnrenderedReply(event.sessionId);
+        // A redelivery of the message this turn answered may be queued
+        // behind it (read again after a restart, while the recovery
+        // finished its turn). It repeats the finished turn and would post
+        // the same reply again, so it reads this first.
+        for (const queued of renderers.get(event.sessionId) ?? []) {
+          queued.reportedAhead = report;
+        }
+        track(report);
+      }
       return;
     }
     if (event.type === 'session.updated' && event.status === 'running') {
@@ -349,6 +408,29 @@ export const createDiscordAdapter = ({ config, secrets, api, log = () => {}, war
     };
   };
 
+  // Where an agent's bot may not add reactions, by agent and channel (a
+  // thread's is its parent's): the operator is told once, not at every
+  // silent turn there.
+  const reactionsRefused = new Set();
+  const leaveReaction = async (agentId, bot, message, reaction) => {
+    if (reaction === undefined || !Object.hasOwn(REACTION_EMOJI, reaction)) {
+      return;
+    }
+    try {
+      await react(bot.rest, message.channelId, message.id, REACTION_EMOJI[reaction]);
+    } catch (error) {
+      const channelId = message.parentId ?? message.channelId;
+      if (error?.status === 403) {
+        if (!reactionsRefused.has(`${agentId}:${channelId}`)) {
+          reactionsRefused.add(`${agentId}:${channelId}`);
+          warn(`discord: ${agentId} may not add reactions in ${channelId}, so a turn that stays silent there leaves none; give its bot Add Reactions and Read Message History there`);
+        }
+        return;
+      }
+      warn(`discord: ${agentId} could not react to ${message.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
   const answer = async (agentId, agent, bot, message, raw, verdict) => {
     const turn = inOrder(sessionIdFor(agentId, routeOf(agentId, message)));
     try {
@@ -375,6 +457,12 @@ export const createDiscordAdapter = ({ config, secrets, api, log = () => {}, war
     }
     const route = routeOf(agentId, message);
     const direct = verdict.kind === 'direct';
+    // Said to the agent, but maybe needing nothing back (a reply-optional
+    // turn, as on Slack): a person's message in a thread with no mention,
+    // or another agent's bot naming it there. A DM, a person's mention and
+    // a message that opens a thread are owed an answer; a thread opened
+    // for a turn that stays silent would sit there empty.
+    const replyOptional = !direct && !route.startThread && (!verdict.addressed || message.authorIsBot);
     let replyChannel = route.thread ?? message.channelId;
     let replyTo;
     if (route.inChannel) {
@@ -443,6 +531,7 @@ export const createDiscordAdapter = ({ config, secrets, api, log = () => {}, war
     };
     const renderer = createRenderer({
       warn,
+      quiet: replyOptional,
       ops: {
         post: async (piece) => {
           const ids = await postText(bot.rest, replyChannel, piece, first && replyTo ? { replyTo } : {});
@@ -480,6 +569,7 @@ export const createDiscordAdapter = ({ config, secrets, api, log = () => {}, war
         turnId: entry.turnId,
         signal: entry.controller.signal,
         idempotencyKey,
+        ...(replyOptional ? { replyOptional: true } : {}),
         onRepeat: (kind) => {
           repeat = kind;
         },
@@ -528,7 +618,22 @@ export const createDiscordAdapter = ({ config, secrets, api, log = () => {}, war
         await renderer.fail(failed);
         return;
       }
-      await renderer.finalize(repeat === 'finished' ? turnReplyFor(session, idempotencyKey) : latestTurnReply(session));
+      // Its turn finished while this waited behind it, with nobody here
+      // rendering it, and that reply was posted then. It was this message's
+      // turn if it is the session's latest. Posted again only if it didn't
+      // all reach Discord.
+      if (repeat === 'finished' && entry.reportedAhead !== undefined && isLatestTurn(session, idempotencyKey) && (await entry.reportedAhead).said) {
+        await renderer.withdraw();
+        return;
+      }
+      const reply = repeat === 'finished' ? turnReplyFor(session, idempotencyKey) : latestTurnReply(session);
+      const { spoke } = await renderer.finalize(reply);
+      // A reply-optional turn that said nothing may have named a reaction
+      // to leave instead, and it goes on the message only if nothing of the
+      // turn's was posted.
+      if (replyOptional && !spoke && (reply ?? '').trim().length === 0) {
+        await leaveReaction(agentId, bot, message, repeat === 'finished' ? turnReactionFor(session, idempotencyKey) : latestTurnReaction(session));
+      }
       return;
     }
     if (failure?.name === 'GatewayStoppingError') {

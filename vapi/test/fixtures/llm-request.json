@@ -1,0 +1,43 @@
+{
+  "model": "stratus-agent",
+  "messages": [
+    {
+      "role": "assistant",
+      "content": "Please enter your passcode, then press pound."
+    },
+    {
+      "role": "user",
+      "content": "User's Keypad Entry: 2468"
+    }
+  ],
+  "temperature": 0.5,
+  "stream": true,
+  "max_tokens": 250,
+  "call": {
+    "id": "8e2b4c6d-1f3a-4b5c-8d7e-9f0a1b2c3d4e",
+    "orgId": "0f1e2d3c-4b5a-4968-8776-655443322110",
+    "type": "inboundPhoneCall",
+    "status": "in-progress",
+    "phoneNumberId": "5c1f6a2e-0d3b-4a6e-9b8f-2f4e6c8a0b11",
+    "customer": {
+      "number": "+15555550100"
+    },
+    "monitor": {
+      "controlUrl": "https://phone-call-websocket.aws-us-west-2-backend-production1.vapi.ai/8e2b4c6d-1f3a-4b5c-8d7e-9f0a1b2c3d4e/control"
+    },
+    "createdAt": "2026-12-05T02:30:00.000Z",
+    "updatedAt": "2026-12-05T02:30:05.000Z"
+  },
+  "phoneNumber": {
+    "id": "5c1f6a2e-0d3b-4a6e-9b8f-2f4e6c8a0b11",
+    "orgId": "0f1e2d3c-4b5a-4968-8776-655443322110",
+    "provider": "vapi",
+    "number": "+15555550123",
+    "createdAt": "2026-12-01T00:00:00.000Z",
+    "updatedAt": "2026-12-01T00:00:00.000Z"
+  },
+  "customer": {
+    "number": "+15555550100"
+  },
+  "metadata": {}
+}

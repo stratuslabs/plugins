@@ -1,0 +1,122 @@
+{
+  "name": "@stratusagent/plugin-vapi",
+  "version": "0.1.0",
+  "description": "Vapi phone line for Stratus: an agent answers calls from the numbers you allow, through Vapi's custom LLM.",
+  "type": "module",
+  "exports": "./index.js",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stratuslabs/plugins.git",
+    "directory": "vapi"
+  },
+  "engines": {
+    "node": ">=22.16 <23 || >=24"
+  },
+  "scripts": {
+    "test": "node --test --test-timeout=10000 test/*.test.js"
+  },
+  "stratus": {
+    "pluginVersion": 1,
+    "contributes": {
+      "channels": [
+        {
+          "name": "vapi"
+        }
+      ]
+    },
+    "config": {
+      "type": "object",
+      "properties": {
+        "listen": {
+          "type": "object",
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            }
+          },
+          "additionalProperties": false
+        },
+        "publicUrl": {
+          "type": "string"
+        },
+        "phoneNumberId": {
+          "type": "string"
+        },
+        "allowFrom": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^\\+[1-9][0-9]{6,14}$"
+          }
+        },
+        "passcode": {
+          "type": "boolean"
+        },
+        "firstMessage": {
+          "type": "string"
+        },
+        "voice": {
+          "type": "object"
+        },
+        "transcriber": {
+          "type": "object"
+        },
+        "startSpeakingPlan": {
+          "type": "object"
+        },
+        "stopSpeakingPlan": {
+          "type": "object"
+        },
+        "maxDurationSeconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 43200
+        },
+        "timeoutSeconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 300
+        },
+        "vapiLogs": {
+          "type": "boolean"
+        },
+        "fillerAfterSeconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "handOffAfterSeconds": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 300
+        },
+        "summaryTo": {
+          "type": "object",
+          "properties": {
+            "channel": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "channel",
+            "to"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

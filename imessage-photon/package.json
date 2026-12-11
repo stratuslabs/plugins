@@ -25,7 +25,7 @@
   "dependencies": {
     "@grpc/grpc-js": "^1.14.7",
     "@photon-ai/advanced-imessage": "2.5.0",
-    "@stratusagent/core": "^0.14.0",
+    "@stratusagent/core": "^0.14.0 || ^0.15.0",
     "nice-grpc": "^2.1.18",
     "nice-grpc-common": "^2.0.4"
   },

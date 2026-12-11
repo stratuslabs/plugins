@@ -157,6 +157,37 @@ test('when the control URL fails, the agent is told it did not hang up, the log 
   assert.equal((await next).status, 200);
 });
 
+test('a caller request that comes while the hang-up is out waits for it: no turn once it went through, its turn if it failed', async () => {
+  for (const status of [200, 500]) {
+    let answer;
+    const answered = new Promise((resolve) => {
+      answer = resolve;
+    });
+    const fetch = fakeFetch(async (url) => (url === CONTROL_URL ? answered : { status: 200 }));
+    const { port, gateway, tool } = await start({ fetch, timing: { handOffAfterSeconds: 0.2 } });
+    const first = openLlm(port, llmRequest(greeted(user('Hang up.'))));
+    await until(() => gateway.started.length === 1, 'the dispatch');
+    const hangingUp = tool.execute({ goodbye: 'Bye.' }, sessionOf()).then(() => 'hung up', () => 'refused');
+    await first.done;
+    await until(() => controlSays(fetch).length === 1, 'the hang-up request');
+    const late = openLlm(port, llmRequest(greeted(user('Hang up.'), { role: 'assistant', content: 'Bye.' }, user('Wait, one more thing.'))));
+    await tick(30);
+    assert.equal(gateway.dispatched.length, 1, `${status}: nothing is dispatched while the hang-up is out`);
+    answer({ status });
+    assert.equal(await hangingUp, status === 200 ? 'hung up' : 'refused');
+    if (status === 200) {
+      const done = await late.done;
+      assert.equal(spokenText(done.text), '');
+      assert.equal(gateway.dispatched.length, 1);
+    } else {
+      await until(() => gateway.dispatched.length === 2, 'the late request\'s turn');
+      assert.match(gateway.dispatched[1].userMessage, /one more thing/);
+      await gateway.finish(gateway.started[1], 'Sure.');
+      assert.equal(spokenText((await late.done).text), 'Sure.');
+    }
+  }
+});
+
 test('with the line not running, the tool refuses', async () => {
   const tool = createHangUpTool(() => undefined);
   await assert.rejects(tool.execute({}, sessionOf()), /isn't running/);

@@ -40,8 +40,9 @@ import { turnFailureFor, turnKeyFor, turnReplyFor } from './turns.js';
  * holding the line is answered with what was said so far, and the goodbye
  * goes through the control URL with `endCallAfterSpoken`, after any words
  * still owed. From then on nothing is said on the call and a caller request
- * runs no turn, though the agent's turn goes on. If Vapi won't take it, the
- * call goes on as before.
+ * runs no turn, though the agent's turn goes on. A caller request that comes
+ * while the hang-up is out waits for it. If Vapi won't take it, the call
+ * goes on as before, that request included.
  *
  * Each request that waits on the agent logs one timing line when its answer
  * ends: when the filler and the first sentence went out and when and how
@@ -166,6 +167,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         toldFailure: undefined,
         sayingNow: undefined,
         hangingUp: undefined,
+        hangUpSettled: undefined,
       };
       calls.set(sessionId, call);
       // Oldest first, never one with an open request or a turn of its own still running: its
@@ -325,9 +327,10 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     if (isVapiControlUrl(controlUrl)) {
       call.controlUrl = controlUrl;
     }
-    if (call.hangingUp !== undefined) {
-      // The agent hung up: what the caller says before the line drops takes no turn,
-      // and words owed stay with the hang-up, which says them before the goodbye.
+    // A request that comes while a hang-up is out waits for it: if Vapi refuses, the call goes on.
+    if (call.hangingUp === 'pending') await call.hangUpSettled;
+    if (call.hangingUp === 'done' || call.ended) {
+      // The agent hung up: what the caller says before the line drops takes no turn.
       openReply(response, { stream }).end();
       return;
     }
@@ -497,6 +500,20 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     if (call.hangingUp !== undefined) return { result: 'already' };
     // From here nothing new is said on the call: what the turn has left goes out below.
     call.hangingUp = 'pending';
+    let settled;
+    call.hangUpSettled = new Promise((resolve) => {
+      settled = resolve;
+    });
+    try {
+      return await hangUpNow(call, goodbye);
+    } finally {
+      call.hangUpSettled = undefined;
+      settled();
+    }
+  };
+
+  /** hangUp's work, once the call is marked as hanging up. */
+  const hangUpNow = async (call, goodbye) => {
     let left = call.speech.flush();
     if (call.hold) {
       for (const sentence of left) sayTo(call.hold, sentence);

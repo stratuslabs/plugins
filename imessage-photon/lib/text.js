@@ -136,11 +136,11 @@ export const bubblesOf = (markdown, { limit = BUBBLE_LIMIT, length = MESSAGE_LIM
   return capped.flatMap((text) => splitMessages(text, length));
 };
 
-/** Whether `value` is one emoji, as one character a person sees. */
+/** Whether `value` is one emoji, as one character a person sees, keycaps (1️⃣, #️⃣) included. */
 export const isOneEmoji = (value) => {
   if (typeof value !== 'string' || value.length === 0) {
     return false;
   }
   const graphemes = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value)];
-  return graphemes.length === 1 && /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(value);
+  return graphemes.length === 1 && /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u.test(value);
 };

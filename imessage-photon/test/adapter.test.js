@@ -618,6 +618,126 @@ test('"stop" in a group chat does not end the turn running in the approver\'s ow
   assert.deepEqual(photon.sent.map((entry) => [entry.chat, entry.text]), [[`any;-;${APPROVER}`, 'done']]);
 });
 
+test('a text the agent takes is marked read while its turn runs, before the answer goes out', async (t) => {
+  let release;
+  const gateway = fakeGateway(() => new Promise((resolve) => {
+    release = resolve;
+  }));
+  const { photon } = await setup(t, { gateway });
+  photon.receive({ from: APPROVER, text: 'hello' });
+  try {
+    await waitFor(() => gateway.dispatched.length === 1);
+    await waitFor(() => photon.read.length === 1);
+    assert.deepEqual(photon.read, [`any;-;${APPROVER}`]);
+    assert.equal(photon.sent.length, 0, 'read before anything is said');
+  } finally {
+    release?.({ text: 'hi back' });
+  }
+  await waitFor(() => photon.sent.length === 1);
+  assert.deepEqual(photon.read, [`any;-;${APPROVER}`], 'marked once');
+});
+
+test('texts the plugin refuses stay unread', async (t) => {
+  const { photon, gateway, logs } = await setup(t);
+  photon.receive({ from: STRANGER, text: 'hi' });
+  photon.receive({ from: PRINCIPAL, text: 'over sms', service: 'SMS' });
+  photon.receive({ from: APPROVER, text: 'in a group', chat: 'any;+;group-1' });
+  await waitFor(() => logs.filter((line) => line.includes('refused a message')).length === 3);
+  await pause(30);
+  assert.equal(gateway.dispatched.length, 0);
+  assert.deepEqual(photon.read, []);
+});
+
+test('an approval answer from the approver is marked read; a guess from anyone else, or over SMS, is not', async (t) => {
+  const resolved = [];
+  const gateway = fakeGateway();
+  gateway.resolveApproval = (input) => {
+    resolved.push(input);
+    gateway.emit({ type: 'tool.approval-resolved', requestId: input.requestId, answer: input.answer, reason: 'decided' });
+    return true;
+  };
+  const { photon, logs } = await setup(t, { gateway });
+  photon.receive({ from: APPROVER, text: 'hi' });
+  await waitFor(() => photon.sent.length === 1 && photon.read.length === 1);
+  gateway.emit({
+    type: 'tool.approval-requested',
+    agentId: 'ava',
+    requestId: 'r1',
+    call: { toolName: 'shell.run', input: { command: 'git push' } },
+    risk: 'dangerous',
+    always: 'scope',
+    metadata: { channel: 'imessage-photon', photonTo: APPROVER },
+  });
+  await waitFor(() => photon.sent.length === 2);
+  const code = /Reply Y ([A-Z0-9]{6})/.exec(photon.sent[1].text)?.[1];
+  assert.ok(code);
+  photon.receive({ from: STRANGER, text: `y ${code}` });
+  photon.receive({ from: APPROVER, text: `y ${code}`, service: 'SMS', chat: `SMS;-;${APPROVER}` });
+  await waitFor(() => logs.filter((line) => line.includes('counted a wrong approval answer')).length === 2);
+  await pause(30);
+  assert.deepEqual(photon.read, [`any;-;${APPROVER}`], 'only the first text so far');
+  photon.receive({ from: APPROVER, text: `y ${code}` });
+  await waitFor(() => resolved.length === 1);
+  await waitFor(() => photon.read.length === 2);
+  assert.deepEqual(photon.read, [`any;-;${APPROVER}`, `any;-;${APPROVER}`]);
+  assert.equal(gateway.dispatched.length, 1, 'the answer reached no turn');
+});
+
+test('an approval answered in a group chat is taken, and the group stays unread', async (t) => {
+  const resolved = [];
+  const gateway = fakeGateway();
+  gateway.resolveApproval = (input) => {
+    resolved.push(input);
+    gateway.emit({ type: 'tool.approval-resolved', requestId: input.requestId, answer: input.answer, reason: 'decided' });
+    return true;
+  };
+  const { photon } = await setup(t, { gateway });
+  photon.receive({ from: APPROVER, text: 'hi' });
+  await waitFor(() => photon.sent.length === 1 && photon.read.length === 1);
+  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run' }, risk: 'gated', metadata: { channel: 'imessage-photon', photonTo: APPROVER } });
+  await waitFor(() => photon.sent.length === 2);
+  const code = /Reply Y ([A-Z0-9]{6})/.exec(photon.sent[1].text)?.[1];
+  assert.ok(code);
+  photon.receive({ from: APPROVER, text: `y ${code}`, chat: 'any;+;group-1' });
+  await waitFor(() => resolved.length === 1);
+  await pause(30);
+  assert.deepEqual(photon.read, [`any;-;${APPROVER}`]);
+});
+
+test('"stop" from an approver is marked read', async (t) => {
+  let release;
+  const gateway = fakeGateway((input) => new Promise((resolve) => {
+    release = resolve;
+    input.signal.addEventListener('abort', () => resolve({ text: 'cut short' }), { once: true });
+  }));
+  const { photon } = await setup(t, { gateway });
+  photon.receive({ from: APPROVER, text: 'do the long thing' });
+  try {
+    await waitFor(() => gateway.dispatched.length === 1);
+    photon.receive({ from: APPROVER, text: 'stop' });
+    await waitFor(() => photon.sent.length === 1);
+    assert.equal(photon.sent[0].text, 'Stopped.');
+    await waitFor(() => photon.read.length === 2);
+    assert.equal(gateway.dispatched.length, 1, 'the stop started no turn');
+  } finally {
+    release?.({ text: 'late' });
+  }
+});
+
+test('a markRead that fails or never returns does not hold up or fail the answer', async (t) => {
+  const { photon, logs } = await setup(t);
+  photon.failMarkRead('hang');
+  photon.receive({ from: APPROVER, text: 'one' });
+  await waitFor(() => photon.sent.length === 1);
+  assert.equal(photon.sent[0].text, 'echo: one');
+  photon.failMarkRead('throw');
+  photon.receive({ from: APPROVER, text: 'two' });
+  await waitFor(() => photon.sent.length === 2);
+  assert.equal(photon.sent[1].text, 'echo: two');
+  await waitFor(() => logs.some((line) => line.includes('could not mark the chat read')));
+  assert.ok(!logs.some((line) => line.startsWith('WARN')), 'a log line, not a warning');
+});
+
 test('after a restart, message.send reaches someone in the chat they last texted from, without opening one', async (t) => {
   const photon = createFakePhoton();
   const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));

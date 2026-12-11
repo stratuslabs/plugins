@@ -34,6 +34,10 @@ over gRPC.
   goes out when the tool starts, and the typing indicator comes back while
   it keeps working. Approval texts, notes and `message.send` stay one text
   each. Every text counts against Photon's daily send quota.
+- **Read when picked up.** When the agent takes a text (a message, an
+  approval answer or `stop`), the plugin marks the chat read, so the sender
+  sees "Read" while the agent works. On iMessage this marks the whole chat
+  read. A text the plugin refuses stays unread.
 - **`stop`.** When an approver texts `stop` during a turn in their chat,
   the turn ends.
 - **Nothing lost across a restart.** Photon keeps a numbered log of each

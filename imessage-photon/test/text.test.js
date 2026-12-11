@@ -95,6 +95,11 @@ test('bold, italic and strikethrough come through as formatting ranges over the 
   // A heading has no size in a text, so it goes bold.
   assert.deepEqual(formattedTextsOf('# Plan\n\nGo.'), [{ text: 'Plan\n\nGo.', formatting: [{ type: 'bold', start: 0, length: 4 }] }]);
   assert.deepEqual(formattedTextsOf('nothing to mark'), [{ text: 'nothing to mark', formatting: [] }]);
+  // Bold inside a heading, which is bold already, keeps the whole heading bold.
+  assert.deepEqual(formattedTextsOf('# Hello **world** rest', { bubbles: true }), [{
+    text: 'Hello world rest',
+    formatting: [{ type: 'bold', start: 0, length: 16 }],
+  }]);
   // Ranges in the order they start, whichever closed first.
   assert.deepEqual(formattedTextsOf('*a **b** c*')[0].formatting, [
     { type: 'italic', start: 0, length: 5 },

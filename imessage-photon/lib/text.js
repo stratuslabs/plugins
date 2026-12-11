@@ -166,11 +166,14 @@ const paragraphTextsOf = (markdown, { limit = BUBBLE_LIMIT, marks = false } = {}
 
 /**
  * Marked text (`MARKS`) as its plain text and the formatting ranges the
- * marks made, in UTF-16 code units, sorted by where they start. A mark
- * opening a run already open, or closing one that isn't, is dropped.
+ * marks made, in UTF-16 code units, sorted by where they start. A run of a
+ * kind inside another of the same kind (bold words in a heading) is part of
+ * the outer one, which ends at its own closing mark. A closing mark with no
+ * run open is dropped.
  */
 const unmark = (marked) => {
   const kinds = Object.entries(MARKS);
+  // type -> { start, depth } of the outermost run of that type now open.
   const open = new Map();
   const ranges = [];
   let text = '';
@@ -181,15 +184,20 @@ const unmark = (marked) => {
       continue;
     }
     const [type, [opener]] = kind;
+    const run = open.get(type);
     if (char === opener) {
-      if (!open.has(type)) {
-        open.set(type, text.length);
+      if (run) {
+        run.depth += 1;
+      } else {
+        open.set(type, { start: text.length, depth: 1 });
       }
-    } else if (open.has(type)) {
-      const start = open.get(type);
-      open.delete(type);
-      if (text.length > start) {
-        ranges.push({ type, start, length: text.length - start });
+    } else if (run) {
+      run.depth -= 1;
+      if (run.depth === 0) {
+        open.delete(type);
+        if (text.length > run.start) {
+          ranges.push({ type, start: run.start, length: text.length - run.start });
+        }
       }
     }
   }

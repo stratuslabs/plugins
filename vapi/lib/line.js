@@ -36,6 +36,14 @@ import { turnFailureFor, turnKeyFor, turnReplyFor } from './turns.js';
  * more is said on it, whether a handed-off turn ends later or the summary
  * turn speaks. Its words stay in the session.
  *
+ * The agent can hang up (`hangUp`, the `call.hangup` tool): the request
+ * holding the line is answered with what was said so far, and the goodbye
+ * goes through the control URL with `endCallAfterSpoken`, after any words
+ * still owed. From then on nothing is said on the call and a caller request
+ * runs no turn, though the agent's turn goes on. A caller request that comes
+ * while the hang-up is out waits for it. If Vapi won't take it, the call
+ * goes on as before, that request included.
+ *
  * Each request that waits on the agent logs one timing line when its answer
  * ends: when the filler and the first sentence went out and when and how
  * the answer ended, in ms from when the request came in, and how many
@@ -68,12 +76,13 @@ const textOf = (content) => {
 };
 
 /** The note the call's first dispatch starts with: the plugin's words, not the caller's. */
-export const callNote = ({ caller, greeting }) => [
+export const callNote = ({ caller, greeting, summary = false }) => [
   `(A phone call, through Vapi, from the caller on this line's allow list: the number ending ${masked(caller).replace('…', '')}.`,
   'Their speech reaches you as text, so expect transcription slips, and your reply is spoken aloud.',
   'Answer in short spoken sentences, with no markdown, lists, links or code. If something needs a link, code or a file, send it to a text channel with message.send and say that you did.',
   'For work that takes more than a few seconds, start it as a background task if you can and say you will report back.',
   'Nothing can be approved on a call: a tool that needs approval is denied.',
+  ...(summary ? ['When the call ends you get one more turn, to post a written summary, so you can promise to send something then.'] : []),
   ...(greeting ? [`You have already greeted them with: "${greeting}"`] : []),
 ].join(' ') + ')';
 
@@ -157,6 +166,8 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         ended: false,
         toldFailure: undefined,
         sayingNow: undefined,
+        hangingUp: undefined,
+        hangUpSettled: undefined,
       };
       calls.set(sessionId, call);
       // Oldest first, never one with an open request or a turn of its own still running: its
@@ -245,7 +256,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
 
   /** Words for the caller: to the request holding the line, kept for later, or dropped after an interruption. */
   const deliver = (call, sentences) => {
-    if (call.ended) return;
+    if (call.ended || call.hangingUp !== undefined) return;
     for (const sentence of sentences) {
       if (call.hold && sayTo(call.hold, sentence)) {
         // Only words that went out keep the caller listening: a reply that doesn't stream holds them till it ends.
@@ -316,6 +327,13 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     if (isVapiControlUrl(controlUrl)) {
       call.controlUrl = controlUrl;
     }
+    // A request that comes while a hang-up is out waits for it: if Vapi refuses, the call goes on.
+    if (call.hangingUp === 'pending') await call.hangUpSettled;
+    if (call.hangingUp === 'done' || call.ended) {
+      // The agent hung up: what the caller says before the line drops takes no turn.
+      openReply(response, { stream }).end();
+      return;
+    }
     const { index, words, lastText } = newWords(messages, after, call.heard);
     if (words.length === 0 && call.last?.index === index && lastText !== call.last.lastText && added(lastText, call.last.lastText).length > 0) {
       // The caller's last message grew after its turn went out: the new part is a turn of its
@@ -332,7 +350,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         return;
       }
       const key = `vapi:${callId}:${index}:${createHash('sha256').update(spoken).digest('hex').slice(0, 16)}`;
-      const userMessage = call.introduced ? spoken : `${callNote({ caller, greeting: agent.firstMessage })}\n\n${spoken}`;
+      const userMessage = call.introduced ? spoken : `${callNote({ caller, greeting: agent.firstMessage, summary: Boolean(agent.summaryTo) })}\n\n${spoken}`;
       call.introduced = true;
       dispatch = { key, userMessage };
       call.last = { index, lastText, ...dispatch };
@@ -469,6 +487,59 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
   };
 
   /**
+   * The agent hangs up the call its session is on: the request holding the
+   * line ends with what was said, then the words still owed and the goodbye
+   * are said through the control URL, which ends the call after them.
+   * Resolves `{ result }`: `hung-up`, `already` (it hung up before), `ended`
+   * (no live call on this session) or `failed` with `why`, when the call
+   * goes on.
+   */
+  const hangUp = async ({ sessionId, goodbye }) => {
+    const call = stopped ? undefined : calls.get(sessionId);
+    if (!call || call.ended) return { result: 'ended' };
+    if (call.hangingUp !== undefined) return { result: 'already' };
+    // From here nothing new is said on the call: what the turn has left goes out below.
+    call.hangingUp = 'pending';
+    let settled;
+    call.hangUpSettled = new Promise((resolve) => {
+      settled = resolve;
+    });
+    try {
+      return await hangUpNow(call, goodbye);
+    } finally {
+      call.hangUpSettled = undefined;
+      settled();
+    }
+  };
+
+  /** hangUp's work, once the call is marked as hanging up. */
+  const hangUpNow = async (call, goodbye) => {
+    let left = call.speech.flush();
+    if (call.hold) {
+      for (const sentence of left) sayTo(call.hold, sentence);
+      release(call, call.hold, 'hung up');
+      left = [];
+    } else if (call.dropping) {
+      left = [];
+    }
+    // Owed words already on their way go first.
+    await call.sayingNow;
+    if (call.ended) return { result: 'ended' };
+    const owed = [...call.owed, ...left];
+    call.owed = [];
+    const why = await sayOnCall({ fetch, controlUrl: call.controlUrl, publicKey: call.agent.secrets.publicKey, content: [...owed, goodbye].join(' '), endCall: true });
+    if (why !== undefined) {
+      call.hangingUp = undefined;
+      call.owed = [...owed, ...call.owed];
+      warn(`vapi: call ${call.callId} to ${call.agent.id}: the agent asked to hang up, but the call could not be ended (${why}). It goes on.`);
+      return { result: 'failed', why };
+    }
+    call.hangingUp = 'done';
+    log(`vapi: call ${call.callId} to ${call.agent.id}: the agent hung up.`);
+    return { result: 'hung-up' };
+  };
+
+  /**
    * The call is over: forget it, and say nothing more on it. Returns how many
    * caller turns this process dispatched for it, or undefined when it never
    * saw the call (a restart since, or nothing got past the checks).
@@ -488,6 +559,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
   return {
     turn,
     onEvent,
+    hangUp,
     end,
     async stop() {
       stopped = true;

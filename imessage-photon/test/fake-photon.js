@@ -107,7 +107,14 @@ const downloadOf = (file, record) => {
         throw new Error('NOT_FOUND: no such attachment: test');
       }
       if (file.gate) {
-        await Promise.race([file.gate, closedNow]);
+        // A real download holds a socket open while it waits; so does this,
+        // or a test waiting on it would end with the event loop.
+        const socket = setInterval(() => {}, 1000);
+        try {
+          await Promise.race([file.gate, closedNow]);
+        } finally {
+          clearInterval(socket);
+        }
       }
       if (closed) {
         return;

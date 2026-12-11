@@ -204,6 +204,27 @@ test('with a passcode, nothing reaches the agent until the keypad entry is right
   assert.equal(turns[0].userMessage.includes('Keypad'), false);
 });
 
+test('after a daemon restart mid-call, a caller who entered the right code is not asked for it again', async () => {
+  const before = await start({ agent: { passcode: true }, secrets: { passcode: '2468' } });
+  const right = fixture('llm-request');
+  await postLlm(before.port, right);
+  await before.adapter.stop();
+  const after = await start({ agent: { passcode: true }, secrets: { passcode: '2468' } });
+  const next = await postLlm(after.port, { ...right, messages: [...right.messages, { role: 'assistant', content: 'Thanks.' }, { role: 'user', content: 'What is on the board?' }] });
+  assert.equal(spokenText(next.text), 'Agent says hi.');
+  assert.equal(after.turns.length, 1);
+  assert.equal(after.turns[0].userMessage.includes('Keypad'), false);
+  assert.equal(after.turns[0].userMessage.includes('2468'), false);
+});
+
+test('after a daemon restart mid-call, a caller who never entered the right code is still asked for it', async () => {
+  const { port, turns } = await start({ agent: { passcode: true }, secrets: { passcode: '2468' } });
+  const messages = [{ role: 'assistant', content: 'code?' }, { role: 'user', content: "User's Keypad Entry: 1111" }, { role: 'assistant', content: 'again' }, { role: 'user', content: 'What is on the board?' }];
+  const asked = await postLlm(port, llmRequest({ messages }));
+  assert.match(spokenText(asked.text), /keypad/);
+  assert.equal(turns.length, 0);
+});
+
 test(`${MAX_MISSES} wrong codes end the call through the control URL with the public key, and never reach the agent`, async () => {
   const fetch = fakeFetch();
   const { port, turns } = await start({ agent: { passcode: true }, secrets: { passcode: '2468' }, fetch: fetch.fetch });

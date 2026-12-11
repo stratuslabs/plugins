@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { createPhotonAdapter } from '../lib/adapter.js';
 import { parsePhotonConfig } from '../lib/config.js';
 import { messageOf } from '../lib/intake.js';
-import { createFakePhoton, fakeTokenFetch } from './fake-photon.js';
+import { createFakePhoton, fakeTokenFetch, pngBytes } from './fake-photon.js';
 
 const PROJECT = '0b5c2a52-7a7e-4c1f-9b3e-2f1d6e8a9c10';
 const APPROVER = '+15551234821';
@@ -137,6 +137,21 @@ test('a reply to their own earlier text says so', async (t) => {
   assert.equal(gateway.dispatched[0].userMessage, '[Replying to their own earlier text: "Can you find a flight to Denver?"]\nnever mind this');
 });
 
+test('a photo sent as a reply to a photo says which photo, with no empty line', async (t) => {
+  const photon = createFakePhoton();
+  const photo = photon.file('img-1', { bytes: pngBytes(4, 3), fileName: 'IMG_1.png', mimeType: 'image/png' });
+  const { gateway } = await setup(t, { photon });
+  const minePhoto = photon.mine({ chat: chatOf(PRINCIPAL), text: '' });
+  photon.receive({ from: PRINCIPAL, text: '', attachments: [photo], replyTo: minePhoto });
+  await waitFor(() => gateway.dispatched.length === 1);
+  assert.equal(gateway.dispatched[0].userMessage, '[Replying to a photo or file you sent.]');
+  assert.equal(gateway.dispatched[0].images.length, 1);
+  const theirPhoto = photon.theirsBefore({ from: PRINCIPAL, text: '' });
+  photon.receive({ from: PRINCIPAL, text: 'this one is better', replyTo: theirPhoto });
+  await waitFor(() => gateway.dispatched.length === 2);
+  assert.equal(gateway.dispatched[1].userMessage, '[Replying to a photo or file they sent earlier.]\nthis one is better');
+});
+
 test('a reply whose text Photon can\'t look up still reaches the agent, marked as a reply', async (t) => {
   const photon = createFakePhoton();
   photon.failGets(() => true);
@@ -218,6 +233,20 @@ test('an answer to the newest text goes out as an ordinary text', async (t) => {
   assert.ok(photon.sent.every((entry) => entry.replyTo === undefined), JSON.stringify(photon.sent));
 });
 
+test('on a host that keeps no keys in the session, an answer to the newest text is still an ordinary text', async (t) => {
+  const gateway = fakeGateway(() => 'Sure.');
+  const dispatch = gateway.dispatch;
+  gateway.dispatch = async (input) => {
+    const session = await dispatch(input);
+    return { ...session, messages: session.messages.map(({ idempotencyKey, ...message }) => message) };
+  };
+  const { adapter, photon } = await setup(t, { gateway });
+  photon.receive({ from: PRINCIPAL, text: 'one' });
+  await settledAll(adapter, photon);
+  await waitFor(() => photon.sent.length === 1);
+  assert.equal(photon.sent[0].replyTo, undefined);
+});
+
 test('an answer whose turn took in the newer text too is not attached to either', async (t) => {
   let firstKey;
   const absorbed = [];
@@ -290,6 +319,106 @@ test('words said before a tool, while a newer text waits, go out as a reply to t
   assert.deepEqual(photon.sent.map((entry) => [entry.text, entry.replyTo]), [
     ['Checking the forecast.', first],
     ['Sunny, 60F.', undefined],
+    ['Got it.', undefined],
+  ]);
+});
+
+test('texts that queued behind a turn and were answered together go out unattached, words before a tool included', async (t) => {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const keys = [];
+  let merged;
+  let gateway;
+  gateway = fakeGateway(async (input) => {
+    if (input.userMessage === 'book dinner for friday') {
+      await held;
+      return 'Booked.';
+    }
+    // The two texts that queued run as one turn, the newer one merged in.
+    await held;
+    await pause(50);
+    gateway.emit({
+      type: 'provider.response',
+      sessionId: input.sessionId,
+      parts: [{ type: 'text', text: 'Checking both.' }, { type: 'tool-call', call: { id: 'c1', toolName: 'web.fetch', input: {} } }],
+    });
+    gateway.emit({ type: 'tool.called', sessionId: input.sessionId, call: { id: 'c1', toolName: 'web.fetch', input: {} } });
+    await pause(30);
+    return 'Both done.';
+  }, { absorbed: (input) => (input.idempotencyKey === keys[1] ? [keys[2]] : []) });
+  const dispatch = gateway.dispatch;
+  gateway.dispatch = (input) => {
+    keys.push(input.idempotencyKey);
+    if (keys.length === 3) {
+      gateway.dispatched.push(input);
+      return merged.then((session) => {
+        input.onAbsorbed?.();
+        return session;
+      });
+    }
+    const turn = dispatch(input);
+    if (keys.length === 2) {
+      merged = turn;
+    }
+    return turn;
+  };
+  const { adapter, photon } = await setup(t, { gateway });
+  const first = photon.receive({ from: PRINCIPAL, text: 'book dinner for friday' }).message.guid;
+  await waitFor(() => gateway.dispatched.length === 1);
+  photon.receive({ from: PRINCIPAL, text: 'and a cab there' });
+  photon.receive({ from: PRINCIPAL, text: 'and back' });
+  await waitFor(() => gateway.dispatched.length === 3);
+  release();
+  await settledAll(adapter, photon);
+  await waitFor(() => photon.sent.length === 3);
+  assert.deepEqual(photon.sent.map((entry) => [entry.text, entry.replyTo]), [
+    ['Booked.', first],
+    ['Checking both.', undefined],
+    ['Both done.', undefined],
+  ]);
+});
+
+test('words said after a tool step go out unattached, since the newer text may have joined the turn there', async (t) => {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  let gateway;
+  let photon;
+  gateway = fakeGateway(async (input) => {
+    if (input.userMessage !== 'plan my Saturday') {
+      await held;
+      await pause(50);
+      return 'Got it.';
+    }
+    // A tool with no words before it; the newer text comes in while it runs.
+    gateway.emit({ type: 'provider.response', sessionId: input.sessionId, parts: [{ type: 'tool-call', call: { id: 'c1', toolName: 'calendar.list', input: {} } }] });
+    gateway.emit({ type: 'tool.called', sessionId: input.sessionId, call: { id: 'c1', toolName: 'calendar.list', input: {} } });
+    await waitFor(() => photon.events.length === 2);
+    await pause(30);
+    gateway.emit({
+      type: 'provider.response',
+      sessionId: input.sessionId,
+      parts: [{ type: 'text', text: 'Looking at the weather too.' }, { type: 'tool-call', call: { id: 'c2', toolName: 'web.fetch', input: {} } }],
+    });
+    gateway.emit({ type: 'tool.called', sessionId: input.sessionId, call: { id: 'c2', toolName: 'web.fetch', input: {} } });
+    await held;
+    return 'Hike in the morning, lunch at noon.';
+  });
+  photon = createFakePhoton();
+  const { adapter } = await setup(t, { gateway, photon });
+  photon.receive({ from: PRINCIPAL, text: 'plan my Saturday' });
+  await waitFor(() => gateway.dispatched.length === 1);
+  photon.receive({ from: PRINCIPAL, text: 'and keep it outdoors' });
+  await waitFor(() => photon.sent.length === 1);
+  release();
+  await settledAll(adapter, photon);
+  await waitFor(() => photon.sent.length === 3);
+  assert.deepEqual(photon.sent.map((entry) => [entry.text, entry.replyTo]), [
+    ['Looking at the weather too.', undefined],
+    ['Hike in the morning, lunch at noon.', undefined],
     ['Got it.', undefined],
   ]);
 });

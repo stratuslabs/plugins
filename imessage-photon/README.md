@@ -87,6 +87,10 @@ over gRPC.
   request, whatever text it is on. The agent can put a tapback or an image
   of its own on the person's texts with `imessage.tapback` and
   `imessage.sticker`. See [Tapbacks and stickers](#tapbacks-and-stickers).
+- **Inline replies, both ways.** When the person uses Reply on an earlier
+  text, the agent sees which text it was. When the agent answers a text
+  the person has already texted again behind, the answer is attached to
+  that text. See [Inline replies](#inline-replies).
 
 ## Set it up
 
@@ -190,6 +194,28 @@ them in the plugin block, as for `imessage.send_file`. A call that runs
 again after a restart puts its tapback or sticker on once. When Photon
 refuses one, the tool fails with Photon's reason. An agent with a `tools`
 list needs them on it.
+
+## Inline replies
+
+When the person uses Reply on one of the texts in the chat, the agent's
+turn starts with a note quoting it, such as `[Replying to your text: "Want
+me to book the 7pm table?"]`, and then their words. A reply to their own
+text says `their own earlier text`, and a reply to a photo or file says
+so. The quote is cut to 160 characters. If Photon can't find the text in
+10 seconds, or the text isn't in this chat, the note says the reply was to
+an earlier text that couldn't be looked up, and the log says why. Later
+texts in the chat wait while the plugin looks, so turns still start in the
+order the texts were sent.
+
+When the agent answers a text and the person has texted again since, the
+answer's first text is sent as a reply to the text it answers, so it's
+clear which one it means. The rest of the answer goes out as ordinary
+texts. An answer whose turn read the newer texts too isn't attached to
+anything. Words the agent says before a tool can be attached only before
+its first tool runs, since a newer text may join the turn at a tool step.
+This only happens over iMessage: Photon can't attach a reply to an SMS
+text. If Photon refuses a reply, the same text goes out as an ordinary
+one, and the person gets one copy.
 
 ## Where it keeps state
 

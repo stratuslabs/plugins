@@ -227,7 +227,9 @@ export const createPhotonAdapter = ({
   const handing = new Map();
   // noticeKeyOf -> when a tapback or sticker was taken, to take a second report of it as the same one.
   const noticesSeen = new Map();
-  // sessionId -> the person's texts this process took there, newest last, for a tapback to go on.
+  // sessionId -> the person's texts this process took there, newest last,
+  // for a tapback to go on, each with the turn of ours running there when
+  // it came (`during`).
   const heard = new Map();
   const stopController = new AbortController();
   const starting = new Set();
@@ -548,11 +550,13 @@ export const createPhotonAdapter = ({
    * response first, and its text parts are what the session records.
    *
    * The first text the turn sends may go out as an inline reply:
-   * `threadTo(carried)` names the text to attach it to, or undefined. Said
-   * before the turn's first tool step, nothing can have joined the turn
-   * yet, so nothing is carried; after one, a newer text may have been
-   * steered in, and only the session can say, so words said then go out
-   * unattached. The answer at the end is told what the turn carried.
+   * `threadTo(carried, during)` names the text to attach it to, or
+   * undefined. Before the turn's first tool step, the only newer texts it
+   * can hold are ones that queued before it started, merged into it, so
+   * only the texts that came while it ran count (`during`, its turnId).
+   * After a tool step a newer text may have been steered in, and only the
+   * session can say, so words said then go out unattached. The answer at
+   * the end is told what the turn carried.
    */
   const createSpeaker = ({ agentId, turnId, key, send, typingOn, threadTo = () => undefined }) => {
     const sent = new Set();
@@ -588,7 +592,7 @@ export const createPhotonAdapter = ({
       }
       const times = said.get(text) ?? 0;
       said.set(text, times + 1);
-      const replyTo = stepped ? undefined : threadTo([]);
+      const replyTo = stepped ? undefined : threadTo([], turnId);
       chain = chain.then(async () => {
         try {
           if (await sayOne(text, times, replyTo) && running) {
@@ -852,7 +856,7 @@ export const createPhotonAdapter = ({
     const sessionId = sessionIdFor(agentId, verdict.from);
     if (!notice && typeof message.guid === 'string') {
       const texts = heard.get(sessionId) ?? [];
-      texts.push({ guid: message.guid, chatGuid: message.chatGuid, text: message.text });
+      texts.push({ guid: message.guid, chatGuid: message.chatGuid, text: message.text, during: speakerFor(sessionId)?.turnId });
       heard.set(sessionId, texts.slice(-HEARD_KEPT));
     }
     const idempotencyKey = idempotencyKeyFor(agentId, message.guid);
@@ -876,19 +880,21 @@ export const createPhotonAdapter = ({
     turns.set(sessionId, mine);
     /**
      * The text this turn's answer goes out attached to, as an inline reply:
-     * this one, when the person has texted here since and the turn didn't
-     * take that newer text in (`carried`). Never a tapback's turn, and only
-     * over iMessage: Photon refuses a reply to an SMS text, and sends one
-     * to an RCS text unattached.
+     * this one, when the person has texted here since (while turn `during`
+     * ran, when given) and the turn didn't take that newer text in
+     * (`carried`). Never a tapback's turn, and only over iMessage: Photon
+     * refuses a reply to an SMS text, and sends one to an RCS text
+     * unattached.
      */
-    const threadFor = (carried) => {
+    const threadFor = (carried, during) => {
       if (notice || !lineEntry || message.service !== 'iMessage' || typeof message.guid !== 'string') {
         return undefined;
       }
       const texts = heard.get(sessionId) ?? [];
       const at = texts.findIndex((text) => text.guid === message.guid);
       const newer = at >= 0 && texts.slice(at + 1)
-        .some((text) => text.chatGuid === message.chatGuid && !carried.includes(idempotencyKeyFor(agentId, text.guid)));
+        .some((text) => (during === undefined || text.during === during) && text.chatGuid === message.chatGuid
+          && !carried.includes(idempotencyKeyFor(agentId, text.guid)));
       return newer ? message.guid : undefined;
     };
     const speaker = createSpeaker({

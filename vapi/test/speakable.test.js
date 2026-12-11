@@ -72,11 +72,11 @@ test('blank text and blank lines say nothing', () => {
 
 test('a key like a card id or model name is said without its hyphen, so the voice never reads "minus"', () => {
   assert.equal(
-    spoken(['I moved AGT-461 and `INF-23` to Done. See [STL-12](https://example.com/c/STL-12).']),
-    'I moved AGT 461 and INF 23 to Done. See STL 12.',
+    spoken(['I moved ABC-123 and `OPS-23` to Done. See [XYZ-12](https://example.com/c/XYZ-12).']),
+    'I moved ABC 123 and OPS 23 to Done. See XYZ 12.',
   );
   assert.equal(spoken(['GPT-4, COVID-19 and SHA-256.']), 'GPT 4, COVID 19 and SHA 256.');
-  assert.equal(spoken(['Moved AGT', '-4', '61 to Done.']), 'Moved AGT 461 to Done.');
+  assert.equal(spoken(['Moved ABC', '-1', '23 to Done.']), 'Moved ABC 123 to Done.');
 });
 
 test('other hyphens stay: dates, hyphenated words, number ranges and a single capital', () => {

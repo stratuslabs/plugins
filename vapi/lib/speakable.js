@@ -4,7 +4,7 @@
  * The call's first message asks the agent for plain spoken sentences, and
  * this is the net under that: markdown marks go, a link is said by its text
  * (a bare address as "a link"), list items and headings become sentences,
- * a code block is left out with one short note, and a key like AGT-461 is
+ * a code block is left out with one short note, and a key like ABC-123 is
  * said without its hyphen. Nothing is invented: every word kept is the
  * agent's, in its order.
  *
@@ -28,10 +28,10 @@ const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 const LINE_MARK = /^[ \t]*(?:#{1,6}\s+|[-*+]\s+|\d{1,3}[.)]\s+|>\s?)/;
 const SENTENCE_END = /[.!?…]+["'”’)\]]*\s+/g;
 const URL = /https?:\/\/[^\s<>]+?(?=[.,!?;:)\]]*(?:\s|$))/g;
-/** Capitals, a hyphen, digits: a card key (AGT-461) or a name like GPT-4 or COVID-19. */
+/** Capitals, a hyphen, digits: a card key (ABC-123) or a name like GPT-4 or COVID-19. */
 const KEY = /\b([A-Z]{2,})-(\d+)\b/g;
 
-/** A key as a voice should say it: "AGT 461", where the hyphen would be read out as "minus". */
+/** A key as a voice should say it: "ABC 123", where the hyphen would be read out as "minus". */
 export const spokenKeys = (text) => text.replace(KEY, '$1 $2');
 
 /** Whether `text` ends with something a voice pauses on. */

@@ -78,7 +78,7 @@ test('askVoice sends no authorization header without a key, for a model server o
 test('askVoice reads the line as plain spoken words: quotes, markdown and spacing go, a key loses its hyphen, and a line without an ending gets a period', async () => {
   const cases = [
     ['"Sure, checking now."', 'Sure, checking now.'],
-    ['Pulling up AGT-461 now.', 'Pulling up AGT 461 now.'],
+    ['Pulling up ABC-123 now.', 'Pulling up ABC 123 now.'],
     ['**Sure**, let me   look\nthat up', 'Sure, let me look that up.'],
     ['Okay! Give me a moment.', 'Okay! Give me a moment.'],
   ];

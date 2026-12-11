@@ -16,9 +16,16 @@ test('the config schema follows the host\'s block shape: per-agent settings at t
   const { properties, additionalProperties } = manifest.stratus.config;
   assert.equal(additionalProperties, false);
   assert.equal(properties.agents, undefined, 'the host takes agents out and checks each entry against the top-level schema');
-  for (const key of ['listen', 'publicUrl', 'phoneNumberId', 'allowFrom', 'passcode', 'firstMessage', 'voice', 'transcriber', 'maxDurationSeconds', 'timeoutSeconds', 'vapiLogs', 'fillerAfterSeconds', 'handOffAfterSeconds', 'summaryTo', 'startSpeakingPlan', 'stopSpeakingPlan']) {
+  for (const key of ['listen', 'publicUrl', 'phoneNumberId', 'allowFrom', 'passcode', 'firstMessage', 'voice', 'transcriber', 'maxDurationSeconds', 'timeoutSeconds', 'vapiLogs', 'fillerAfterSeconds', 'handOffAfterSeconds', 'summaryTo', 'startSpeakingPlan', 'stopSpeakingPlan', 'voiceLayer']) {
     assert.ok(properties[key], key);
   }
+});
+
+test('setup says when an agent has a voice layer but no voiceKey, and still registers it', async () => {
+  const context = fakeContext();
+  await createPlugin(baseConfig({ voiceLayer: { url: 'https://llm.example.com/v1/chat/completions', model: 'fast-1' } }), { fetch: fakeFetch().fetch }).setup(context);
+  assert.deepEqual(context.registered[0].agents, ['blair']);
+  assert.ok(context.warnings.some((line) => line.includes('stratus channel set vapi --agent blair voiceKey')), context.warnings.join('\n'));
 });
 
 test('setup registers the vapi channel for the agents that have a number and their secrets', async () => {

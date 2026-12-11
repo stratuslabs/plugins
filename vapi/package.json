@@ -120,6 +120,22 @@
             "to"
           ],
           "additionalProperties": false
+        },
+        "voiceLayer": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url",
+            "model"
+          ],
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

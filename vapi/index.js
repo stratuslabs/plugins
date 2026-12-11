@@ -38,7 +38,7 @@ export const createPlugin = (config = {}, options = {}) => {
       const parsed = parseVapiConfig(config, secrets);
       const log = context.log ?? (() => {});
       const warn = context.warn ?? log;
-      for (const { why } of parsed.skipped) {
+      for (const { why } of [...parsed.skipped, ...parsed.notes]) {
         warn(why);
       }
       adapter = createVapiAdapter({

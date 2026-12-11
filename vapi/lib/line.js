@@ -5,6 +5,7 @@ import { openReply, QUIET_MS } from './speech.js';
 import { createSpeakable } from './speakable.js';
 import { isStopPhrase } from './stop.js';
 import { turnFailureFor, turnKeyFor, turnReplyFor } from './turns.js';
+import { activityOf, askVoice, recentTurns } from './voice.js';
 
 /**
  * The agent's side of each call: caller turns in, the agent's words out.
@@ -48,6 +49,14 @@ import { turnFailureFor, turnKeyFor, turnReplyFor } from './turns.js';
  * while the hang-up is out waits for it. If Vapi won't take it, the call
  * goes on as before, that request included.
  *
+ * With a voice layer (lib/voice.js), the filler and the handoff line come
+ * from a fast model with no tools: the filler is a line it was asked for
+ * when the request came in, the handoff line one asked for shortly before
+ * the handoff, given the tools the agent started, and followed by the fixed
+ * promise to report back. A line that isn't back in time, or doesn't come,
+ * leaves the fixed one; it never replaces the agent's words, and a request
+ * whose answer ends cuts off what it still asked for.
+ *
  * Each request that waits on the agent logs one timing line when its answer
  * ends: when the filler and the first sentence went out and when and how
  * the answer ended, in ms from when the request came in, and how many
@@ -56,11 +65,15 @@ import { turnFailureFor, turnKeyFor, turnReplyFor } from './turns.js';
 
 export { FILLER };
 export const HANDOFF = "I'm working on that and I'll tell you when it's done.";
+/** What follows the voice layer's handoff line, so the promise to report back is always said. */
+export const HANDOFF_TAIL = "I'll tell you when it's done.";
 export const STOPPED = "Okay, I've stopped.";
 export const NOTHING_TO_STOP = 'Okay.';
 export const TURN_FAILED = "Sorry, I couldn't finish that.";
 export const RESTARTING = "I'm restarting. Please call back in a minute.";
 export const SHUTTING_DOWN = "I'm shutting down, so I can't answer that now.";
+/** How long before the handoff its voice line is asked for (half the wait at most). */
+export const VOICE_LEAD_MS = 2_000;
 /** Calls remembered at once; the oldest without an open request is forgotten first. */
 export const CALL_LIMIT = 200;
 
@@ -132,7 +145,7 @@ const timingLine = (call, hold, ending, at) => {
   return [
     `vapi: call ${call.callId} to ${call.agent.id}, turn timing:`,
     [
-      ...(filler === undefined ? [] : [`filler at ${ms(filler)}`]),
+      ...(filler === undefined ? [] : [`${hold.timing.voiced ? 'voice filler' : 'filler'} at ${ms(filler)}`]),
       ...(first === undefined ? [] : [`first sentence at ${ms(first)}`]),
       `${ending} at ${ms(at)}`,
       `${sentences} sentence${sentences === 1 ? '' : 's'}`,
@@ -172,6 +185,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         sayingNow: undefined,
         hangingUp: undefined,
         hangUpSettled: undefined,
+        voiceWarned: false,
       };
       calls.set(sessionId, call);
       // Oldest first, never one with an open request or a turn of its own still running: its
@@ -187,6 +201,30 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
   const clearTimers = (hold) => {
     clearTimeout(hold.filler);
     clearTimeout(hold.handoff);
+    clearTimeout(hold.handoffAsk);
+    // What the voice layer still works on is for this request only.
+    hold.voice?.controller.abort();
+  };
+
+  /**
+   * Asks the voice layer for a request's `moment` line ('opening' or
+   * 'handoff'); it is used if it's back when needed. A failure is warned
+   * once per call, never with the key; one cut off by the request ending
+   * is no failure.
+   */
+  const askVoiceFor = (call, hold, moment) => {
+    const voice = hold.voice;
+    const asked = { line: undefined };
+    voice[moment] = asked;
+    askVoice({ fetch, voice: call.agent.voiceLayer, moment, turns: voice.turns, activity: [...voice.activity], signal: voice.controller.signal }).then((result) => {
+      if (result.line !== undefined) {
+        asked.line = result.line;
+        return;
+      }
+      if (result.aborted || call.voiceWarned) return;
+      call.voiceWarned = true;
+      warn(`vapi: the voice layer for ${call.agent.id} had no line on call ${call.callId} (${result.why}), so the fixed lines stand in. Said once per call.`);
+    });
   };
 
   /** Logs a timed request's timing line, once, when its answer ends. */
@@ -218,13 +256,23 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
 
   const armHandoff = (call, hold) => {
     clearTimeout(hold.handoff);
+    clearTimeout(hold.handoffAsk);
+    const handOffMs = call.agent.handOffAfterSeconds * 1000;
+    if (hold.voice) {
+      // A new wait gets a line asked for near its own end, with the tools started by then.
+      hold.voice.handoff = undefined;
+      hold.handoffAsk = setTimeout(() => {
+        if (call.hold === hold) askVoiceFor(call, hold, 'handoff');
+      }, handOffMs - Math.min(VOICE_LEAD_MS, handOffMs / 2));
+    }
     hold.handoff = setTimeout(() => {
       if (call.hold !== hold) return;
       hold.handedOff = true;
-      hold.reply.write(HANDOFF);
+      const progress = hold.voice?.handoff?.line;
+      hold.reply.write(progress === undefined ? HANDOFF : `${progress} ${HANDOFF_TAIL}`);
       log(`vapi: call ${call.callId} to ${call.agent.id} handed off after ${call.agent.handOffAfterSeconds}s without a word; the rest is said through the control URL.`);
       release(call, hold, 'handed off');
-    }, call.agent.handOffAfterSeconds * 1000);
+    }, handOffMs);
   };
 
   /**
@@ -276,7 +324,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
    * first. A request that waits on the agent (`waits`) is timed from
    * `received`, when it came in.
    */
-  const holdLine = (call, response, stream, { waits = true, received = now() } = {}) => {
+  const holdLine = (call, response, stream, { waits = true, received = now(), voiceTurns } = {}) => {
     if (call.hold) {
       release(call, call.hold, 'replaced by a newer request');
     }
@@ -302,9 +350,18 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     call.owed = [];
     for (const sentence of owed) sayTo(hold, sentence);
     if (waits) {
+      if (stream && call.agent.voiceLayer && voiceTurns) {
+        hold.voice = { turns: voiceTurns, activity: [], controller: new AbortController(), opening: undefined, handoff: undefined };
+        if (call.agent.fillerAfterSeconds > 0) askVoiceFor(call, hold, 'opening');
+      }
       if (stream && call.agent.fillerAfterSeconds > 0) {
         hold.filler = setTimeout(() => {
-          if (call.hold === hold && !hold.reply.spoke && hold.reply.write(FILLER, { flush: true }) && hold.timing) hold.timing.filler = now();
+          if (call.hold !== hold || hold.reply.spoke) return;
+          const line = hold.voice?.opening?.line;
+          if (hold.reply.write(line ?? FILLER, { flush: true }) && hold.timing) {
+            hold.timing.filler = now();
+            hold.timing.voiced = line !== undefined;
+          }
         }, call.agent.fillerAfterSeconds * 1000);
       }
       armHandoff(call, hold);
@@ -326,11 +383,16 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
   const toolStarted = (call, toolCall) => {
     deliver(call, call.speech.flush());
     const hold = call.hold;
+    const doing = toolCall?.toolName === 'call.hangup' ? undefined : activityOf(toolCall);
+    if (hold?.voice && doing !== undefined && !hold.voice.activity.includes(doing)) hold.voice.activity.push(doing);
     if (!hold?.stream || hold.timing === undefined || hold.reply.spoke || !(call.agent.fillerAfterSeconds > 0) || call.hangingUp !== undefined) return;
     const filler = toolFiller(toolCall);
-    if (filler === undefined || !hold.reply.write(filler, { flush: true })) return;
+    if (filler === undefined) return;
+    const line = hold.voice?.opening?.line;
+    if (!hold.reply.write(line ?? filler, { flush: true })) return;
     clearTimeout(hold.filler);
     hold.timing.filler = now();
+    hold.timing.voiced = line !== undefined;
   };
 
   const stopCall = (call, response, stream) => {
@@ -395,7 +457,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
       return;
     }
 
-    const hold = holdLine(call, response, stream, { received });
+    const hold = holdLine(call, response, stream, { received, voiceTurns: recentTurns(messages, after) });
     const stops = call.stops;
     let repeat;
     let session;

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -82,6 +82,17 @@ test("config: a name is one person's, looks like a name, and its entry has only 
   // The same person named the same way in both lists is fine.
   const ok = parsePhotonConfig({ approvers: [dylan], principals: [{ name: 'dylan', handle: '+15551234821' }] }, { withSecrets: ['ava'] });
   assert.deepEqual([...ok.agents.get('ava').names], [['+15551234821', 'Dylan']]);
+});
+
+test("config: the manifest's schema lets the host accept a named person, so the parser above gets to check it", () => {
+  const schema = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).stratus.config;
+  for (const list of ['approvers', 'principals']) {
+    const items = schema.properties[list].items;
+    assert.deepEqual(items.type, ['string', 'object'], list);
+    assert.deepEqual(Object.keys(items.properties), ['name', 'handle'], list);
+    assert.deepEqual(items.required, ['name', 'handle'], list);
+    assert.equal(items.additionalProperties, false, list);
+  }
 });
 
 test('admission: principal only over iMessage; sessions per person; groups detected', () => {

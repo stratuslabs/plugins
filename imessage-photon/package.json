@@ -62,15 +62,47 @@
         "approvers": {
           "type": "array",
           "items": {
-            "type": "string",
-            "minLength": 3
+            "type": [
+              "string",
+              "object"
+            ],
+            "minLength": 3,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "handle": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "handle"
+            ],
+            "additionalProperties": false
           }
         },
         "principals": {
           "type": "array",
           "items": {
-            "type": "string",
-            "minLength": 3
+            "type": [
+              "string",
+              "object"
+            ],
+            "minLength": 3,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "handle": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "handle"
+            ],
+            "additionalProperties": false
           }
         },
         "admit": {

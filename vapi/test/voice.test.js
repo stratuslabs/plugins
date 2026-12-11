@@ -134,3 +134,10 @@ test('askVoice gives up when the signal it is handed aborts, and when the model 
   assert.match(slow.why, /20 ms/);
   assert.notEqual(slow.aborted, true);
 });
+
+test('a key the HTTP client refuses (a line break in it) never shows in the reason, which goes to the log', async () => {
+  const key = 'sk-test-secret\nextra';
+  const result = await askVoice({ fetch: globalThis.fetch, voice: { url: 'http://127.0.0.1:9/v1/chat/completions', model: 'fast-1', key }, moment: 'opening', turns: [] });
+  assert.equal(result.line, undefined);
+  assert.ok(!result.why.includes('sk-test-secret') && !result.why.includes('extra'), result.why);
+});

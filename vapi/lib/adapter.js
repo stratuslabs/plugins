@@ -79,7 +79,7 @@ const reply = (response, status, body) => {
   response.end(raw);
 };
 
-export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, warn = () => {}, fetch = globalThis.fetch, now = Date.now, callLimit = CALL_LIMIT, quietMs }) => {
+export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, warn = () => {}, fetch = globalThis.fetch, now = Date.now, callLimit = CALL_LIMIT, quietMs, pauseMs, questionPauseMs, speakingMs }) => {
   const byNumber = new Map([...agents.values()].map((agent) => [agent.phoneNumberId, agent]));
   const gates = new Map(
     [...agents.values()]
@@ -378,7 +378,7 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
       }
       host = gateway;
       shuttingDown = false;
-      line = createLine({ gateway, fetch, log, warn, now, ...(callLimit ? { callLimit } : {}), ...(quietMs === undefined ? {} : { quietMs }) });
+      line = createLine({ gateway, fetch, log, warn, now, ...(callLimit ? { callLimit } : {}), ...(quietMs === undefined ? {} : { quietMs }), ...(pauseMs === undefined ? {} : { pauseMs }), ...(questionPauseMs === undefined ? {} : { questionPauseMs }), ...(speakingMs === undefined ? {} : { speakingMs }) });
       unsubscribe = gateway.bus.subscribe(line.onEvent);
       server = createServer((request, response) => {
         handle(request, response).catch((error) => {

@@ -3,7 +3,8 @@
  * client the channel uses: a numbered, durable event log replayed by
  * `events.catchUp(since)`, live `messages.subscribeEvents()` streams,
  * `messages.sendText` (recording the clientMessageId and dropping a
- * repeat of one, as Photon does), `chats.create` and `chats.setTyping`.
+ * repeat of one, as Photon does), `chats.create`, `chats.setTyping` and
+ * `chats.markRead`.
  *
  * `receive` appends a received message to the log and pushes it to every
  * live stream; `drop` fails the live streams, as a lost connection does;
@@ -113,6 +114,7 @@ export const createFakePhoton = () => {
   const live = new Set();
   const sent = [];
   const typing = [];
+  const read = [];
   const created = [];
   const catchUps = [];
   const seenIds = new Set();
@@ -121,6 +123,7 @@ export const createFakePhoton = () => {
   let offline;
   let rejectCursor;
   let failSend = () => false;
+  let failRead;
   let duringCatchUp;
 
   const client = {
@@ -173,6 +176,16 @@ export const createFakePhoton = () => {
       setTyping: async (chat, on) => {
         typing.push([chat, on]);
       },
+      markRead: async (chat) => {
+        if (failRead === 'hang') {
+          return new Promise(() => {});
+        }
+        if (failRead === 'throw') {
+          throw new Error('Photon refused markRead: test');
+        }
+        read.push(chat);
+        return undefined;
+      },
     },
     closed: false,
     async close() {
@@ -185,6 +198,7 @@ export const createFakePhoton = () => {
     events,
     sent,
     typing,
+    read,
     created,
     catchUps,
     liveCount: () => live.size,
@@ -239,6 +253,10 @@ export const createFakePhoton = () => {
     },
     failSends(check) {
       failSend = check;
+    },
+    /** 'throw' makes chats.markRead fail, 'hang' makes it never settle. */
+    failMarkRead(mode) {
+      failRead = mode;
     },
     /** Runs `fn` as the next catch-up starts, before it reads the log: what it adds is in both streams. */
     onNextCatchUp(fn) {

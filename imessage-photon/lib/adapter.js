@@ -509,6 +509,22 @@ export const createPhotonAdapter = ({
   };
 
   /**
+   * Shows the sender their text was picked up: Photon marks every unread
+   * message in the chat read, and the sender sees "Read". Called only for
+   * a text the plugin acts on, so a refused one stays unread. Not awaited,
+   * like the typing indicator: a slow or failed call never holds up the
+   * turn or its place in line.
+   */
+  const markRead = (client, chatGuid) => {
+    if (typeof chatGuid !== 'string') {
+      return;
+    }
+    Promise.resolve()
+      .then(() => client.chats?.markRead?.(chatGuid))
+      .catch((error) => log(`imessage-photon: could not mark the chat read: ${error.message}`));
+  };
+
+  /**
    * A finished turn's answer: everything it said that hasn't gone out yet
    * (`saidIn`), sent in order. Nothing said, or only formatting, sends
    * nothing. A text that can't be sent keeps the message: the next start
@@ -539,15 +555,24 @@ export const createPhotonAdapter = ({
   const answer = async (gateway, agentId, entry, message) => {
     const { agent } = entry;
     const lineEntry = entry.lines.get(message.line);
+    const from = normalizeHandle(message.from);
     const approval = answerApproval(agentId, agent, message);
     if (approval) {
+      // Taken as an answer only from an approver over iMessage; anyone
+      // else's guess is counted, not read. Never a group: marking it read
+      // would mark the refused texts of everyone else in it.
+      if (lineEntry && from !== null && agent.approvers.has(from) && message.service === 'iMessage' && !message.group) {
+        markRead(lineEntry.client, message.chatGuid);
+      }
       await approval;
       return 'settled';
     }
     if (stopRequest(agentId, agent, message)) {
+      if (lineEntry) {
+        markRead(lineEntry.client, message.chatGuid);
+      }
       return 'settled';
     }
-    const from = normalizeHandle(message.from);
     if (from !== null && agent.approvers.has(from) && message.service === 'iMessage' && !message.group && typeof message.chatGuid === 'string' && lineEntry) {
       // Where approvals reach an approver, whether or not they may also
       // talk to the agent: a shared-pool line can't open the chat itself.
@@ -594,6 +619,7 @@ export const createPhotonAdapter = ({
     queue.push(speaker);
     speaking.set(sessionId, queue);
     if (lineEntry) {
+      markRead(lineEntry.client, message.chatGuid);
       typing(lineEntry.client, message.chatGuid, true);
     }
     try {

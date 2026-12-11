@@ -1,6 +1,7 @@
 import { CHANNEL, createPhotonAdapter } from './lib/adapter.js';
 import { parsePhotonConfig } from './lib/config.js';
 import { createSendFileTool, SEND_FILE_TOOL } from './lib/send-file.js';
+import { createStickerTool, createTapbackTool, STICKER_TOOL, TAPBACK_TOOL } from './lib/tapbacks.js';
 
 /**
  * @stratusagent/plugin-imessage-photon: text an agent from your phone,
@@ -9,7 +10,9 @@ import { createSendFileTool, SEND_FILE_TOOL } from './lib/send-file.js';
  *
  * It also offers the tool `imessage.send_file` (lib/send-file.js), which
  * texts a file from the agent's workspace to one of its principals, from
- * any conversation.
+ * any conversation, and `imessage.tapback` and `imessage.sticker`
+ * (lib/tapbacks.js), which put a tapback or an image on a text of the
+ * person an iMessage conversation is with.
  *
  * Each agent has its own Photon project, stored as the channel's transport
  * secrets: `stratus channel set imessage-photon --agent <id> projectId
@@ -55,8 +58,10 @@ export const createPlugin = (config = {}, options = {}) => ({
     context.channels.register({ adapter, agents: [...parsed.agents.keys()] });
     if (context.tools) {
       context.tools.register(createSendFileTool({ getAdapter: () => adapter, workspaces: context.workspaces }));
+      context.tools.register(createTapbackTool({ getAdapter: () => adapter }));
+      context.tools.register(createStickerTool({ getAdapter: () => adapter, workspaces: context.workspaces }));
     } else {
-      warn(`imessage-photon: this host hands plugins no tool registry (PluginContext.tools), so ${SEND_FILE_TOOL} isn't offered.`);
+      warn(`imessage-photon: this host hands plugins no tool registry (PluginContext.tools), so ${SEND_FILE_TOOL}, ${TAPBACK_TOOL} and ${STICKER_TOOL} aren't offered.`);
     }
   },
 });

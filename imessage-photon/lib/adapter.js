@@ -11,7 +11,7 @@ import { createCursorStore } from './cursor.js';
 import { readOwnFile } from './files.js';
 import { maskHandle, normalizeHandle } from './handles.js';
 import { createLineIntake } from './intake.js';
-import { bubblesOf, splitMessages, toPlainText } from './text.js';
+import { bubblesOf, isOneEmoji, splitMessages, toPlainText } from './text.js';
 
 export const CHANNEL = 'imessage-photon';
 
@@ -56,6 +56,12 @@ const saidIn = (session, key) => {
     .map((message) => message.content);
 };
 
+/** Epoch ms of a Photon date, 0 when there is none, so a list sorts without NaN. */
+const timeOf = (value) => {
+  const ms = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(ms) ? ms : 0;
+};
+
 /** A short digest of something said, for the ids of its texts. */
 const digestOf = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
 
@@ -63,6 +69,59 @@ const digestOf = (text) => createHash('sha256').update(text).digest('hex').slice
 const clientMessageIdFor = (key) => {
   const hex = createHash('sha256').update(key).digest('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+};
+
+/** How long a tapback waits to learn which text it was on before it goes without the quote. */
+const LOOKUP_TIMEOUT_MS = 10_000;
+
+/** How long a tapback Photon reported twice (a row and a change event) is known, to be told once. */
+const NOTICE_SEEN_MS = 120_000;
+
+/** How many of a person's texts the plugin remembers for the agent's tapbacks. */
+const HEARD_KEPT = 30;
+
+/** The most of a text a tapback's note quotes. */
+const QUOTE_MAX = 160;
+
+const TAPBACK_FACES = Object.freeze({ love: '❤️', like: '👍', dislike: '👎', laugh: '😂', emphasize: '‼️', question: '❓' });
+
+/** A text, quoted short on one line. */
+export const quoteOf = (text) => {
+  const flat = String(text).replace(/\s+/g, ' ').trim();
+  return flat.length > QUOTE_MAX ? `${flat.slice(0, QUOTE_MAX - 1).trimEnd()}…` : flat;
+};
+
+/**
+ * What the agent is told of a tapback or sticker on its text: which, and
+ * on what, said as a note rather than as words the person typed. `target`
+ * is the text it was on, undefined when Photon couldn't say. An "emoji"
+ * that isn't one emoji is named as an emoji, never quoted: it is what
+ * someone else chose, and words in it could pass for the note.
+ */
+export const noticeText = (notice, target, { hasImage = false } = {}) => {
+  const on = typeof target === 'string' ? `your text: "${quoteOf(target)}"` : undefined;
+  if (notice.reaction) {
+    const { kind, emoji } = notice.reaction;
+    let named;
+    if (kind === 'emoji') {
+      named = isOneEmoji(emoji) ? emoji : 'an emoji';
+    } else {
+      named = TAPBACK_FACES[kind] ? `${TAPBACK_FACES[kind]} (${kind})` : 'a tapback';
+    }
+    return on ? `[They reacted ${named} to ${on}]` : `[They reacted ${named} to one of your texts.]`;
+  }
+  const image = hasImage ? ' It is attached as an image.' : '';
+  return `[They put a sticker on ${on ? `${on}.` : 'one of your texts.'}${image}]`;
+};
+
+/**
+ * The one key a tapback or sticker is known by, however Photon reported
+ * it. A sticker is known by its attachment too, so two different stickers
+ * on one text are two.
+ */
+const noticeKeyOf = (agentId, from, message) => {
+  const { target, reaction, sticker } = message.notice;
+  return [agentId, from, message.chatGuid, target, reaction ? `${reaction.kind}:${reaction.emoji ?? ''}` : `sticker:${sticker?.guid ?? ''}`].join('|');
 };
 
 /** A text with no files: nothing to read before its turn. */
@@ -137,6 +196,10 @@ export const createPhotonAdapter = ({
   // waits for the one before it, so turns start in the order texts came in
   // even while one's files are downloading.
   const handing = new Map();
+  // noticeKeyOf -> when a tapback or sticker was taken, to take a second report of it as the same one.
+  const noticesSeen = new Map();
+  // sessionId -> the person's texts this process took there, newest last, for a tapback to go on.
+  const heard = new Map();
   const stopController = new AbortController();
   const starting = new Set();
   let host;
@@ -647,6 +710,28 @@ export const createPhotonAdapter = ({
     };
   };
 
+  /**
+   * The text a tapback or sticker was on: `{ mine, text }`, or undefined
+   * when Photon can't say in time, so the note goes without the quote.
+   */
+  const targetOf = async (agentId, client, guid) => {
+    let timer;
+    try {
+      const found = await Promise.race([
+        Promise.resolve().then(() => client.messages.get(guid)),
+        new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(new Error(`no answer in ${LOOKUP_TIMEOUT_MS / 1000}s`)), LOOKUP_TIMEOUT_MS);
+        }),
+      ]);
+      return { mine: found?.isFromMe === true, text: typeof found?.content?.text === 'string' && found.content.text.trim().length > 0 ? found.content.text : undefined };
+    } catch (error) {
+      log(`imessage-photon: ${agentId} could not look up the text a tapback was on: ${error?.message ?? String(error)}`);
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   // A text with no files and none ahead of it waiting reaches
   // gateway.dispatch synchronously, so texts reach the gateway in the order
   // intake hands them over; one with files, or behind one, waits its turn
@@ -655,7 +740,10 @@ export const createPhotonAdapter = ({
     const { agent } = entry;
     const lineEntry = entry.lines.get(message.line);
     const from = normalizeHandle(message.from);
-    const approval = answerApproval(agentId, agent, message);
+    // A tapback or sticker on a text: nothing anyone typed, so never read
+    // as an approval answer or a stop, whatever text it was on.
+    const { notice } = message;
+    const approval = notice ? undefined : answerApproval(agentId, agent, message);
     if (approval) {
       // Taken as an answer only from an approver over iMessage; anyone
       // else's guess is counted, not read. Never a group: marking it read
@@ -666,26 +754,44 @@ export const createPhotonAdapter = ({
       await approval;
       return 'settled';
     }
-    if (stopRequest(agentId, agent, message)) {
+    if (!notice && stopRequest(agentId, agent, message)) {
       if (lineEntry) {
         markRead(lineEntry.client, message.chatGuid);
       }
       return 'settled';
     }
-    if (from !== null && agent.approvers.has(from) && message.service === 'iMessage' && !message.group && typeof message.chatGuid === 'string' && lineEntry) {
+    if (!notice && from !== null && agent.approvers.has(from) && message.service === 'iMessage' && !message.group && typeof message.chatGuid === 'string' && lineEntry) {
       // Where approvals reach an approver, whether or not they may also
       // talk to the agent: a shared-pool line can't open the chat itself.
       entry.chats.set(from, { line: message.line, chatGuid: message.chatGuid });
     }
     const verdict = admit(message, agent);
     if (!verdict.admit) {
-      log(`imessage-photon: ${agentId} refused a message from ${maskHandle(message.from)}: ${verdict.reason}.`);
+      log(`imessage-photon: ${agentId} refused ${notice ? 'a tapback' : 'a message'} from ${maskHandle(message.from)}: ${verdict.reason}.`);
       return 'settled';
+    }
+    if (notice) {
+      const seenAt = now();
+      for (const [key, at] of noticesSeen) {
+        if (seenAt - at > NOTICE_SEEN_MS) {
+          noticesSeen.delete(key);
+        }
+      }
+      const key = noticeKeyOf(agentId, verdict.from, message);
+      if (noticesSeen.has(key)) {
+        return 'settled';
+      }
+      noticesSeen.set(key, seenAt);
     }
     if (typeof message.chatGuid === 'string' && lineEntry) {
       entry.chats.set(verdict.from, { line: message.line, chatGuid: message.chatGuid });
     }
     const sessionId = sessionIdFor(agentId, verdict.from);
+    if (!notice && typeof message.guid === 'string') {
+      const texts = heard.get(sessionId) ?? [];
+      texts.push({ guid: message.guid, chatGuid: message.chatGuid, text: message.text });
+      heard.set(sessionId, texts.slice(-HEARD_KEPT));
+    }
     const idempotencyKey = idempotencyKeyFor(agentId, message.guid);
     const metadata = {
       channel: CHANNEL,
@@ -698,6 +804,10 @@ export const createPhotonAdapter = ({
     let session;
     let failure;
     const controller = new AbortController();
+    // Whether typing shows for this turn, so it is turned off at the end:
+    // from the start for a text, and for a tapback only once the agent says
+    // something before a tool and keeps working.
+    let typed = !notice;
     const mine = turns.get(sessionId) ?? new Set();
     mine.add(controller);
     turns.set(sessionId, mine);
@@ -710,6 +820,7 @@ export const createPhotonAdapter = ({
         : deliverTo(agentId, verdict.from, text, { key, bubbles: true })),
       typingOn: () => {
         if (lineEntry) {
+          typed = true;
           typing(lineEntry.client, message.chatGuid, true);
         }
       },
@@ -717,15 +828,35 @@ export const createPhotonAdapter = ({
     const queue = speaking.get(sessionId) ?? [];
     queue.push(speaker);
     speaking.set(sessionId, queue);
-    if (lineEntry) {
+    // A tapback may well need no answer: nothing to mark read, and no
+    // typing shown for a reply that may not come.
+    if (lineEntry && !notice) {
       markRead(lineEntry.client, message.chatGuid);
       typing(lineEntry.client, message.chatGuid, true);
     }
     const place = inOrder(sessionId);
     let held = false;
+    let ignored = false;
     try {
       let files = NO_FILES;
-      if (place.before || message.attachments.length > 0) {
+      let userMessage;
+      if (notice) {
+        await place.before;
+        const target = await targetOf(agentId, lineEntry?.client, notice.target);
+        if (target?.mine === false) {
+          // On their own text: not something said to the agent.
+          ignored = true;
+        } else {
+          // The sticker as an image, said as the sticker on the text it is.
+          files = await readAttachments(lineEntry?.client, message.attachments.map((attachment) => ({ ...attachment, isSticker: false })), {
+            convertImage: verdict.senderTrust === 'user' ? convertImage ?? undefined : undefined,
+            convertRefused: verdict.senderTrust !== 'user' && typeof convertImage === 'function',
+            signal: AbortSignal.any([stopController.signal, controller.signal]),
+            warn,
+          });
+          userMessage = userMessageFor(noticeText(notice, target?.text, { hasImage: files.images.length > 0 }), files);
+        }
+      } else if (place.before || message.attachments.length > 0) {
         await place.before;
         // Read only once admitted: nothing is downloaded for a text the
         // agent won't answer. "stop" or the daemon stopping ends it. A
@@ -738,15 +869,19 @@ export const createPhotonAdapter = ({
           warn,
         });
       }
-      if (stopping() && !controller.signal.aborted) {
+      if (ignored) {
+        // Nothing to start.
+      } else if (stopping() && !controller.signal.aborted) {
         // Stopped before its turn could start: read again, whole, at the next start.
         held = true;
       } else if (!controller.signal.aborted) {
         const dispatched = gateway.dispatch({
           sessionId,
           agentId,
-          userMessage: userMessageFor(message.text, files),
+          userMessage: userMessage ?? userMessageFor(message.text, files),
           ...(files.images.length > 0 ? { images: files.images } : {}),
+          // A tapback is said to the agent, and may need nothing back.
+          ...(notice ? { replyOptional: true } : {}),
           metadata,
           turnId: speaker.turnId,
           signal: controller.signal,
@@ -775,12 +910,15 @@ export const createPhotonAdapter = ({
       } else {
         speaking.delete(sessionId);
       }
-      if (lineEntry) {
+      if (lineEntry && typed) {
         typing(lineEntry.client, message.chatGuid, false);
       }
     }
     if (held) {
       return 'kept';
+    }
+    if (ignored) {
+      return 'settled';
     }
     // What it said before a tool call goes out ahead of anything said now.
     await speaker.drain();
@@ -1068,6 +1206,79 @@ export const createPhotonAdapter = ({
       }
       const { client, chatGuid } = await chatFor(entry, to);
       await sendAttachment(agentId, client, chatGuid, file, key);
+    },
+    /**
+     * For imessage.tapback and imessage.sticker: a text of the person
+     * this iMessage conversation is with, in the chat they text from. The
+     * newest, or with `words`, the newest that says them. Only from a
+     * conversation on this channel: anywhere else there is no chat of
+     * theirs the call is in.
+     *
+     * The texts the plugin took there since the daemon started come first:
+     * the newest of them is the one the agent heard last. Photon's list of
+     * the chat is asked only when none is left to choose from (after a
+     * restart, or for words in an older text). It doesn't say in what order
+     * it lists, so its texts are sorted by date here.
+     */
+    async theirText({ agentId, metadata, words }) {
+      if (metadata?.channel !== CHANNEL || typeof metadata.photonTo !== 'string') {
+        const where = typeof metadata?.channel === 'string' ? `, and this one is on ${metadata.channel}` : '';
+        throw new Error(`Tapbacks and stickers work only in an iMessage conversation, on the texts of the person it is with${where}.`);
+      }
+      const entry = running.get(agentId);
+      if (!entry) {
+        throw new Error(`${agentId} is not on iMessage here, so nothing was put on.`);
+      }
+      const handle = normalizeHandle(metadata.photonTo);
+      const route = handle === null ? undefined : entry.chats.get(handle);
+      const lineEntry = route ? entry.lines.get(route.line) : undefined;
+      if (!lineEntry) {
+        throw new Error("They haven't texted you here yet, so there is no text of theirs to put it on.");
+      }
+      const wanted = typeof words === 'string' && words.trim().length > 0 ? words.replace(/\s+/g, ' ').trim().toLowerCase() : undefined;
+      const says = (text) => wanted === undefined || (text ?? '').replace(/\s+/g, ' ').toLowerCase().includes(wanted);
+      const known = (heard.get(sessionIdFor(agentId, handle)) ?? []).filter((text) => text.chatGuid === route.chatGuid);
+      const recent = known.findLast((text) => says(text.text));
+      const principal = entry.agent.principals.has(handle);
+      if (recent) {
+        const text = (recent.text ?? '').trim();
+        return { client: lineEntry.client, chatGuid: route.chatGuid, guid: recent.guid, text: text.length > 0 ? quoteOf(text) : '(a photo or file)', principal, handle };
+      }
+      const page = await lineEntry.client.messages.listInChat(route.chatGuid, { isFromMe: false, pageSize: 100 });
+      const theirs = (page?.messages ?? [])
+        .filter((message) => !message.isFromMe && message.reactionTargetGuid === undefined && !message.isSystemMessage && !message.isServiceMessage)
+        .filter((message) => (message.content?.text ?? '').trim().length > 0 || (message.content?.attachments ?? []).some((attachment) => !attachment.isHidden))
+        .sort((a, b) => timeOf(b.dateCreated) - timeOf(a.dateCreated));
+      if (theirs.length === 0) {
+        throw new Error("They haven't texted you here yet, so there is no text of theirs to put it on.");
+      }
+      const chosen = theirs.find((message) => says(message.content?.text));
+      if (!chosen) {
+        throw new Error(`None of their recent texts here says "${quoteOf(words)}".`);
+      }
+      const text = (chosen.content?.text ?? '').trim();
+      return { client: lineEntry.client, chatGuid: route.chatGuid, guid: chosen.guid, text: text.length > 0 ? quoteOf(text) : '(a photo or file)', principal, handle };
+    },
+    /** A tapback (`reaction`, as Photon takes it) on `target` (`theirText`), under `key`. */
+    async setTapback(target, reaction, key) {
+      try {
+        await target.client.messages.setReaction(target.chatGuid, target.guid, reaction, true, { clientMessageId: clientMessageIdFor(key) });
+      } catch (error) {
+        throw new Error(`The tapback didn't go on: ${error.message}`);
+      }
+    },
+    /** `file` ({ name, data }) uploaded and placed as a sticker on `target` (`theirText`), under `key`. */
+    async placeSticker(target, file, key) {
+      try {
+        const uploaded = await target.client.attachments.upload({ fileName: file.name, data: file.data });
+        const guid = uploaded?.attachment?.guid;
+        if (typeof guid !== 'string' || guid.length === 0) {
+          throw new Error('Photon took the upload but named no attachment');
+        }
+        await target.client.messages.placeSticker(target.chatGuid, target.guid, guid, { x: 0.5, y: 0.5 }, { clientMessageId: clientMessageIdFor(key) });
+      } catch (error) {
+        throw new Error(`${file.name} didn't go on: ${error.message}`);
+      }
     },
     /** For doctor and tests: where each agent's lines stand. */
     status: () => Object.fromEntries([...running].map(([agentId, entry]) => [

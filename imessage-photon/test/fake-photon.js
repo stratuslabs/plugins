@@ -8,7 +8,10 @@ import { deflateSync } from 'node:zlib';
  * clientMessageId and dropping a repeat of one, as Photon does),
  * `attachments.upload`, `chats.create`, `chats.setTyping`,
  * `chats.markRead` and `attachments.downloadStream` (a header frame, then
- * the file's bytes in chunks, then a Live Photo's video if it has one).
+ * the file's bytes in chunks, then a Live Photo's video if it has one),
+ * `messages.get` and `messages.listInChat` over the texts sent and
+ * received, and `messages.setReaction` and `messages.placeSticker`
+ * (recorded like sends, a repeated clientMessageId dropped).
  *
  * `receive` appends a received message to the log and pushes it to every
  * live stream; `drop` fails the live streams, as a lost connection does;
@@ -174,6 +177,12 @@ export const createFakePhoton = () => {
   const seenIds = new Set();
   const uploads = [];
   const attachmentSends = [];
+  // guid -> a text on the line, sent or received, as messages.get returns it.
+  const byGuid = new Map();
+  const reactions = [];
+  let failReact = () => false;
+  let failGet = () => false;
+  let failList = () => false;
   let failUpload = () => false;
   let failAttachment = () => false;
   let sequence = 0;
@@ -218,6 +227,8 @@ export const createFakePhoton = () => {
             seenIds.add(options.clientMessageId);
           }
           sent.push({ chat, text, clientMessageId: options.clientMessageId });
+          const mine = `out-${sent.length}`;
+          byGuid.set(mine, { guid: mine, chatGuids: [chat], isFromMe: true, dateCreated: new Date(), content: { text, attachments: [] } });
         }
         if (failure === 'after') {
           // Photon took it, and the answer was lost on the way back.
@@ -242,6 +253,57 @@ export const createFakePhoton = () => {
           sent.push({ chat, fileName: upload.fileName, data: upload.data, clientMessageId: options.clientMessageId });
         }
         return { guid: repeat ? 'repeat' : `out-${sent.length}` };
+      },
+      get: async (messageGuid) => {
+        if (failGet(messageGuid) === true) {
+          throw new Error('Photon refused get: test');
+        }
+        const found = byGuid.get(messageGuid);
+        if (!found) {
+          throw new Error(`NOT_FOUND: no message ${messageGuid}: test`);
+        }
+        return found;
+      },
+      listInChat: async (chat, filter = {}) => {
+        if (failList() === true) {
+          throw new Error('Photon refused the list: test');
+        }
+        const messages = [...byGuid.values()]
+          .filter((message) => message.chatGuids.includes(chat))
+          .filter((message) => filter.isFromMe === undefined || message.isFromMe === filter.isFromMe)
+          .slice(-(filter.pageSize ?? 100));
+        // Oldest first, as a page may come: the plugin must not rely on the order.
+        return { messages };
+      },
+      setReaction: async (chat, message, reaction, isSet, options = {}) => {
+        if (failReact('reaction') === true) {
+          throw new Error('Photon refused the tapback: test');
+        }
+        const repeat = options.clientMessageId !== undefined && seenIds.has(options.clientMessageId);
+        if (!repeat) {
+          if (options.clientMessageId) {
+            seenIds.add(options.clientMessageId);
+          }
+          reactions.push({ chat, message, reaction, isSet, clientMessageId: options.clientMessageId });
+        }
+        return { guid: `reaction-${reactions.length}` };
+      },
+      placeSticker: async (chat, message, sticker, placement, options = {}) => {
+        if (failReact('sticker') === true) {
+          throw new Error('Photon refused the sticker: test');
+        }
+        const upload = uploads.find((entry) => entry.guid === sticker);
+        if (!upload) {
+          throw new Error(`no attachment ${sticker}: test`);
+        }
+        const repeat = options.clientMessageId !== undefined && seenIds.has(options.clientMessageId);
+        if (!repeat) {
+          if (options.clientMessageId) {
+            seenIds.add(options.clientMessageId);
+          }
+          reactions.push({ chat, message, sticker: upload.fileName, data: upload.data, placement, clientMessageId: options.clientMessageId });
+        }
+        return { guid: `sticker-${reactions.length}` };
       },
     },
     attachments: {
@@ -290,6 +352,7 @@ export const createFakePhoton = () => {
     sent,
     uploads,
     attachmentSends,
+    reactions,
     typing,
     read,
     created,
@@ -329,6 +392,70 @@ export const createFakePhoton = () => {
           sender: from ? { address: from, service } : undefined,
         },
       };
+      byGuid.set(event.message.guid, event.message);
+      events.push(event);
+      for (const stream of live) {
+        stream.push(event);
+      }
+      return event;
+    },
+    /** A text the person sent before the agent was reading the line: in the chat's history, never on the log. Returns its guid. */
+    theirsBefore({ from, text, at = Date.now() - 3_600_000 }) {
+      guid += 1;
+      const oldGuid = `before-${guid}`;
+      byGuid.set(oldGuid, { guid: oldGuid, chatGuids: [`any;-;${from}`], isFromMe: false, dateCreated: new Date(at), content: { text, attachments: [] }, sender: { address: from, service: 'iMessage' } });
+      return oldGuid;
+    },
+    /** `check()` true makes messages.listInChat throw. */
+    failLists(check) {
+      failList = check;
+    },
+    /** A text the agent sent before this test, so a tapback has something to land on. Returns its guid. */
+    mine({ chat, text = 'Earlier.' }) {
+      guid += 1;
+      const mineGuid = `old-${guid}`;
+      byGuid.set(mineGuid, { guid: mineGuid, chatGuids: [chat], isFromMe: true, dateCreated: new Date(Date.now() - 60_000), content: { text, attachments: [] } });
+      return mineGuid;
+    },
+    /**
+     * A tapback (`reaction` { kind, emoji? }) or, with `sticker` (an
+     * attachment from `file`), a placed sticker, put by `from` on the text
+     * `on`, as Photon's change event (`message.reactionAdded` or
+     * `message.stickerPlaced`) or, with `asRow`, as the tapback row a
+     * received message carries. `removed` takes a tapback off.
+     */
+    react({ from, on, reaction = { kind: 'love' }, sticker, chat, asRow = false, removed = false, fromMe = false, service = 'iMessage' }) {
+      sequence += 1;
+      const chatGuid = chat ?? `any;-;${from}`;
+      const actor = from ? { address: from, service } : undefined;
+      let event;
+      if (asRow) {
+        guid += 1;
+        event = {
+          type: 'message.received',
+          sequence,
+          chatGuid,
+          isFromMe: fromMe,
+          occurredAt: new Date(),
+          message: {
+            guid: `row-${guid}`,
+            chatGuids: [chatGuid],
+            isFromMe: fromMe,
+            isSystemMessage: false,
+            isServiceMessage: false,
+            dateCreated: new Date(),
+            content: { text: '', attachments: sticker ? [sticker] : [], formatting: [], mentions: [] },
+            sender: actor,
+            reaction: sticker ? { kind: 'sticker' } : reaction,
+            reactionTargetGuid: on,
+            reactionSelected: !removed,
+          },
+        };
+      } else if (sticker) {
+        event = { type: 'message.stickerPlaced', sequence, chatGuid, isFromMe: fromMe, actor, occurredAt: new Date(), messageGuid: on, sticker, placement: { x: 0.5, y: 0.5 } };
+      } else {
+        event = { type: removed ? 'message.reactionRemoved' : 'message.reactionAdded', sequence, chatGuid, isFromMe: fromMe, actor, occurredAt: new Date(), messageGuid: on, reaction };
+      }
       events.push(event);
       for (const stream of live) {
         stream.push(event);
@@ -368,6 +495,13 @@ export const createFakePhoton = () => {
     },
     failAttachments(check) {
       failAttachment = check;
+    },
+    /** `check('reaction' | 'sticker')` true makes setReaction or placeSticker throw. */
+    failReactions(check) {
+      failReact = check;
+    },
+    failGets(check) {
+      failGet = check;
     },
     /** Runs `fn` as the next catch-up starts, before it reads the log: what it adds is in both streams. */
     onNextCatchUp(fn) {

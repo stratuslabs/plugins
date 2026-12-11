@@ -16,7 +16,8 @@ import { isGroupChat } from './admission.js';
  * head without answering anything, so texts from before the agent was on
  * the line are history, and stores the head.
  *
- * Received messages are handed to `handle` synchronously and in order (it
+ * Received messages, and the tapbacks and stickers put on texts
+ * (`noticeOf`), are handed to `handle` synchronously and in order (it
  * dispatches before it awaits anything), and settle when it resolves:
  * 'settled' means done, 'kept' means read again at the next start (the
  * daemon was stopping, or the answer couldn't be sent). The stored cursor
@@ -75,6 +76,70 @@ export const messageOf = (event, lineKey) => {
     chatGuid,
     group: isGroupChat(chatGuid),
     sentAt: timeOf(message.dateCreated ?? event.occurredAt),
+    line: lineKey,
+  };
+};
+
+/**
+ * A tapback or sticker someone put on a text, for the agent to hear of,
+ * or undefined. Photon reports one as a change event
+ * (`message.reactionAdded`, `message.stickerPlaced`) and may also deliver
+ * the tapback's own row as a received message pointing at its target
+ * (`reactionTargetGuid`); both are read, and the adapter keeps one. A
+ * tapback taken off, and anything the agent put on itself, is nothing.
+ * Its `guid` is the event's place in the line's log, the same on every
+ * replay.
+ */
+export const noticeOf = (event, lineKey) => {
+  let target;
+  let reaction;
+  let sticker;
+  let actor;
+  if (event?.type === 'message.reactionAdded' || event?.type === 'message.stickerPlaced') {
+    if (event.isFromMe) {
+      return undefined;
+    }
+    target = event.messageGuid;
+    actor = event.actor;
+    if (event.type === 'message.stickerPlaced') {
+      sticker = event.sticker ?? null;
+    } else if (event.reaction?.kind === 'sticker') {
+      sticker = null;
+    } else {
+      reaction = event.reaction;
+    }
+  } else if (event?.type === 'message.received' && event.message?.reactionTargetGuid !== undefined) {
+    const message = event.message;
+    if (message.isFromMe || message.reactionSelected === false || message.reaction === undefined) {
+      return undefined;
+    }
+    target = message.reactionTargetGuid;
+    actor = message.sender;
+    if (message.reaction.kind === 'sticker') {
+      sticker = (message.content?.attachments ?? []).find((attachment) => !attachment.isHidden) ?? null;
+    } else {
+      reaction = message.reaction;
+    }
+  } else {
+    return undefined;
+  }
+  if (typeof target !== 'string' || target.length === 0 || (reaction === undefined && sticker === undefined)) {
+    return undefined;
+  }
+  const chatGuid = event.chatGuid ?? event.message?.chatGuids?.[0];
+  return {
+    sequence: event.sequence,
+    guid: `notice:${lineKey}:${event.sequence}`,
+    notice: sticker === undefined
+      ? { target, reaction: { kind: reaction.kind, ...(typeof reaction.emoji === 'string' ? { emoji: reaction.emoji } : {}) } }
+      : { target, sticker },
+    from: actor?.address,
+    service: actor?.service ?? 'unknown',
+    text: '',
+    attachments: sticker ? [sticker] : [],
+    chatGuid,
+    group: isGroupChat(chatGuid),
+    sentAt: timeOf(event.occurredAt ?? event.message?.dateCreated),
     line: lineKey,
   };
 };
@@ -145,7 +210,7 @@ export const createLineIntake = ({
     if (settled.has(sequence)) {
       return;
     }
-    const message = messageOf(event, line.key);
+    const message = messageOf(event, line.key) ?? noticeOf(event, line.key);
     if (!message) {
       settle(sequence);
       return;

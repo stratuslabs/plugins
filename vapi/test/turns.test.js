@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { createVapiAdapter } from '../lib/adapter.js';
 import { parseVapiConfig } from '../lib/config.js';
-import { FILLER, HANDOFF, NOTHING_TO_STOP, RESTARTING, SHUTTING_DOWN, STOPPED, TURN_FAILED } from '../lib/line.js';
+import { FILLER, HANDOFF, NEWS_NOTE, NOTHING_TO_STOP, RESTARTING, SHUTTING_DOWN, STOPPED, TURN_FAILED } from '../lib/line.js';
 import { CODE_NOTE, LINK } from '../lib/speakable.js';
 import { FLUSH } from '../lib/speech.js';
 import { CHECKING_NOTES, LOOKING_UP } from '../lib/fillers.js';
@@ -16,12 +16,16 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((adapter) => adapter.stop()));
 });
 
-/** An adapter on a loopback port with a gateway the test drives; `timing` in seconds, `quietMs` in ms. */
+/**
+ * An adapter on a loopback port with a gateway the test drives; `timing` in
+ * seconds, `quietMs` in ms. A turn the caller didn't start is said as soon
+ * as the line is free here: test/news.test.js covers the pauses.
+ */
 const start = async ({ agent = {}, secrets = {}, timing = {}, gateway = scriptedGateway(), fetch = fakeFetch(), now, quietMs } = {}) => {
   const parsed = parseVapiConfig(baseConfig(agent), { blair: { ...SECRETS, ...secrets } });
   Object.assign(parsed.agents.get('blair'), timing);
   const logs = [];
-  const adapter = createVapiAdapter({ ...parsed, log: (line) => logs.push(line), warn: (line) => logs.push(line), fetch: fetch.fetch, ...(now ? { now } : {}), ...(quietMs === undefined ? {} : { quietMs }) });
+  const adapter = createVapiAdapter({ ...parsed, log: (line) => logs.push(line), warn: (line) => logs.push(line), fetch: fetch.fetch, ...(now ? { now } : {}), ...(quietMs === undefined ? {} : { quietMs }), pauseMs: 0, questionPauseMs: 0, speakingMs: () => 0 });
   await adapter.start(gateway);
   running.push(adapter);
   return { adapter, port: adapter.address().port, gateway, fetch, logs };
@@ -417,7 +421,7 @@ test('words for the control URL go one request at a time: words owed while one i
   assert.deepEqual(controlSays(fetch).map((say) => say.content), ['All three are green.', 'The audit is done.']);
 });
 
-test('when a control say fails, words owed behind it wait with it, and the caller hears them all in order at their next request', async () => {
+test('when a control say fails, the caller hears it at their next request, and a task result that waited behind it goes to the agent with that turn', async () => {
   const answers = [];
   const fetch = fakeFetch((url) => (url === CONTROL_URL ? new Promise((resolve) => answers.push(resolve)) : { status: 200 }));
   const { port, gateway } = await start({ timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.1 }, fetch });
@@ -433,8 +437,9 @@ test('when a control say fails, words owed behind it wait with it, and the calle
   assert.equal(controlSays(fetch).length, 1, 'nothing is said out of order after a failure');
   const next = openLlm(port, llmRequest(greeted(asked, said(HANDOFF), user('Anything else?'))));
   await until(() => gateway.started.length === 2, 'the next dispatch');
-  await gateway.finish(gateway.started[1], 'Nothing else.');
-  assert.equal(spokenText((await next.done).text), 'All three are green. The audit is done. Nothing else.');
+  assert.equal(gateway.dispatched.at(-1).userMessage, `${NEWS_NOTE}\n\nAnything else?`);
+  await gateway.finish(gateway.started[1], 'Nothing else. The audit is done.');
+  assert.equal(spokenText((await next.done).text), 'All three are green. Nothing else. The audit is done.');
 });
 
 test('text from the agent keeps the stream open past the handoff time', async () => {
@@ -573,7 +578,7 @@ test('past the call limit, a call whose handed-off turn is still running is not 
   const parsed = parseVapiConfig(baseConfig(), { blair: { ...SECRETS } });
   Object.assign(parsed.agents.get('blair'), { fillerAfterSeconds: 0, handOffAfterSeconds: 0.05 });
   const fetch = fakeFetch();
-  const adapter = createVapiAdapter({ ...parsed, fetch: fetch.fetch, callLimit: 1 });
+  const adapter = createVapiAdapter({ ...parsed, fetch: fetch.fetch, callLimit: 1, pauseMs: 0, speakingMs: () => 0 });
   await adapter.start(gateway);
   running.push(adapter);
   const { port } = adapter.address();
@@ -594,7 +599,7 @@ test('past the call limit, calls kept while they were busy are forgotten once th
   const parsed = parseVapiConfig(baseConfig(), { blair: { ...SECRETS } });
   Object.assign(parsed.agents.get('blair'), { fillerAfterSeconds: 0 });
   const fetch = fakeFetch();
-  const adapter = createVapiAdapter({ ...parsed, fetch: fetch.fetch, callLimit: 1 });
+  const adapter = createVapiAdapter({ ...parsed, fetch: fetch.fetch, callLimit: 1, pauseMs: 0, speakingMs: () => 0 });
   await adapter.start(gateway);
   running.push(adapter);
   const { port } = adapter.address();
@@ -638,7 +643,7 @@ test('an approval asked from a call is denied as undeliverable; one asked anywhe
   }
 });
 
-test('a turn the line did not start, like a background task\'s result, is said through the control URL, or streamed into a turn that is open', async () => {
+test('a turn the line did not start, like a background task\'s result, is said through the control URL once the line is free; a caller turn\'s words stream into its open request', async () => {
   const { port, gateway, fetch } = await start({ gateway: scriptedGateway({ autoReply: 'On it.' }) });
   await postLlm(port, llmRequest(greeted(user('Run the audit in the background.'))));
   await gateway.speak(SESSION, 'The audit finished with no findings.');

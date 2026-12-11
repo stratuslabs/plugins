@@ -35,6 +35,11 @@ import { turnFailureFor, turnKeyFor, turnReplyFor } from './turns.js';
  * When Vapi says the call is over (`end`), the call is forgotten: nothing
  * more is said on it, whether a handed-off turn ends later or the summary
  * turn speaks. Its words stay in the session.
+ *
+ * Each request that waits on the agent logs one timing line when its answer
+ * ends: when the filler and the first sentence went out and when and how
+ * the answer ended, in ms from when the request came in, and how many
+ * sentences it carried. Never the words, never the caller's number.
  */
 
 export const FILLER = 'One moment.';
@@ -107,7 +112,23 @@ const describe = (failure) => {
   return text.replace(/\s+/g, ' ').trim();
 };
 
-export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, callLimit = CALL_LIMIT }) => {
+/** The timing line of a request's answer, from what `hold.timing` recorded. */
+const timingLine = (call, hold, ending, at) => {
+  const { received, filler, first, sentences } = hold.timing;
+  const ms = (time) => `${Math.max(0, Math.round(time - received))} ms`;
+  return [
+    `vapi: call ${call.callId} to ${call.agent.id}, turn timing:`,
+    [
+      ...(filler === undefined ? [] : [`filler at ${ms(filler)}`]),
+      ...(first === undefined ? [] : [`first sentence at ${ms(first)}`]),
+      `${ending} at ${ms(at)}`,
+      `${sentences} sentence${sentences === 1 ? '' : 's'}`,
+      ...(hold.stream ? [] : ['not streamed']),
+    ].join(', '),
+  ].join(' ') + '.';
+};
+
+export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, callLimit = CALL_LIMIT, now = Date.now }) => {
   const calls = new Map(); // sessionId -> call state
   const saying = new Set();
   let stopped = false;
@@ -153,13 +174,31 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     clearTimeout(hold.handoff);
   };
 
+  /** Logs a timed request's timing line, once, when its answer ends. */
+  const timed = (call, hold, ending) => {
+    if (hold.timing === undefined) return;
+    log(timingLine(call, hold, ending, now()));
+    hold.timing = undefined;
+  };
+
   /** Ends a request's answer; the line is free unless a newer request holds it. */
-  const release = (call, hold) => {
+  const release = (call, hold, ending = 'done') => {
     clearTimers(hold);
     hold.reply.end();
+    timed(call, hold, ending);
     if (call.hold === hold) {
       call.hold = undefined;
     }
+  };
+
+  /** Writes one of the agent's sentences to a request's answer. False when it could not go out. */
+  const sayTo = (hold, sentence) => {
+    if (!hold.reply.write(sentence)) return false;
+    if (hold.timing) {
+      hold.timing.first ??= now();
+      hold.timing.sentences += 1;
+    }
+    return true;
   };
 
   const armHandoff = (call, hold) => {
@@ -169,7 +208,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
       hold.handedOff = true;
       hold.reply.write(HANDOFF);
       log(`vapi: call ${call.callId} to ${call.agent.id} handed off after ${call.agent.handOffAfterSeconds}s without a word; the rest is said through the control URL.`);
-      release(call, hold);
+      release(call, hold, 'handed off');
     }, call.agent.handOffAfterSeconds * 1000);
   };
 
@@ -208,7 +247,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
   const deliver = (call, sentences) => {
     if (call.ended) return;
     for (const sentence of sentences) {
-      if (call.hold && call.hold.reply.write(sentence)) {
+      if (call.hold && sayTo(call.hold, sentence)) {
         // Only words that went out keep the caller listening: a reply that doesn't stream holds them till it ends.
         if (call.hold.stream) armHandoff(call, call.hold);
       } else if (!call.dropping) {
@@ -217,12 +256,19 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     }
   };
 
-  /** A request takes the line: an older one is ended, and words owed are said first. */
-  const holdLine = (call, response, stream, { timed = true } = {}) => {
+  /**
+   * A request takes the line: an older one is ended, and words owed are said
+   * first. A request that waits on the agent (`waits`) is timed from
+   * `received`, when it came in.
+   */
+  const holdLine = (call, response, stream, { waits = true, received = now() } = {}) => {
     if (call.hold) {
-      release(call, call.hold);
+      release(call, call.hold, 'replaced by a newer request');
     }
     const hold = { reply: openReply(response, { stream }), stream };
+    if (waits) {
+      hold.timing = { received, filler: undefined, first: undefined, sentences: 0 };
+    }
     call.hold = hold;
     call.dropping = false;
     response.on('close', () => {
@@ -230,17 +276,18 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         // Vapi gave up on this request: the caller talked over the reply.
         // The turn goes on; what it says from here stays in the session.
         clearTimers(hold);
+        timed(call, hold, 'closed by Vapi');
         call.hold = undefined;
         call.dropping = true;
       }
     });
     const owed = call.owed;
     call.owed = [];
-    for (const sentence of owed) hold.reply.write(sentence);
-    if (timed) {
+    for (const sentence of owed) sayTo(hold, sentence);
+    if (waits) {
       if (stream && call.agent.fillerAfterSeconds > 0) {
         hold.filler = setTimeout(() => {
-          if (call.hold === hold && !hold.reply.spoke) hold.reply.write(FILLER);
+          if (call.hold === hold && !hold.reply.spoke && hold.reply.write(FILLER) && hold.timing) hold.timing.filler = now();
         }, call.agent.fillerAfterSeconds * 1000);
       }
       armHandoff(call, hold);
@@ -255,7 +302,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     call.stops += 1;
     call.speech.discard();
     call.owed = [];
-    const hold = holdLine(call, response, stream, { timed: false });
+    const hold = holdLine(call, response, stream, { waits: false });
     hold.reply.write(turns + tasks > 0 ? STOPPED : NOTHING_TO_STOP);
     release(call, hold);
     // What the stopped turn, or a stopped task's notice, still says is not for the caller.
@@ -264,7 +311,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
   };
 
   /** One caller turn, after the request checks. Ends `response` when its answer is done. */
-  const turn = async ({ agent, callId, caller, controlUrl, messages, after, stream, response }) => {
+  const turn = async ({ agent, callId, caller, controlUrl, messages, after, stream, response, received = now() }) => {
     const call = callFor({ agent, callId, caller });
     if (isVapiControlUrl(controlUrl)) {
       call.controlUrl = controlUrl;
@@ -298,12 +345,12 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
       // The same request again: its turn is live or done, and the gateway says which.
       dispatch = call.last;
     } else {
-      const hold = holdLine(call, response, stream, { timed: false });
+      const hold = holdLine(call, response, stream, { waits: false });
       release(call, hold);
       return;
     }
 
-    const hold = holdLine(call, response, stream);
+    const hold = holdLine(call, response, stream, { received });
     const stops = call.stops;
     let repeat;
     let session;
@@ -358,9 +405,9 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     } else if (repeat === 'finished') {
       const speech = createSpeakable();
       const reply = turnReplyFor(session, dispatch.key);
-      for (const sentence of [...speech.push(reply ?? ''), ...speech.flush()]) hold.reply.write(sentence);
+      for (const sentence of [...speech.push(reply ?? ''), ...speech.flush()]) sayTo(hold, sentence);
     }
-    release(call, hold);
+    release(call, hold, stopping ? 'refused by the stopping daemon' : failed ? 'failed' : 'done');
   };
 
   /** A turn on a call's session ended: what it still held is said, or let go after an interruption. */
@@ -433,7 +480,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     call.ended = true;
     call.owed = [];
     call.speech.discard();
-    if (call.hold) release(call, call.hold);
+    if (call.hold) release(call, call.hold, 'cut off by the call ending');
     calls.delete(sessionId);
     return { turns: call.turns };
   };
@@ -445,7 +492,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     async stop() {
       stopped = true;
       for (const call of calls.values()) {
-        if (call.hold) release(call, call.hold);
+        if (call.hold) release(call, call.hold, 'cut off by the daemon stopping');
       }
       await Promise.allSettled([...saying]);
     },

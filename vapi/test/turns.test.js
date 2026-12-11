@@ -15,11 +15,11 @@ afterEach(async () => {
 });
 
 /** An adapter on a loopback port with a gateway the test drives; `timing` in seconds. */
-const start = async ({ agent = {}, secrets = {}, timing = {}, gateway = scriptedGateway(), fetch = fakeFetch() } = {}) => {
+const start = async ({ agent = {}, secrets = {}, timing = {}, gateway = scriptedGateway(), fetch = fakeFetch(), now } = {}) => {
   const parsed = parseVapiConfig(baseConfig(agent), { blair: { ...SECRETS, ...secrets } });
   Object.assign(parsed.agents.get('blair'), timing);
   const logs = [];
-  const adapter = createVapiAdapter({ ...parsed, log: (line) => logs.push(line), warn: (line) => logs.push(line), fetch: fetch.fetch });
+  const adapter = createVapiAdapter({ ...parsed, log: (line) => logs.push(line), warn: (line) => logs.push(line), fetch: fetch.fetch, ...(now ? { now } : {}) });
   await adapter.start(gateway);
   running.push(adapter);
   return { adapter, port: adapter.address().port, gateway, fetch, logs };
@@ -38,6 +38,9 @@ const until = async (check, what = 'the condition') => {
   }
   assert.fail(`timed out waiting for ${what}`);
 };
+
+/** The per-request timing lines in the log. */
+const timings = (logs) => logs.filter((line) => line.includes('turn timing'));
 
 const controlSays = (fetch) => fetch.calls
   .filter((call) => call.url === CONTROL_URL)
@@ -133,6 +136,63 @@ test('markdown in the reply is spoken as plain sentences', async () => {
   await until(() => gateway.started.length === 1, 'the dispatch');
   await gateway.finish(gateway.started[0], '**Merged.** The PR is at https://github.com/example/repo/pull/1.\n```sh\ngit pull\n```');
   assert.equal(spokenText((await call.done).text), `Merged. The PR is at ${LINK}. ${CODE_NOTE}`);
+});
+
+test('a request that waits on the agent logs one timing line, in ms from when it came in: filler, first sentence, done and the sentence count, with no words or number', async () => {
+  let clock = 10_000;
+  const { port, gateway, logs } = await start({ now: () => clock, timing: { fillerAfterSeconds: 0.2, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('What is on the board?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  clock = 10_400;
+  await until(() => call.text() === FILLER, 'the filler');
+  clock = 11_850;
+  const [turn] = gateway.started;
+  await gateway.speak(turn, 'Two cards are open. ');
+  await until(() => call.text() === `${FILLER} Two cards are open.`, 'the first sentence');
+  clock = 12_300;
+  await gateway.speak(turn, 'Both wait on you.');
+  clock = 13_210;
+  await gateway.finish(turn, '', { streamed: true });
+  assert.equal(spokenText((await call.done).text), `${FILLER} Two cards are open. Both wait on you.`);
+  assert.deepEqual(timings(logs), [`vapi: call ${CALL_ID} to blair, turn timing: filler at 400 ms, first sentence at 1850 ms, done at 3210 ms, 2 sentences.`]);
+  const logged = logs.join('\n');
+  for (const words of ['board', 'cards', 'wait on you', CALLER, CALLER.slice(1)]) assert.ok(!logged.includes(words), `the log carries "${words}"`);
+});
+
+test('the timing line says how a request ended before its turn did: handed off, or closed by Vapi when the caller talked over it', async () => {
+  let clock = 0;
+  const slow = await start({ now: () => clock, timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.1 } });
+  const waiting = openLlm(slow.port, { ...llmRequest(greeted(user('Check every open PR.'))), stream: false });
+  await until(() => slow.gateway.started.length === 1, 'the dispatch');
+  clock = 8_000;
+  await waiting.done;
+  assert.deepEqual(timings(slow.logs), [`vapi: call ${CALL_ID} to blair, turn timing: handed off at 8000 ms, 0 sentences, not streamed.`]);
+
+  const talked = await start({ now: () => clock });
+  clock = 20_000;
+  const call = openLlm(talked.port, llmRequest(greeted(user('Read me the list.'))));
+  await until(() => talked.gateway.started.length === 1, 'the dispatch');
+  clock = 20_900;
+  await talked.gateway.speak(talked.gateway.started[0], 'First item. ');
+  await until(() => call.text() === 'First item.', 'the first item');
+  clock = 21_300;
+  call.close();
+  await until(() => timings(talked.logs).length === 1, 'the timing line');
+  assert.deepEqual(timings(talked.logs), [`vapi: call ${CALL_ID} to blair, turn timing: first sentence at 900 ms, closed by Vapi at 1300 ms, 1 sentence.`]);
+});
+
+test('a request a newer one takes over logs that, and a stop or a request with no new words logs no timing line', async () => {
+  let clock = 0;
+  const { port, gateway, logs } = await start({ now: () => clock });
+  const call = openLlm(port, llmRequest(greeted(user('Clean up the board.'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  clock = 2_500;
+  const stop = await postLlm(port, llmRequest(greeted(user('Clean up the board.'), user('Stop.'))));
+  assert.equal(spokenText(stop.text), STOPPED);
+  await call.done;
+  const empty = await postLlm(port, llmRequest([said('Hi.')]));
+  assert.equal(spokenText(empty.text), '');
+  assert.deepEqual(timings(logs), [`vapi: call ${CALL_ID} to blair, turn timing: replaced by a newer request at 2500 ms, 0 sentences.`]);
 });
 
 test('a slow turn gets a filler, then hands off; what it says after that is spoken through the control URL when it ends', async () => {

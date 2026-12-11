@@ -36,8 +36,8 @@ const voiceFetch = (voice = () => OPENING) => fakeFetch(async (url, init) => {
   return typeof answer === 'string' ? { status: 200, body: { choices: [{ message: { role: 'assistant', content: answer } }] } } : answer;
 });
 
-const start = async ({ timing = {}, voiceLayer = { url: VOICE_URL, model: 'fast-1' }, fetch = voiceFetch(), gateway = scriptedGateway(), quietMs = 5_000 } = {}) => {
-  const parsed = parseVapiConfig(baseConfig(voiceLayer ? { voiceLayer } : {}), { blair: { ...SECRETS, voiceKey: VOICE_KEY } });
+const start = async ({ timing = {}, voiceLayer = { url: VOICE_URL, model: 'fast-1' }, agent = {}, secrets = {}, fetch = voiceFetch(), gateway = scriptedGateway(), quietMs = 5_000 } = {}) => {
+  const parsed = parseVapiConfig(baseConfig({ ...agent, ...(voiceLayer ? { voiceLayer } : {}) }), { blair: { ...SECRETS, voiceKey: VOICE_KEY, ...secrets } });
   Object.assign(parsed.agents.get('blair'), timing);
   const logs = [];
   const adapter = createVapiAdapter({ ...parsed, log: (line) => logs.push(line), warn: (line) => logs.push(line), fetch: fetch.fetch, quietMs });
@@ -76,6 +76,20 @@ test('with a voice layer, the silence filler is the voice model\'s line, flushed
   assert.ok(!prompt.includes('A phone call'), 'the plugin\'s call note is for the agent, not the voice model');
   assert.ok(logs.some((line) => /voice filler at \d+ ms/.test(line)), logs.join('\n'));
   assert.ok(logs.every((line) => !line.includes(VOICE_KEY)));
+});
+
+test('the voice model never sees the keypad code: only turns after the passcode gate go to it', async () => {
+  const { port, gateway, fetch } = await start({ agent: { passcode: true, firstMessage: 'Hi, it is Blair.' }, secrets: { passcode: '2468' }, timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 5 } });
+  const prompt = { role: 'assistant', content: 'Please enter your passcode, then press pound.' };
+  const keypad = user("User's Keypad Entry: 2468");
+  await openLlm(port, llmRequest([prompt, keypad])).done;
+  const call = openLlm(port, llmRequest([prompt, keypad, { role: 'assistant', content: 'Hi, it is Blair.' }, user('What is on the board?')]));
+  await until(() => call.text() === OPENING, 'the voice line');
+  await gateway.finish(gateway.started[0], 'Two cards are open.');
+  await call.done;
+  const asked = voiceCalls(fetch).map((request) => request.init.body).join('\n');
+  assert.match(asked, /What is on the board\?/);
+  assert.ok(!asked.includes('2468') && !/keypad/i.test(asked), asked);
 });
 
 test('a tool the agent starts before saying anything gets the voice line at once, in place of the tool\'s fixed filler', async () => {

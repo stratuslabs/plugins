@@ -24,6 +24,8 @@ import { turnFailureFor } from './turns.js';
  *   `llmKey`. The caller is checked again, then the passcode gate, and only
  *   then does the turn reach the agent (lib/line.js).
  *
+ * `endCall` is the `call.hangup` tool's way in (lib/hangup.js).
+ *
  * Every request is authenticated before its body is parsed, and a request
  * authenticated as one agent never reaches another agent's number. How
  * Vapi reaches this listener (a tunnel, a proxy, Fly's edge) is the
@@ -77,7 +79,7 @@ const reply = (response, status, body) => {
   response.end(raw);
 };
 
-export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, warn = () => {}, fetch = globalThis.fetch, now = Date.now, callLimit = CALL_LIMIT }) => {
+export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, warn = () => {}, fetch = globalThis.fetch, now = Date.now, callLimit = CALL_LIMIT, quietMs }) => {
   const byNumber = new Map([...agents.values()].map((agent) => [agent.phoneNumberId, agent]));
   const gates = new Map(
     [...agents.values()]
@@ -266,7 +268,7 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
     reply(response, 200, {});
   };
 
-  const onModelRequest = async (request, response, raw) => {
+  const onModelRequest = async (request, response, raw, received) => {
     const keyed = [...agents.values()].filter((agent) => bearerMatches(request.headers.authorization, agent.secrets.llmKey));
     if (keyed.length === 0) {
       reply(response, 401);
@@ -329,10 +331,11 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
       reply(response, 503);
       return;
     }
-    await line.turn({ agent, callId, caller, controlUrl: body.call?.monitor?.controlUrl, messages, after, stream, response });
+    await line.turn({ agent, callId, caller, controlUrl: body.call?.monitor?.controlUrl, messages, after, stream, response, received });
   };
 
   const handle = async (request, response) => {
+    const received = now();
     const path = new URL(request.url ?? '/', 'http://localhost').pathname;
     if (path !== EVENTS_PATH && path !== MODEL_PATH) {
       reply(response, 404);
@@ -356,13 +359,18 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
       onEvent(request, response, raw);
       return;
     }
-    await onModelRequest(request, response, raw);
+    await onModelRequest(request, response, raw, received);
   };
 
   const adapter = {
     name: 'vapi',
     checked: Promise.resolve(),
     address: () => server?.address() ?? undefined,
+    /** The agent hangs up the call `sessionId` is on (the `call.hangup` tool). See line.hangUp. */
+    async endCall({ sessionId, goodbye }) {
+      if (!line) return { result: 'no-line' };
+      return line.hangUp({ sessionId, goodbye });
+    },
     async start(gateway) {
       if (agents.size === 0) {
         log('vapi: no agent has a phone number and its secrets, so the line is not listening.');
@@ -370,7 +378,7 @@ export const createVapiAdapter = ({ publicUrl, listen, agents, log = () => {}, w
       }
       host = gateway;
       shuttingDown = false;
-      line = createLine({ gateway, fetch, log, warn, ...(callLimit ? { callLimit } : {}) });
+      line = createLine({ gateway, fetch, log, warn, now, ...(callLimit ? { callLimit } : {}), ...(quietMs === undefined ? {} : { quietMs }) });
       unsubscribe = gateway.bus.subscribe(line.onEvent);
       server = createServer((request, response) => {
         handle(request, response).catch((error) => {

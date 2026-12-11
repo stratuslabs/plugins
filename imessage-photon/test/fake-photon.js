@@ -1,10 +1,14 @@
+import { deflateSync } from 'node:zlib';
+
 /**
  * A stand-in Photon line with the parts of the Advanced iMessage SDK's
  * client the channel uses: a numbered, durable event log replayed by
  * `events.catchUp(since)`, live `messages.subscribeEvents()` streams,
  * `messages.sendText` and `messages.sendAttachment` (recording the
  * clientMessageId and dropping a repeat of one, as Photon does),
- * `attachments.upload`, `chats.create` and `chats.setTyping`.
+ * `attachments.upload`, `chats.create`, `chats.setTyping`,
+ * `chats.markRead` and `attachments.downloadStream` (a header frame, then
+ * the file's bytes in chunks, then a Live Photo's video if it has one).
  *
  * `receive` appends a received message to the log and pushes it to every
  * live stream; `drop` fails the live streams, as a lost connection does;
@@ -86,6 +90,54 @@ class LiveStream {
   }
 }
 
+/** One download of a file `file(...)` registered: frames as Photon streams them, and closable mid-way. */
+const downloadOf = (file, record) => {
+  let closed = false;
+  let wakeClosed;
+  const closedNow = new Promise((resolve) => {
+    wakeClosed = resolve;
+  });
+  return {
+    async close() {
+      closed = true;
+      record.closed = true;
+      wakeClosed();
+    },
+    async *[Symbol.asyncIterator]() {
+      if (!file) {
+        throw new Error('NOT_FOUND: no such attachment: test');
+      }
+      if (file.gate) {
+        // A real download holds a socket open while it waits; so does this,
+        // or a test waiting on it would end with the event loop.
+        const socket = setInterval(() => {}, 1000);
+        try {
+          await Promise.race([file.gate, closedNow]);
+        } finally {
+          clearInterval(socket);
+        }
+      }
+      if (closed) {
+        return;
+      }
+      if (file.fail) {
+        throw file.fail;
+      }
+      yield { type: 'header', info: file.info };
+      for (let at = 0; at < file.bytes.length; at += file.chunk) {
+        if (closed) {
+          return;
+        }
+        record.sent += Math.min(file.chunk, file.bytes.length - at);
+        yield { type: 'primaryChunk', data: file.bytes.subarray(at, at + file.chunk) };
+      }
+      if (file.companion) {
+        yield { type: 'companionChunk', data: file.companion };
+      }
+    },
+  };
+};
+
 const replayOf = (events, since, { reject, onOpen } = {}) => {
   let closed = false;
   const stream = {
@@ -114,8 +166,11 @@ export const createFakePhoton = () => {
   const live = new Set();
   const sent = [];
   const typing = [];
+  const read = [];
   const created = [];
   const catchUps = [];
+  const files = new Map();
+  const downloads = [];
   const seenIds = new Set();
   const uploads = [];
   const attachmentSends = [];
@@ -126,6 +181,7 @@ export const createFakePhoton = () => {
   let offline;
   let rejectCursor;
   let failSend = () => false;
+  let failRead;
   let duringCatchUp;
 
   const client = {
@@ -197,6 +253,11 @@ export const createFakePhoton = () => {
         uploads.push({ guid, fileName, data: Buffer.from(data) });
         return { attachment: { guid, fileName, mimeType: 'application/octet-stream', totalBytes: data.length } };
       },
+      downloadStream: (guid) => {
+        const record = { guid, sent: 0, closed: false };
+        downloads.push(record);
+        return downloadOf(files.get(guid), record);
+      },
     },
     chats: {
       create: async ([handle]) => {
@@ -205,6 +266,16 @@ export const createFakePhoton = () => {
       },
       setTyping: async (chat, on) => {
         typing.push([chat, on]);
+      },
+      markRead: async (chat) => {
+        if (failRead === 'hang') {
+          return new Promise(() => {});
+        }
+        if (failRead === 'throw') {
+          throw new Error('Photon refused markRead: test');
+        }
+        read.push(chat);
+        return undefined;
       },
     },
     closed: false,
@@ -220,9 +291,22 @@ export const createFakePhoton = () => {
     uploads,
     attachmentSends,
     typing,
+    read,
     created,
     catchUps,
+    downloads,
     liveCount: () => live.size,
+    /**
+     * A file on the line that `attachments.downloadStream(guid)` serves:
+     * `bytes` in `chunk`-sized frames, after `gate` (a promise) settles;
+     * `fail` throws instead; `companion` is a Live Photo's video. Returns
+     * the attachment as a received message lists it.
+     */
+    file(guid, { bytes = Buffer.alloc(0), fileName = guid, mimeType = 'application/octet-stream', isSticker = false, totalBytes = bytes.length, chunk = 64 * 1024, gate, fail, companion } = {}) {
+      const info = { guid, fileName, mimeType, isSticker, isHidden: false, isOutgoing: false, totalBytes, transferState: 'finished', uti: 'public.data' };
+      files.set(guid, { info, bytes, chunk, gate, fail, companion });
+      return info;
+    },
     /** A text to the line; returns its event. */
     receive({ from, text = 'hi', service = 'iMessage', chat, at = Date.now(), attachments = [], fromMe = false } = {}) {
       sequence += 1;
@@ -275,6 +359,10 @@ export const createFakePhoton = () => {
     failSends(check) {
       failSend = check;
     },
+    /** 'throw' makes chats.markRead fail, 'hang' makes it never settle. */
+    failMarkRead(mode) {
+      failRead = mode;
+    },
     failUploads(check) {
       failUpload = check;
     },
@@ -302,4 +390,45 @@ export const fakeTokenFetch = ({ type = 'shared', expiresIn = 3600, status = 200
     return { ok: true, status: 200, json: async () => ({ succeed: true, data }) };
   };
   return { fetch, calls };
+};
+
+/** A complete PNG of `width` x `height`, which core's imageDimensions reads. */
+export const pngBytes = (width = 4, height = 3) => {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    return c >>> 0;
+  });
+  const crc = (bytes) => {
+    let c = 0xffffffff;
+    for (const byte of bytes) {
+      c = crcTable[(c ^ byte) & 255] ^ (c >>> 8);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc(body));
+    return Buffer.concat([length, body, sum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  const rows = Buffer.alloc((width * 3 + 1) * height, 90);
+  for (let y = 0; y < height; y += 1) {
+    rows[y * (width * 3 + 1)] = 0;
+  }
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(rows)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
 };

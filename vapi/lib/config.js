@@ -22,10 +22,11 @@
  *       startSpeakingPlan?, stopSpeakingPlan?, // Vapi's turn-taking plans, passed as given
  *       maxDurationSeconds?: 3600,
  *       timeoutSeconds?: 20,                   // how long Vapi waits for a first token
- *       fillerAfterSeconds?: 3,                // silence before "One moment." (0: never)
+ *       fillerAfterSeconds?: 3,                // silence before "Give me a sec." (0: no filler, a tool's included)
  *       handOffAfterSeconds?: 12,              // silence before the turn goes on without the caller waiting
  *       vapiLogs?: false,                      // keep Vapi's call logs and transcript
  *       summaryTo?: { channel: 'slack', to: 'C…', thread?: '…' },  // where the agent posts a summary after the call
+ *       voiceLayer?: { url: 'https://…/chat/completions', model: '…' }, // a fast model for the fillers (lib/voice.js)
  *     }
  *   }
  * }
@@ -33,7 +34,9 @@
  * A config mistake throws: the operator wrote it and should hear at once.
  * Missing secrets skip that agent with a reason, the way plugin-discord
  * skips an agent with no bot token, because storing them is a separate
- * step (`stratus channel set vapi`).
+ * step (`stratus channel set vapi`). A voice layer with no stored
+ * `voiceKey` (and a model server off this machine) leaves the agent on the
+ * fixed lines, with a note: the phone line doesn't depend on it.
  */
 
 const AGENT_ID = /^[a-z0-9][a-z0-9_-]*$/;
@@ -86,6 +89,37 @@ const optional = (value, type, where) => {
     fail(`${where} must be ${type === 'object' ? 'an object' : `a ${type}`}.`);
   }
   return value;
+};
+
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/** The voice layer's endpoint and model: https, or http to a model server on this machine. */
+const voiceLayerOf = (value, where) => {
+  if (value === undefined) {
+    return undefined;
+  }
+  const shape = `${where} must be { "url": "<an OpenAI-compatible chat completions URL>", "model": "<model name>" }`;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    fail(`${shape}.`);
+  }
+  const extra = Object.keys(value).filter((key) => !['url', 'model'].includes(key));
+  if (extra.length > 0) {
+    fail(`${where} takes url and model only (got ${extra.join(', ')}).`);
+  }
+  let url;
+  try {
+    url = new URL(value.url);
+  } catch {
+    fail(`${shape} (url ${JSON.stringify(value.url)} is not a URL).`);
+  }
+  const local = url.protocol === 'http:' && LOOPBACK.has(url.hostname);
+  if ((url.protocol !== 'https:' && !local) || url.username || url.password) {
+    fail(`${where}.url must be https, or http only to a model server on this machine, with no credentials in it: the key goes in the voiceKey secret.`);
+  }
+  if (typeof value.model !== 'string' || value.model.trim().length === 0 || /[\u0000-\u001f]/.test(value.model)) {
+    fail(`${where}.model must name the model, like "gpt-4.1-mini".`);
+  }
+  return { url: value.url, model: value.model.trim(), local };
 };
 
 /** Where the agent posts a call's summary: a message.send destination, never another call. */
@@ -157,6 +191,7 @@ export const parseVapiConfig = (config = {}, secrets = {}) => {
   };
   const agents = new Map();
   const skipped = [];
+  const notes = [];
   const numbers = new Map();
   for (const [agentId, override] of Object.entries(overrides)) {
     if (!AGENT_ID.test(agentId)) {
@@ -195,6 +230,7 @@ export const parseVapiConfig = (config = {}, secrets = {}) => {
       handOffAfterSeconds: numberRange(entry.handOffAfterSeconds, DEFAULT_HAND_OFF_AFTER_SECONDS, 1, 300, `${where}.handOffAfterSeconds`),
       summaryTo: summaryToOf(entry.summaryTo, `${where}.summaryTo`),
     };
+    const voiceLayer = voiceLayerOf(entry.voiceLayer, `${where}.voiceLayer`);
     if (agent.fillerAfterSeconds > 0 && agent.fillerAfterSeconds >= agent.handOffAfterSeconds) {
       fail(`${where}.fillerAfterSeconds must be less than handOffAfterSeconds, or 0 for no filler.`);
     }
@@ -209,8 +245,13 @@ export const parseVapiConfig = (config = {}, secrets = {}) => {
       skipped.push({ agentId, why: `vapi: ${agentId} ${problem}` });
       continue;
     }
+    const voiceKey = typeof stored.voiceKey === 'string' && stored.voiceKey.length > 0 ? stored.voiceKey : undefined;
+    if (voiceLayer && !voiceKey && !voiceLayer.local) {
+      notes.push({ agentId, why: `vapi: ${agentId} has a voiceLayer but no voiceKey stored, so its callers hear the fixed fillers. Store the key with \`stratus channel set vapi --agent ${agentId} voiceKey\`.` });
+    }
     agents.set(agentId, {
       ...agent,
+      voiceLayer: voiceLayer && (voiceKey || voiceLayer.local) ? { url: voiceLayer.url, model: voiceLayer.model, ...(voiceKey ? { key: voiceKey } : {}) } : undefined,
       passcode: wantsPasscode ? stored.passcode : undefined,
       secrets: {
         webhookSecret: stored.webhookSecret,
@@ -221,5 +262,5 @@ export const parseVapiConfig = (config = {}, secrets = {}) => {
       },
     });
   }
-  return { publicUrl, listen, agents, skipped };
+  return { publicUrl, listen, agents, skipped, notes };
 };

@@ -15,6 +15,10 @@ import path from 'node:path';
  * - `settled`: events after the cursor that are already settled, because
  *   an earlier one is still open. A catch-up skips them.
  *
+ * The record also keeps `chats`: for each person, the line and chat they
+ * last texted the agent from, so the agent can still text them first after
+ * a restart. Older versions ignore it.
+ *
  * One file per agent, `<agentId>.json`, written whole to a temporary file
  * that is synced and renamed over the old one, so a crash leaves either
  * the old record or the new one. Owner-only.
@@ -56,14 +60,24 @@ export const createCursorStore = ({ directory }) => {
         || !Object.values(record.lines).every(validLine)) {
         throw new Error(`${fileFor(agentId)} does not hold a read position this version understands`);
       }
-      return { lines: record.lines };
+      // Where to text each person. Optional, and a bad entry is only
+      // dropped: the worst a lost route costs is waiting for their next text.
+      const chats = {};
+      if (record.chats !== null && typeof record.chats === 'object') {
+        for (const [handle, route] of Object.entries(record.chats)) {
+          if (typeof route?.line === 'string' && typeof route?.chatGuid === 'string') {
+            chats[handle] = { line: route.line, chatGuid: route.chatGuid };
+          }
+        }
+      }
+      return { lines: record.lines, chats };
     },
     save(agentId, record) {
       const file = fileFor(agentId);
       const temporary = `${file}.${process.pid}.tmp`;
       const fd = openSync(temporary, 'w', 0o600);
       try {
-        writeSync(fd, `${JSON.stringify({ version: VERSION, lines: record.lines })}\n`);
+        writeSync(fd, `${JSON.stringify({ version: VERSION, lines: record.lines, ...(record.chats && Object.keys(record.chats).length > 0 ? { chats: record.chats } : {}) })}\n`);
         fsyncSync(fd);
       } finally {
         closeSync(fd);

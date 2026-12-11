@@ -1,16 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-import { latestTurnReply, turnFailureFor, turnFilesFor, turnReplyFor } from '@stratusagent/core';
+import { turnFailureFor, turnFilesFor } from '@stratusagent/core';
 
 import { admit, idempotencyKeyFor, sessionIdFor } from './admission.js';
+import { defaultConvertImage, readAttachments, userMessageFor } from './attachments.js';
 import { newCode, outcomeText, parseAnswer, promptText, WRONG_ANSWER_LIMIT } from './approvals.js';
 import { createPhotonAuth } from './cloud.js';
 import { createCursorStore } from './cursor.js';
 import { readOwnFile } from './files.js';
 import { maskHandle, normalizeHandle } from './handles.js';
 import { createLineIntake } from './intake.js';
-import { splitMessages, toPlainText } from './text.js';
+import { bubblesOf, splitMessages, toPlainText } from './text.js';
 
 export const CHANNEL = 'imessage-photon';
 
@@ -32,11 +33,40 @@ const sleepFor = (ms, signal) => new Promise((resolve) => {
 /** The texts `text` goes out as; none when only formatting is left. */
 const piecesOf = (text, markdown) => splitMessages(markdown ? toPlainText(text) : text);
 
+/**
+ * What a turn said, in order: the text of each assistant message from the
+ * user message carrying `key` up to the next turn's (core's `carriesKey`
+ * and `startsTurn`, which `turnReplyFor` reads by). Core's loop records
+ * each text of a response as a message of its own, so the words written
+ * before a tool call are here, and the answer last. A provider that runs
+ * its own tool loop records only its answer. With no message carrying the
+ * key (a host that ignores keys), the newest turn's.
+ */
+const saidIn = (session, key) => {
+  const messages = session?.messages ?? [];
+  const startsTurn = (message) => message.role === 'user' && message.steered !== true;
+  let start = messages.findLastIndex((message) => message.role === 'user'
+    && (message.idempotencyKey === key || message.absorbedKeys?.includes(key) === true));
+  if (start < 0) {
+    start = messages.findLastIndex(startsTurn);
+  }
+  const next = messages.findIndex((message, index) => index > start && startsTurn(message));
+  return messages.slice(start + 1, next < 0 ? undefined : next)
+    .filter((message) => message.role === 'assistant' && typeof message.content === 'string' && message.content.trim().length > 0)
+    .map((message) => message.content);
+};
+
+/** A short digest of something said, for the ids of its texts. */
+const digestOf = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
+
 /** A UUID-shaped id that is the same for the same key: Photon drops a second send with one it has seen. */
 const clientMessageIdFor = (key) => {
   const hex = createHash('sha256').update(key).digest('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 };
+
+/** A text with no files: nothing to read before its turn. */
+const NO_FILES = Object.freeze({ images: [], texts: [], unread: [], stickers: 0 });
 
 /**
  * The files a turn's tool results named (`turnFilesFor`), in the order
@@ -53,16 +83,6 @@ const turnFiles = (session, idempotencyKey) => {
     return { ...file, key: `${idempotencyKey}:file:${file.position}:${index}` };
   });
   return keyed.filter((file, index) => !keyed.slice(index + 1).some((later) => later.path === file.path));
-};
-
-/** What the person typed, then a note naming the files the agent can't open on this channel yet. */
-const userMessageFor = (message) => {
-  if (message.attachments.length === 0) {
-    return message.text;
-  }
-  const names = message.attachments.map((file) => `${file.fileName || 'a file'} (${file.mimeType || 'unknown type'})`).join(', ');
-  const note = `[They also sent ${message.attachments.length === 1 ? 'a file' : `${message.attachments.length} files`} this channel can't open yet: ${names}.]`;
-  return message.text.trim().length > 0 ? `${message.text}\n\n${note}` : note;
 };
 
 /**
@@ -102,14 +122,21 @@ export const createPhotonAdapter = ({
   startRetryMs = START_RETRY_MS,
   retryMs,
   random,
+  convertImage = defaultConvertImage,
 }) => {
-  // agentId -> { agent, lines: Map(lineKey -> { line, client, intake }), chats: Map(handle -> { line, chatGuid }) }
+  // agentId -> { agent, lines: Map(lineKey -> { line, client, intake }), chats: routes (handle -> { line, chatGuid }), kept across restarts }
   const running = new Map();
   // requestId -> an approval request put to approvers by text, while it is pending.
   const asks = new Map();
   // sessionId -> the AbortControllers of turns this adapter dispatched there and is waiting on.
   const turns = new Map();
+  // sessionId -> the speakers of turns this adapter dispatched there, oldest first.
+  const speaking = new Map();
   const toldStopped = new WeakSet();
+  // sessionId -> the newest text there still to reach the gateway: a text
+  // waits for the one before it, so turns start in the order texts came in
+  // even while one's files are downloading.
+  const handing = new Map();
   const stopController = new AbortController();
   const starting = new Set();
   let host;
@@ -122,14 +149,15 @@ export const createPhotonAdapter = ({
    * Sends `text` as one or more texts. Text with nothing left once its
    * markdown is gone is refused rather than reported as sent. With
    * `wanted`, stops quietly before any attempt once it says no, and
-   * returns false.
+   * returns false. With `bubbles`, the text goes out a text per paragraph
+   * (`bubblesOf`), the way an answer does.
    *
    * Every piece carries a client message id that its retries reuse, so a
    * send Photon took but never confirmed arrives once. `key` makes the id
    * the same across restarts too; without one it holds for this call.
    */
-  const sendPieces = async (agentId, client, chatGuid, text, { markdown = true, key, wanted } = {}) => {
-    const pieces = piecesOf(text, markdown);
+  const sendPieces = async (agentId, client, chatGuid, text, { markdown = true, key, wanted, bubbles = false } = {}) => {
+    const pieces = bubbles ? bubblesOf(text) : piecesOf(text, markdown);
     if (pieces.length === 0) {
       throw new Error('there is nothing to send: the message is empty once formatted for iMessage');
     }
@@ -373,10 +401,12 @@ export const createPhotonAdapter = ({
    * "stop" from an approver over iMessage, while a turn runs in their
    * conversation: ends it, including a turn the host recovered after a
    * restart that no adapter started. With nothing running it is an
-   * ordinary message. Only an approver, since a stop throws away work.
+   * ordinary message. Only an approver, since a stop throws away work, and
+   * only in a direct chat: their session is the direct one, so a "stop" said
+   * in a group must not end it.
    */
   const stopRequest = (agentId, agent, message) => {
-    if (!/^\s*stop[\s.!]*$/i.test(message.text) || message.service !== 'iMessage') {
+    if (!/^\s*stop[\s.!]*$/i.test(message.text) || message.service !== 'iMessage' || message.group) {
       return false;
     }
     const from = normalizeHandle(message.from);
@@ -397,6 +427,125 @@ export const createPhotonAdapter = ({
     }
     log(`imessage-photon: ${maskHandle(from)} stopped ${agentId}.`);
     return true;
+  };
+
+  /**
+   * Says what one turn says, as it says it: the words the agent writes
+   * before a tool call go out when the tool starts, and the rest when the
+   * turn ends (`finish`). Each thing said goes out a text per paragraph,
+   * under ids made from the turn's key, the words and how many times the
+   * turn said them before, so the same words get the same ids whether
+   * they went out while the turn ran or are sent from the session after a
+   * restart, and Photon keeps one copy.
+   *
+   * A provider that runs its own tool loop sends no response between its
+   * words and its tool call, so the words streamed since the last response
+   * or call are what it said before the tool. Core's loop sends the
+   * response first, and its text parts are what the session records.
+   */
+  const createSpeaker = ({ agentId, turnId, key, send, typingOn }) => {
+    const sent = new Set();
+    const said = new Map();
+    let words = '';
+    let running = true;
+    let chain = Promise.resolve();
+
+    const sayOne = async (text, times) => {
+      const id = `${key}:said:${digestOf(text)}:${times}`;
+      if (sent.has(id) || bubblesOf(text).length === 0) {
+        return false;
+      }
+      sent.add(id);
+      try {
+        await send(text, id);
+      } catch (error) {
+        // Sent again with the answer, under the same ids.
+        sent.delete(id);
+        throw error;
+      }
+      return true;
+    };
+
+    const sayNow = (text) => {
+      if (text.trim().length === 0) {
+        return;
+      }
+      const times = said.get(text) ?? 0;
+      said.set(text, times + 1);
+      chain = chain.then(async () => {
+        try {
+          if (await sayOne(text, times) && running) {
+            typingOn();
+          }
+        } catch (error) {
+          warn(`imessage-photon: ${agentId} could not send what it said before a tool call; it goes again with the answer: ${error.message}`);
+        }
+      });
+    };
+
+    return {
+      turnId,
+      onEvent(event) {
+        if (!running) {
+          return;
+        }
+        if (event.type === 'provider.delta') {
+          if (event.delta?.type === 'text') {
+            words += event.delta.text;
+          } else if (event.delta?.type === 'reset') {
+            words = '';
+          }
+          return;
+        }
+        if (event.type === 'provider.response') {
+          words = '';
+          const parts = event.parts ?? [];
+          if (parts.some((part) => part.type === 'tool-call')) {
+            for (const part of parts) {
+              if (part.type === 'text') {
+                sayNow(part.text);
+              }
+            }
+          }
+          return;
+        }
+        if (event.type === 'tool.called') {
+          sayNow(words);
+          words = '';
+        }
+      },
+      /** The turn is over: nothing more is said while it runs, and what was going out has gone. */
+      async drain() {
+        running = false;
+        await chain;
+      },
+      /**
+       * Sends what the turn said, in order, that hasn't gone out yet.
+       * Throws when a text can't be sent; the ones before it are out.
+       */
+      async finish(texts) {
+        await this.drain();
+        const times = new Map();
+        for (const text of texts) {
+          const before = times.get(text) ?? 0;
+          times.set(text, before + 1);
+          await sayOne(text, before);
+        }
+      },
+    };
+  };
+
+  /** The speaker of the turn running on a session now, if this adapter started it. */
+  const speakerFor = (sessionId) => {
+    const queue = speaking.get(sessionId);
+    if (!queue || queue.length === 0) {
+      return undefined;
+    }
+    if (host?.activeTurnId) {
+      const active = host.activeTurnId(sessionId);
+      return active === undefined ? undefined : queue.find((speaker) => speaker.turnId === active);
+    }
+    return queue[0];
   };
 
   /**
@@ -427,20 +576,102 @@ export const createPhotonAdapter = ({
       .catch((error) => log(`imessage-photon: could not ${on ? 'show' : 'clear'} the typing indicator: ${error.message}`));
   };
 
-  // Everything up to gateway.dispatch runs synchronously, so messages reach
-  // the gateway in the order intake hands them over.
+  /**
+   * Shows the sender their text was picked up: Photon marks every unread
+   * message in the chat read, and the sender sees "Read". Called only for
+   * a text the plugin acts on, so a refused one stays unread. Not awaited,
+   * like the typing indicator: a slow or failed call never holds up the
+   * turn or its place in line.
+   */
+  const markRead = (client, chatGuid) => {
+    if (typeof chatGuid !== 'string') {
+      return;
+    }
+    Promise.resolve()
+      .then(() => client.chats?.markRead?.(chatGuid))
+      .catch((error) => log(`imessage-photon: could not mark the chat read: ${error.message}`));
+  };
+
+  /**
+   * A finished turn's answer: everything it said that hasn't gone out yet
+   * (`saidIn`), sent in order. Nothing said, or only formatting, sends
+   * nothing. A text that can't be sent keeps the message: the next start
+   * reads it again, the gateway hands back the finished turn, and what
+   * went out is sent again under the same ids, so Photon keeps one copy.
+   */
+  const sayAnswer = async (agentId, speaker, texts) => {
+    if (texts.length === 0) {
+      return 'settled';
+    }
+    if (texts.every((text) => bubblesOf(text).length === 0)) {
+      // Only formatting, like a lone ---: nothing to text, so answered by
+      // saying nothing, as an empty reply is.
+      log(`imessage-photon: ${agentId}'s answer was empty once formatted for iMessage; nothing sent.`);
+      return 'settled';
+    }
+    try {
+      await speaker.finish(texts);
+    } catch (error) {
+      warn(`imessage-photon: ${agentId} could not send its answer; it will be sent after the next start: ${error.message}`);
+      return 'kept';
+    }
+    return 'settled';
+  };
+
+  /**
+   * A text's place in its conversation's line to the gateway: `before`
+   * settles once the text ahead of it has been handed over (undefined when
+   * none is waiting), and `handed()` lets the next one go.
+   */
+  const inOrder = (sessionId) => {
+    const before = handing.get(sessionId);
+    let release;
+    const handed = new Promise((resolve) => {
+      release = resolve;
+    });
+    const tail = (before ?? Promise.resolve()).then(() => handed);
+    handing.set(sessionId, tail);
+    let done = false;
+    return {
+      before,
+      handed: () => {
+        if (done) {
+          return;
+        }
+        done = true;
+        release();
+        if (handing.get(sessionId) === tail) {
+          handing.delete(sessionId);
+        }
+      },
+    };
+  };
+
+  // A text with no files and none ahead of it waiting reaches
+  // gateway.dispatch synchronously, so texts reach the gateway in the order
+  // intake hands them over; one with files, or behind one, waits its turn
+  // (inOrder).
   const answer = async (gateway, agentId, entry, message) => {
     const { agent } = entry;
     const lineEntry = entry.lines.get(message.line);
+    const from = normalizeHandle(message.from);
     const approval = answerApproval(agentId, agent, message);
     if (approval) {
+      // Taken as an answer only from an approver over iMessage; anyone
+      // else's guess is counted, not read. Never a group: marking it read
+      // would mark the refused texts of everyone else in it.
+      if (lineEntry && from !== null && agent.approvers.has(from) && message.service === 'iMessage' && !message.group) {
+        markRead(lineEntry.client, message.chatGuid);
+      }
       await approval;
       return 'settled';
     }
     if (stopRequest(agentId, agent, message)) {
+      if (lineEntry) {
+        markRead(lineEntry.client, message.chatGuid);
+      }
       return 'settled';
     }
-    const from = normalizeHandle(message.from);
     if (from !== null && agent.approvers.has(from) && message.service === 'iMessage' && !message.group && typeof message.chatGuid === 'string' && lineEntry) {
       // Where approvals reach an approver, whether or not they may also
       // talk to the agent: a shared-pool line can't open the chat itself.
@@ -470,36 +701,89 @@ export const createPhotonAdapter = ({
     const mine = turns.get(sessionId) ?? new Set();
     mine.add(controller);
     turns.set(sessionId, mine);
+    const speaker = createSpeaker({
+      agentId,
+      turnId: randomUUID(),
+      key: idempotencyKey,
+      send: (text, key) => (lineEntry
+        ? sendPieces(agentId, lineEntry.client, message.chatGuid, text, { key, bubbles: true })
+        : deliverTo(agentId, verdict.from, text, { key, bubbles: true })),
+      typingOn: () => {
+        if (lineEntry) {
+          typing(lineEntry.client, message.chatGuid, true);
+        }
+      },
+    });
+    const queue = speaking.get(sessionId) ?? [];
+    queue.push(speaker);
+    speaking.set(sessionId, queue);
     if (lineEntry) {
+      markRead(lineEntry.client, message.chatGuid);
       typing(lineEntry.client, message.chatGuid, true);
     }
+    const place = inOrder(sessionId);
+    let held = false;
     try {
-      session = await gateway.dispatch({
-        sessionId,
-        agentId,
-        userMessage: userMessageFor(message),
-        metadata,
-        turnId: randomUUID(),
-        signal: controller.signal,
-        idempotencyKey,
-        onRepeat: (kind) => {
-          repeat = kind;
-        },
-        onAbsorbed: () => {
-          absorbed = true;
-        },
-      });
+      let files = NO_FILES;
+      if (place.before || message.attachments.length > 0) {
+        await place.before;
+        // Read only once admitted: nothing is downloaded for a text the
+        // agent won't answer. "stop" or the daemon stopping ends it. A
+        // photo is decoded on this host (sips) only for a principal: under
+        // `admit: anyone` a stranger's file stays bytes for the model.
+        files = await readAttachments(lineEntry?.client, message.attachments, {
+          convertImage: verdict.senderTrust === 'user' ? convertImage ?? undefined : undefined,
+          convertRefused: verdict.senderTrust !== 'user' && typeof convertImage === 'function',
+          signal: AbortSignal.any([stopController.signal, controller.signal]),
+          warn,
+        });
+      }
+      if (stopping() && !controller.signal.aborted) {
+        // Stopped before its turn could start: read again, whole, at the next start.
+        held = true;
+      } else if (!controller.signal.aborted) {
+        const dispatched = gateway.dispatch({
+          sessionId,
+          agentId,
+          userMessage: userMessageFor(message.text, files),
+          ...(files.images.length > 0 ? { images: files.images } : {}),
+          metadata,
+          turnId: speaker.turnId,
+          signal: controller.signal,
+          idempotencyKey,
+          onRepeat: (kind) => {
+            repeat = kind;
+          },
+          onAbsorbed: () => {
+            absorbed = true;
+          },
+        });
+        place.handed();
+        session = await dispatched;
+      }
     } catch (error) {
       failure = error;
     } finally {
+      place.handed();
       mine.delete(controller);
       if (mine.size === 0 && turns.get(sessionId) === mine) {
         turns.delete(sessionId);
+      }
+      const left = (speaking.get(sessionId) ?? []).filter((other) => other !== speaker);
+      if (left.length > 0) {
+        speaking.set(sessionId, left);
+      } else {
+        speaking.delete(sessionId);
       }
       if (lineEntry) {
         typing(lineEntry.client, message.chatGuid, false);
       }
     }
+    if (held) {
+      return 'kept';
+    }
+    // What it said before a tool call goes out ahead of anything said now.
+    await speaker.drain();
     const replyTo = async (text) => {
       if (!lineEntry) {
         await deliverTo(agentId, verdict.from, text, { key: idempotencyKey });
@@ -520,55 +804,11 @@ export const createPhotonAdapter = ({
       // posts the answer.
       return 'settled';
     }
-    let reply;
-    let outcome = 'settled';
-    if (session) {
-      const failed = turnFailureFor(session, idempotencyKey);
-      reply = failed !== undefined
-        ? `Something went wrong and I couldn't finish that: ${failed}`
-        : repeat === 'finished' ? turnReplyFor(session, idempotencyKey) : latestTurnReply(session);
-    } else if (failure?.name === 'GatewayStoppingError') {
-      // Read again at the next start, and answered then.
-      outcome = 'kept';
-      reply = failure.restarting === true
-        ? "I'm restarting. I'll answer this when I'm back."
-        : "I'm shutting down. I'll answer this when I'm running again.";
-    } else {
-      // Told, not retried: the same refusal would come back each time.
-      warn(`imessage-photon: ${agentId} could not start a turn: ${failure instanceof Error ? failure.message : String(failure)}`);
-      reply = `I couldn't start on that: ${failure instanceof Error ? failure.message : String(failure)}`;
-    }
-    // The files the turn's tools made go first: they were made before the
-    // answer, which usually speaks of them.
-    const trouble = session ? await sendTurnFiles(agentId, entry, lineEntry, message.chatGuid, verdict.from, session, idempotencyKey) : [];
-    if (reply !== undefined && reply.trim().length > 0) {
-      if (piecesOf(reply, outcome !== 'kept').length === 0) {
-        // Only formatting, like a lone ---: nothing to text, so answered by
-        // saying nothing, as an empty reply is.
-        log(`imessage-photon: ${agentId}'s answer was empty once formatted for iMessage; nothing sent.`);
-      } else {
-        try {
-          if (outcome === 'kept') {
-            // A note, not the answer: no idempotency key, so the real answer
-            // after the restart isn't taken for a repeat of it.
-            if (lineEntry) {
-              await sendPieces(agentId, lineEntry.client, message.chatGuid, reply, { markdown: false });
-            } else {
-              await deliverTo(agentId, verdict.from, reply, { markdown: false });
-            }
-          } else {
-            await replyTo(reply);
-          }
-        } catch (error) {
-          // The turn's reply is in the session; the next start reads this
-          // message again and the gateway hands back the finished turn.
-          warn(`imessage-photon: ${agentId} could not send its answer; it will be sent after the next start: ${error.message}`);
-          return 'kept';
-        }
+    /** Says which of the turn's files didn't go out, keyed so a restart says it once. */
+    const tellUnsent = async (trouble) => {
+      if (trouble.length === 0) {
+        return;
       }
-    }
-    if (trouble.length > 0) {
-      // Keyed, so the same note after a restart arrives once.
       const note = `I couldn't send ${trouble.join('; ')}.`;
       const options = { markdown: false, key: `${idempotencyKey}:files` };
       try {
@@ -580,8 +820,81 @@ export const createPhotonAdapter = ({
       } catch (error) {
         warn(`imessage-photon: ${agentId} could not say which files didn't go out: ${error.message}`);
       }
+    };
+    let reply;
+    let outcome = 'settled';
+    let unsent = [];
+    if (session) {
+      // The files the turn's tools made go out before the rest of the
+      // answer, which usually speaks of them. What it said before a tool
+      // call has already gone out.
+      unsent = await sendTurnFiles(agentId, entry, lineEntry, message.chatGuid, verdict.from, session, idempotencyKey);
+      const failed = turnFailureFor(session, idempotencyKey);
+      if (failed === undefined) {
+        const answered = await sayAnswer(agentId, speaker, saidIn(session, idempotencyKey));
+        if (answered === 'settled') {
+          await tellUnsent(unsent);
+        }
+        return answered;
+      }
+      reply = `Something went wrong and I couldn't finish that: ${failed}`;
+    } else if (failure?.name === 'GatewayStoppingError') {
+      // Read again at the next start, and answered then.
+      outcome = 'kept';
+      reply = failure.restarting === true
+        ? "I'm restarting. I'll answer this when I'm back."
+        : "I'm shutting down. I'll answer this when I'm running again.";
+    } else {
+      // Told, not retried: the same refusal would come back each time.
+      warn(`imessage-photon: ${agentId} could not start a turn: ${failure instanceof Error ? failure.message : String(failure)}`);
+      reply = `I couldn't start on that: ${failure instanceof Error ? failure.message : String(failure)}`;
     }
+    try {
+      if (outcome === 'kept') {
+        // A note, not the answer: no idempotency key, so the real answer
+        // after the restart isn't taken for a repeat of it.
+        if (lineEntry) {
+          await sendPieces(agentId, lineEntry.client, message.chatGuid, reply, { markdown: false });
+        } else {
+          await deliverTo(agentId, verdict.from, reply, { markdown: false });
+        }
+      } else {
+        await replyTo(reply);
+      }
+    } catch (error) {
+      // The turn's outcome is in the session; the next start reads this
+      // message again and the gateway hands back the finished turn.
+      warn(`imessage-photon: ${agentId} could not send its answer; it will be sent after the next start: ${error.message}`);
+      return 'kept';
+    }
+    await tellUnsent(unsent);
     return outcome;
+  };
+
+  /**
+   * Where each person was last texted from, kept in the agent's record so a
+   * restart doesn't lose it: a shared-pool line can't open a chat, so
+   * without it `message.send` and approval texts would fail until the
+   * person texted again. Written only when a route changes.
+   */
+  const routesFor = (agentId, record) => {
+    const chats = new Map(Object.entries(record.chats ?? {}));
+    return {
+      get: (handle) => chats.get(handle),
+      set: (handle, route) => {
+        const known = chats.get(handle);
+        if (known?.line === route.line && known?.chatGuid === route.chatGuid) {
+          return;
+        }
+        chats.set(handle, route);
+        record.chats = Object.fromEntries(chats);
+        try {
+          store.save(agentId, record);
+        } catch (error) {
+          warn(`imessage-photon: ${agentId} could not save where to text ${maskHandle(handle)}; it is kept until the next restart: ${error.message}`);
+        }
+      },
+    };
   };
 
   const positionFor = (agentId, record, lineKey) => ({
@@ -632,7 +945,7 @@ export const createPhotonAdapter = ({
       warn(`imessage-photon: ${agentId}'s Photon project has no iMessage line yet. Add one at app.photon.codes, then restart the daemon.`);
       return;
     }
-    const entry = { agent, lines: new Map(), chats: new Map() };
+    const entry = { agent, lines: new Map(), chats: routesFor(agentId, record) };
     running.set(agentId, entry);
     for (const line of lines) {
       let client;
@@ -670,6 +983,8 @@ export const createPhotonAdapter = ({
           void askApproval(event).catch((error) => warn(`imessage-photon: could not ask for approval: ${error.message}`));
         } else if (event?.type === 'tool.approval-resolved') {
           void settleApproval(event).catch((error) => warn(`imessage-photon: could not report an approval: ${error.message}`));
+        } else if (typeof event?.sessionId === 'string' && event.sessionId.startsWith(`${CHANNEL}:`)) {
+          speakerFor(event.sessionId)?.onEvent(event);
         }
       });
       store = createCursorStore({ directory: stateDirectory });

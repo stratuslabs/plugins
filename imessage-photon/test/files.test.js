@@ -46,9 +46,15 @@ const tempDir = (t) => {
 const fakeGateway = (reply = () => ({ text: 'Here it is.' })) => {
   const dispatched = [];
   const finished = new Map();
+  const listeners = new Set();
+  const emit = (event) => {
+    for (const listener of listeners) {
+      listener(event);
+    }
+  };
   return {
     dispatched,
-    bus: { subscribe: () => () => {} },
+    bus: { subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); } },
     agents: () => [{ id: 'ava', name: 'Ava' }],
     resolveApproval: () => false,
     dispatch: async (input) => {
@@ -57,9 +63,12 @@ const fakeGateway = (reply = () => ({ text: 'Here it is.' })) => {
         input.onRepeat?.('finished');
         return finished.get(input.idempotencyKey);
       }
-      const outcome = await reply(input);
+      const outcome = await reply(input, emit);
       const at = () => new Date().toISOString();
       const messages = [{ role: 'user', content: input.userMessage, idempotencyKey: input.idempotencyKey, createdAt: at() }];
+      if (outcome.before !== undefined) {
+        messages.push({ role: 'assistant', content: outcome.before, createdAt: at() });
+      }
       if (outcome.files) {
         messages.push({ role: 'assistant', content: '', toolCalls: [{ id: 'call-1', toolName: 'chart.make', input: {} }], createdAt: at() });
         messages.push({ role: 'tool', content: '', toolResult: { callId: 'call-1', ok: true, output: { files: outcome.files } }, createdAt: at() });
@@ -121,6 +130,32 @@ test('a file a tool made in the turn is uploaded and sent in the chat before the
   assert.equal(photon.sent[1].text, 'Here it is.');
   assert.notEqual(photon.sent[0].clientMessageId, photon.sent[1].clientMessageId);
   assert.deepEqual(photon.uploads.map((entry) => entry.fileName), ['chart.png']);
+});
+
+test('what the agent said before the tool call goes out as the tool starts, then the file the tool made, then the answer', async (t) => {
+  const dir = tempDir(t);
+  const chart = path.join(dir, 'chart.png');
+  writeFileSync(chart, Buffer.from([1, 2, 3]));
+  let finishTool;
+  const toolDone = new Promise((resolve) => {
+    finishTool = resolve;
+  });
+  const call = { id: 'call-1', toolName: 'chart.make', input: {} };
+  const gateway = fakeGateway(async (input, emit) => {
+    emit({ type: 'provider.response', sessionId: input.sessionId, parts: [{ type: 'text', text: 'Making the chart.' }, { type: 'tool-call', call }] });
+    emit({ type: 'tool.called', sessionId: input.sessionId, call });
+    await toolDone;
+    return { before: 'Making the chart.', text: 'Here it is.', files: [chart] };
+  });
+  const { photon } = await setup(t, { gateway });
+  photon.receive({ from: APPROVER, text: 'make me a chart' });
+  await waitFor(() => texts(photon).length === 1);
+  assert.equal(texts(photon)[0].text, 'Making the chart.');
+  assert.equal(files(photon).length, 0);
+  finishTool();
+  await waitFor(() => photon.sent.length === 3);
+  await pause(30);
+  assert.deepEqual(photon.sent.map((entry) => entry.fileName ?? entry.text), ['Making the chart.', 'chart.png', 'Here it is.']);
 });
 
 test('a turn that made a file and said nothing still sends the file', async (t) => {

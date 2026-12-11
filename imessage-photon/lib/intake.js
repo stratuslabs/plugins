@@ -59,7 +59,8 @@ export const messageOf = (event, lineKey) => {
     return undefined;
   }
   const text = typeof message.content?.text === 'string' ? message.content.text : '';
-  const attachments = (message.content?.attachments ?? []).filter((attachment) => !attachment.isHidden && !attachment.isSticker);
+  // A sticker sent on its own is an image like any other (lib/attachments.js).
+  const attachments = (message.content?.attachments ?? []).filter((attachment) => !attachment.isHidden);
   if (text.trim().length === 0 && attachments.length === 0) {
     return undefined;
   }

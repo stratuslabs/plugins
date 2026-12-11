@@ -6,10 +6,11 @@ the number, speech-to-text, turn-taking and text-to-speech. With a
 every caller turn comes to this plugin, so the agent answers with its own
 soul, memory and tools.
 
-> **Status: not yet tried on a real Vapi number.** Calls are checked, the
-> agent talks on them, and it posts a summary afterward. Everything here is
-> tested against payloads written from Vapi's documentation, not recorded
-> from a live call.
+> **Status: early.** 0.1.0 has taken real calls on a Vapi number through a
+> Cloudflare Tunnel: the allowlist, passcode, talking and the summary
+> afterward all worked, and 0.2.0's fixes come from those calls. The tests
+> still use payloads written from Vapi's documentation, not recorded from a
+> live call.
 
 ## How a call is checked
 
@@ -29,22 +30,65 @@ soul, memory and tools.
 - Each caller turn is a turn of the agent's, in one session per call. Its
   first message tells the agent it's on a phone call: short spoken
   sentences, no markdown, links or code (anything like that goes to a text
-  channel with `message.send`).
+  channel with `message.send`). With `summaryTo`, it also tells the agent it
+  gets one more turn after the call, so it can promise to send something
+  then.
 - The reply streams back as it's written, a sentence at a time. Markdown
   that slips through is read as plain words: a link by its text, an address
   as "a link", and a code block is left out with a short note.
-- After `fillerAfterSeconds` with nothing said, the caller hears "One
-  moment." After `handOffAfterSeconds` without a word from the agent, the
-  caller hears that it's still working, and the turn goes on. What it says
-  after that is spoken through the call's control URL when it ends. The
-  result of a background task the agent started on the call reaches the
-  call the same way.
+- While the agent works before saying anything, the caller hears a short
+  filler, once per answer. When the agent starts a tool first, the filler
+  goes out then and says what's starting: "Checking my notes." for a
+  memory lookup (`memory.recall`), "Looking that up." for `web.*`,
+  "Checking Slack." for a Slack `message.read` ("Checking messages." for
+  another channel's), and "Give me a sec." for anything else. Hanging up
+  gets none. With no tool started, the caller hears "Give me a sec." after
+  `fillerAfterSeconds` of silence. A background task's tools run in
+  another session, so they don't choose the words. Once the agent has said
+  something, there's no filler.
+- After `handOffAfterSeconds` without a word from the agent, the caller
+  hears that it's still working, and the turn goes on. What it says after
+  that is spoken through the call's control URL when it ends. The result
+  of a background task the agent started on the call reaches the call the
+  same way.
+- With a [voice layer](#a-voice-layer-for-the-wait), the filler and the
+  handoff line are made for the moment by a fast model instead of being
+  fixed.
+- Vapi can hold streamed text back until more of it comes, so a short
+  sentence before a wait would only be heard with what follows. The plugin
+  sends Vapi's [flush token](https://docs.vapi.ai/assistants/flush-syntax)
+  right after a filler, and after anything else the agent says once
+  it goes quiet for half a second (a tool running, say), so Vapi speaks
+  what it has. Vapi doesn't speak the token itself, unless
+  `voice.chunkPlan.enabled` is `false`: with that set, the plugin sends
+  none.
 - Talking over the reply doesn't stop the turn. The rest of that reply stays
   in the session, unsaid. Saying only "stop" stops the call's running turn
   and its background tasks.
 - Nothing can be approved on a call. A tool that needs approval is denied at
   once.
+- The agent can hang up with the `call.hangup` tool, when the caller asks it
+  to or the call is clearly over. The caller hears what the agent has said
+  so far, then its `goodbye` ("Goodbye." if it gives none), and Vapi ends
+  the call after that. Nothing the agent writes after the tool is said, and
+  what the caller says before the line drops starts no turn. The agent's
+  turn goes on, so it can still post with `message.send`, and the summary
+  turn still comes. If Vapi won't take the request, the agent is told it
+  didn't hang up and the call goes on. The tool is `safe`, so it never
+  waits on an approval, and it works only in a call's own session. If the
+  agent's soul lists its `tools:`, add `call.hangup` to the list.
 - A request Vapi sends again never runs a second turn.
+- Each request that waits on the agent writes one timing line to the
+  daemon's log when its answer ends, in milliseconds from when the request
+  came in: when the filler and the first sentence went out, when the answer
+  ended and how (done, handed off, closed by Vapi, replaced by a newer
+  request, hung up), and how many sentences it carried. It never carries
+  what was said or the caller's number. For example:
+  `vapi: call <id> to blair, turn timing: filler at 3004 ms, first sentence at 4120 ms, done at 6890 ms, 3 sentences.`
+  A first sentence that went out well before the answer was done, but that
+  the caller only heard at the end, points at something holding the reply
+  back after it left the listener: a proxy or tunnel on the way, or Vapi
+  itself, which the flush above is for.
 
 ## After the call
 
@@ -119,14 +163,15 @@ default, it isn't merged). `listen` and `publicUrl` are for the whole plugin.
 | `agents.<id>.allowFrom` | required | E.164 numbers that may call |
 | `agents.<id>.passcode` | `false` | Ask for the stored keypad code before anything reaches the agent |
 | `agents.<id>.firstMessage` | none | The greeting. With a passcode, it's said once the code is right |
-| `agents.<id>.voice`, `transcriber` | Vapi's | Passed to Vapi as given |
+| `agents.<id>.voice`, `transcriber` | Vapi's | Passed to Vapi as given. Leave `voice.chunkPlan.enabled` on (Vapi's default), or short sentences before a wait are heard late |
 | `agents.<id>.startSpeakingPlan`, `stopSpeakingPlan` | Vapi's | When the agent may start talking after the caller stops, and what makes it stop when the caller talks over it. Passed to Vapi as given |
 | `agents.<id>.maxDurationSeconds` | `3600` | Vapi ends the call after this |
 | `agents.<id>.timeoutSeconds` | `20` | How long Vapi waits for the first words of an answer |
-| `agents.<id>.fillerAfterSeconds` | `3` | Silence before the caller hears "One moment." `0` for never |
+| `agents.<id>.fillerAfterSeconds` | `3` | Silence before the caller hears "Give me a sec." when no tool has started. `0` for no filler at all, a tool's included |
 | `agents.<id>.handOffAfterSeconds` | `12` | Silence before the turn goes on without the caller waiting. Less than `timeoutSeconds` |
 | `agents.<id>.vapiLogs` | `false` | Keep Vapi's call logs and transcript. Off by default: the agent's session is the record |
 | `agents.<id>.summaryTo` | none | Where the agent posts a summary after each call: `channel`, `to` and, optionally, `thread`, as `message.send` takes them. Without it there's no summary |
+| `agents.<id>.voiceLayer` | none | `url` (an OpenAI-compatible chat completions endpoint: https, or http on this machine) and `model` of a fast model that says the filler and handoff lines. See [A voice layer for the wait](#a-voice-layer-for-the-wait) |
 
 If the agent starts answering while the caller is still mid-thought, or a
 short "yeah" cuts it off, tune Vapi's turn-taking rather than the agent.
@@ -172,6 +217,47 @@ stratus channel set vapi --agent blair webhookSecret llmKey publicKey passcode a
 - `accessClientId` and `accessClientSecret` (optional, both or neither): a
   Cloudflare Access service token. The plugin adds them to every model
   request as `CF-Access-Client-Id` and `CF-Access-Client-Secret`.
+- `voiceKey` (optional): the API key for `voiceLayer`'s endpoint. Without
+  it, an agent with a `voiceLayer` on a remote endpoint keeps the fixed
+  lines, and the daemon's log says so when it starts.
+
+## A voice layer for the wait
+
+The caller hears fixed lines while the agent works: "Give me a sec." and
+"I'm working on that and I'll tell you when it's done." With `voiceLayer`,
+a fast model with no tools says those lines instead, in its own words for
+what the caller just asked, while the agent answers on its own model as
+always.
+
+```jsonc
+"voiceLayer": { "url": "https://api.openai.com/v1/chat/completions", "model": "gpt-4.1-mini" }
+```
+
+- When a caller turn comes in, the plugin asks the voice model for one
+  short line that acknowledges it ("Sure, let me look at the board."). It's
+  said where the filler would be: when the agent starts a tool, or after
+  `fillerAfterSeconds` of silence. Once the agent has said something,
+  nothing is.
+- Shortly before the handoff (two seconds, or half the wait if that's
+  shorter), it asks for a line about what the agent is still doing, from the
+  tools it started ("I'm still going through my notes."). The caller hears
+  that, then "I'll tell you when it's done."
+- The voice model never answers. Every caller turn goes to the agent as
+  before, and the agent's own words are the answer. The model is told not
+  to state facts or results, and a line over 120 characters isn't said.
+- A line that isn't back in time, an error, or no line at all leaves the
+  fixed line in its place. A failure is logged once per call, without the
+  key. A request whose answer ends cuts off what it still asked for.
+- Each caller turn that waits on the agent asks for one line, and one more
+  at a handoff.
+
+What the voice model sees: the last few turns of the call after the
+passcode (the caller's words and the agent's replies, never the keypad
+code) and the plain names of the tools the agent started ("checking notes",
+"reading Slack", or "using fs.read"). Never the agent's memory, notes, tool
+inputs or results. That's still the call going to one more provider, so
+pick one you'd trust with it. Pick a fast model without long reasoning:
+the line has a second or two to come back.
 
 ## Setting up Vapi
 
@@ -211,6 +297,13 @@ curl -X PATCH "https://api.vapi.ai/phone-number/<phone number id>" \
 
 A call that is cut off because the daemon stopped isn't resumed. Call back
 and you get a new session.
+
+A restart between turns doesn't cut the call off: Vapi keeps it up, and the
+next turn reaches the restarted daemon in the same session. A caller who
+already entered the passcode isn't asked for it again. The plugin finds the
+right code in the call's own conversation, which Vapi sends with every turn,
+as long as it came within the first three tries. Otherwise the caller is
+asked for the code as on a new call.
 
 ## Reaching the listener through a Cloudflare Tunnel
 
@@ -259,9 +352,9 @@ service token never leaves Cloudflare's edge:
    Vapi, so the events reach the plugin too.
 5. Set `publicUrl` to `https://voice.example.com`.
 
-Not yet checked: whether Cloudflare passes the plugin's streamed answers
-through without buffering them. If replies arrive all at once, that's the
-first thing to look at.
+A tunnel set up this way passed the plugin's streamed answers through as
+they were written, a piece at a time, when we timed one. If replies still
+arrive all at once, time them on both sides of the tunnel first.
 
 ## Calling in
 

@@ -62,6 +62,8 @@ test('messageOf: own messages, reactions, empty ones and other events carry noth
   assert.equal(messageOf({ ...base, message: { ...base.message, isFromMe: true } }), undefined);
   assert.equal(messageOf({ ...base, message: { ...base.message, reaction: { kind: 'love' } } }), undefined);
   assert.equal(messageOf({ ...base, message: { ...base.message, content: { text: '  ', attachments: [{ isHidden: true }] } } }), undefined);
+  const sticker = { guid: 's', fileName: 'sticker.png', mimeType: 'image/png', isHidden: false, isSticker: true };
+  assert.deepEqual(messageOf({ ...base, message: { ...base.message, content: { text: '', attachments: [sticker] } } }).attachments, [sticker]);
   assert.equal(messageOf({ type: 'message.read', sequence: 5 }), undefined);
   assert.equal(messageOf({ ...base, message: { ...base.message, sender: undefined } }).service, 'unknown');
 });
@@ -101,7 +103,12 @@ test('cursor store: round trip, nothing yet, and refusing a file it cannot trust
   const store = createCursorStore({ directory });
   assert.equal(store.load('ava'), undefined);
   store.save('ava', { lines: { shared: { cursor: 7, settled: [9] } } });
-  assert.deepEqual(store.load('ava'), { lines: { shared: { cursor: 7, settled: [9] } } });
+  assert.deepEqual(store.load('ava'), { lines: { shared: { cursor: 7, settled: [9] } }, chats: {} });
+  // Where to text each person rides along; a bad route is dropped, not fatal.
+  store.save('ava', { lines: { shared: { cursor: 7, settled: [] } }, chats: { '+15551234821': { line: 'shared', chatGuid: 'any;-;+15551234821' } } });
+  assert.deepEqual(store.load('ava').chats, { '+15551234821': { line: 'shared', chatGuid: 'any;-;+15551234821' } });
+  writeFileSync(store.file('ava'), JSON.stringify({ version: 1, lines: {}, chats: { a: { line: 'shared' }, b: null, c: { line: 'shared', chatGuid: 'any;-;c' } } }));
+  assert.deepEqual(store.load('ava').chats, { c: { line: 'shared', chatGuid: 'any;-;c' } });
   writeFileSync(store.file('ava'), 'not json');
   assert.throws(() => store.load('ava'), /is not valid JSON/);
   writeFileSync(store.file('ava'), JSON.stringify({ version: 1, lines: { shared: { cursor: 7, settled: [3] } } }));

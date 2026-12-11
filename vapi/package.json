@@ -1,6 +1,6 @@
 {
   "name": "@stratusagent/plugin-vapi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Vapi phone line for Stratus: an agent answers calls from the numbers you allow, through Vapi's custom LLM.",
   "type": "module",
   "exports": "./index.js",
@@ -22,6 +22,12 @@
       "channels": [
         {
           "name": "vapi"
+        }
+      ],
+      "tools": [
+        {
+          "name": "call.hangup",
+          "risk": "safe"
         }
       ]
     },
@@ -112,6 +118,22 @@
           "required": [
             "channel",
             "to"
+          ],
+          "additionalProperties": false
+        },
+        "voiceLayer": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url",
+            "model"
           ],
           "additionalProperties": false
         }

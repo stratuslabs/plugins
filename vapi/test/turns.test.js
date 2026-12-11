@@ -4,7 +4,9 @@ import { createVapiAdapter } from '../lib/adapter.js';
 import { parseVapiConfig } from '../lib/config.js';
 import { FILLER, HANDOFF, NOTHING_TO_STOP, RESTARTING, SHUTTING_DOWN, STOPPED, TURN_FAILED } from '../lib/line.js';
 import { CODE_NOTE, LINK } from '../lib/speakable.js';
-import { baseConfig, CALL_ID, CALLER, fakeFetch, fixture, openLlm, postLlm, scriptedGateway, SECRETS, spokenText, tick } from './helpers.js';
+import { FLUSH } from '../lib/speech.js';
+import { CHECKING_NOTES, LOOKING_UP } from '../lib/fillers.js';
+import { baseConfig, CALL_ID, CALLER, fakeFetch, fixture, openLlm, pieces, postLlm, scriptedGateway, SECRETS, spokenText, tick } from './helpers.js';
 
 const SESSION = `vapi:blair:${CALL_ID}`;
 const CONTROL_URL = fixture('llm-request').call.monitor.controlUrl;
@@ -14,12 +16,12 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((adapter) => adapter.stop()));
 });
 
-/** An adapter on a loopback port with a gateway the test drives; `timing` in seconds. */
-const start = async ({ agent = {}, secrets = {}, timing = {}, gateway = scriptedGateway(), fetch = fakeFetch() } = {}) => {
+/** An adapter on a loopback port with a gateway the test drives; `timing` in seconds, `quietMs` in ms. */
+const start = async ({ agent = {}, secrets = {}, timing = {}, gateway = scriptedGateway(), fetch = fakeFetch(), now, quietMs } = {}) => {
   const parsed = parseVapiConfig(baseConfig(agent), { blair: { ...SECRETS, ...secrets } });
   Object.assign(parsed.agents.get('blair'), timing);
   const logs = [];
-  const adapter = createVapiAdapter({ ...parsed, log: (line) => logs.push(line), warn: (line) => logs.push(line), fetch: fetch.fetch });
+  const adapter = createVapiAdapter({ ...parsed, log: (line) => logs.push(line), warn: (line) => logs.push(line), fetch: fetch.fetch, ...(now ? { now } : {}), ...(quietMs === undefined ? {} : { quietMs }) });
   await adapter.start(gateway);
   running.push(adapter);
   return { adapter, port: adapter.address().port, gateway, fetch, logs };
@@ -38,6 +40,9 @@ const until = async (check, what = 'the condition') => {
   }
   assert.fail(`timed out waiting for ${what}`);
 };
+
+/** The per-request timing lines in the log. */
+const timings = (logs) => logs.filter((line) => line.includes('turn timing'));
 
 const controlSays = (fetch) => fetch.calls
   .filter((call) => call.url === CONTROL_URL)
@@ -133,6 +138,215 @@ test('markdown in the reply is spoken as plain sentences', async () => {
   await until(() => gateway.started.length === 1, 'the dispatch');
   await gateway.finish(gateway.started[0], '**Merged.** The PR is at https://github.com/example/repo/pull/1.\n```sh\ngit pull\n```');
   assert.equal(spokenText((await call.done).text), `Merged. The PR is at ${LINK}. ${CODE_NOTE}`);
+});
+
+test('a request that waits on the agent logs one timing line, in ms from when it came in: filler, first sentence, done and the sentence count, with no words or number', async () => {
+  let clock = 10_000;
+  const { port, gateway, logs } = await start({ now: () => clock, timing: { fillerAfterSeconds: 0.2, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('What is on the board?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  clock = 10_400;
+  await until(() => call.text() === FILLER, 'the filler');
+  clock = 11_850;
+  const [turn] = gateway.started;
+  await gateway.speak(turn, 'Two cards are open. ');
+  await until(() => call.text() === `${FILLER} Two cards are open.`, 'the first sentence');
+  clock = 12_300;
+  await gateway.speak(turn, 'Both wait on you.');
+  clock = 13_210;
+  await gateway.finish(turn, '', { streamed: true });
+  assert.equal(spokenText((await call.done).text), `${FILLER} Two cards are open. Both wait on you.`);
+  assert.deepEqual(timings(logs), [`vapi: call ${CALL_ID} to blair, turn timing: filler at 400 ms, first sentence at 1850 ms, done at 3210 ms, 2 sentences.`]);
+  const logged = logs.join('\n');
+  for (const words of ['board', 'cards', 'wait on you', CALLER, CALLER.slice(1)]) assert.ok(!logged.includes(words), `the log carries "${words}"`);
+});
+
+test('the timing line says how a request ended before its turn did: handed off, or closed by Vapi when the caller talked over it', async () => {
+  let clock = 0;
+  const slow = await start({ now: () => clock, timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 0.1 } });
+  const waiting = openLlm(slow.port, { ...llmRequest(greeted(user('Check every open PR.'))), stream: false });
+  await until(() => slow.gateway.started.length === 1, 'the dispatch');
+  clock = 8_000;
+  await waiting.done;
+  assert.deepEqual(timings(slow.logs), [`vapi: call ${CALL_ID} to blair, turn timing: handed off at 8000 ms, 0 sentences, not streamed.`]);
+
+  const talked = await start({ now: () => clock });
+  clock = 20_000;
+  const call = openLlm(talked.port, llmRequest(greeted(user('Read me the list.'))));
+  await until(() => talked.gateway.started.length === 1, 'the dispatch');
+  clock = 20_900;
+  await talked.gateway.speak(talked.gateway.started[0], 'First item. ');
+  await until(() => call.text() === 'First item.', 'the first item');
+  clock = 21_300;
+  call.close();
+  await until(() => timings(talked.logs).length === 1, 'the timing line');
+  assert.deepEqual(timings(talked.logs), [`vapi: call ${CALL_ID} to blair, turn timing: first sentence at 900 ms, closed by Vapi at 1300 ms, 1 sentence.`]);
+});
+
+test('a request a newer one takes over logs that, and a stop or a request with no new words logs no timing line', async () => {
+  let clock = 0;
+  const { port, gateway, logs } = await start({ now: () => clock });
+  const call = openLlm(port, llmRequest(greeted(user('Clean up the board.'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  clock = 2_500;
+  const stop = await postLlm(port, llmRequest(greeted(user('Clean up the board.'), user('Stop.'))));
+  assert.equal(spokenText(stop.text), STOPPED);
+  await call.done;
+  const empty = await postLlm(port, llmRequest([said('Hi.')]));
+  assert.equal(spokenText(empty.text), '');
+  assert.deepEqual(timings(logs), [`vapi: call ${CALL_ID} to blair, turn timing: replaced by a newer request at 2500 ms, 0 sentences.`]);
+});
+
+test('the filler goes out with a flush right behind it, so Vapi speaks it at once instead of holding it for more text', async () => {
+  const { port, gateway } = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('What is on the board?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  await until(() => pieces(call.raw()).includes(FLUSH), 'the flush');
+  assert.deepEqual(pieces(call.raw()), [FILLER, FLUSH]);
+  await gateway.finish(gateway.started[0], 'Two cards are open.');
+  const done = await call.done;
+  assert.deepEqual(pieces(done.text), [FILLER, FLUSH, ' Two cards are open.']);
+  assert.equal(spokenText(done.text), `${FILLER} Two cards are open.`);
+});
+
+/** The agent starts a tool on the call's session, as core announces it before the tool runs. */
+const toolCalled = (gateway, toolName, input = {}, sessionId = SESSION) => gateway.bus.emit({ type: 'tool.called', sessionId, call: { id: `call-${toolName}`, toolName, input } });
+
+test('a tool the agent starts before saying anything is announced at once, in words that say what is starting, with a flush', async () => {
+  let clock = 0;
+  const { port, gateway, logs } = await start({ now: () => clock, quietMs: 5_000, timing: { fillerAfterSeconds: 3, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('When is my flight?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  clock = 600;
+  await toolCalled(gateway, 'memory.recall', { query: 'flight' });
+  await until(() => pieces(call.raw()).includes(FLUSH), 'the flush');
+  assert.deepEqual(pieces(call.raw()), [CHECKING_NOTES, FLUSH], 'long before the timer, and flushed so Vapi speaks it now');
+  clock = 1_900;
+  await gateway.finish(gateway.started[0], 'Your flight is at six.');
+  const done = await call.done;
+  assert.equal(spokenText(done.text), `${CHECKING_NOTES} Your flight is at six.`);
+  assert.deepEqual(timings(logs), [`vapi: call ${CALL_ID} to blair, turn timing: filler at 600 ms, first sentence at 1900 ms, done at 1900 ms, 1 sentence.`]);
+});
+
+test('one filler per request: a second tool, and the silence timer after it, add nothing', async () => {
+  const { port, gateway } = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 0.1, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('What is the weather in Boston?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  await toolCalled(gateway, 'web.search', { query: 'weather Boston' });
+  await toolCalled(gateway, 'memory.recall', { query: 'Boston' });
+  await tick(250);
+  assert.deepEqual(pieces(call.raw()), [LOOKING_UP, FLUSH]);
+  await gateway.finish(gateway.started[0], 'It is sunny.');
+  assert.equal(spokenText((await call.done).text), `${LOOKING_UP} It is sunny.`);
+});
+
+test('no filler once the agent has said something before its tool, whole sentence or not', async () => {
+  const { port, gateway } = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 0.1, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('When is my flight?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const [turn] = gateway.started;
+  // A model's words before a tool call end with its response, which comes before the tool starts.
+  await gateway.speak(turn, 'Let me check my notes');
+  await gateway.bus.emit({ type: 'provider.response', sessionId: SESSION, parts: [{ type: 'text', text: 'Let me check my notes' }] });
+  await toolCalled(gateway, 'memory.recall', { query: 'flight' });
+  await tick(250);
+  await gateway.finish(turn, 'Your flight is at six.');
+  const spoken = spokenText((await call.done).text);
+  assert.match(spoken, /^Let me check my notes\.? Your flight is at six\.$/);
+  assert.ok(!spoken.includes(CHECKING_NOTES) && !spoken.includes(FILLER), spoken);
+});
+
+test('a provider that runs its own tool loop sends no response between its words and the tool: the tool still ends what was held, so it is said first and no filler goes out', async () => {
+  const { port, gateway } = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 0.1, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('When is my flight?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const [turn] = gateway.started;
+  await gateway.speak(turn, 'Let me check my notes');
+  await toolCalled(gateway, 'memory.recall', { query: 'flight' });
+  await until(() => call.text().startsWith('Let me check my notes'), 'the words before the tool');
+  await gateway.speak(turn, 'Your flight is at six.');
+  await tick(250);
+  await gateway.finish(turn, 'Let me check my notesYour flight is at six.', { streamed: true });
+  const spoken = spokenText((await call.done).text);
+  assert.match(spoken, /^Let me check my notes\.? Your flight is at six\.$/);
+  assert.ok(!spoken.includes(CHECKING_NOTES) && !spoken.includes(FILLER), spoken);
+});
+
+test('no tool filler with fillerAfterSeconds 0, on an answer that does not stream, or before the agent hangs up', async () => {
+  const off = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 5 } });
+  const quiet = openLlm(off.port, llmRequest(greeted(user('When is my flight?'))));
+  await until(() => off.gateway.started.length === 1, 'the dispatch');
+  await toolCalled(off.gateway, 'memory.recall');
+  await tick(50);
+  assert.deepEqual(pieces(quiet.raw()), []);
+  await off.gateway.finish(off.gateway.started[0], 'At six.');
+  assert.equal(spokenText((await quiet.done).text), 'At six.');
+
+  const whole = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 3, handOffAfterSeconds: 5 } });
+  const unstreamed = openLlm(whole.port, { ...llmRequest(greeted(user('When is my flight?'))), stream: false });
+  await until(() => whole.gateway.started.length === 1, 'the dispatch');
+  await toolCalled(whole.gateway, 'memory.recall');
+  await whole.gateway.finish(whole.gateway.started[0], 'At six.');
+  assert.equal(JSON.parse((await unstreamed.done).text).choices[0].message.content, 'At six.');
+
+  const bye = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 3, handOffAfterSeconds: 5 } });
+  const leaving = openLlm(bye.port, llmRequest(greeted(user('That is all, bye.'))));
+  await until(() => bye.gateway.started.length === 1, 'the dispatch');
+  await toolCalled(bye.gateway, 'call.hangup', { goodbye: 'Bye.' });
+  await tick(50);
+  assert.deepEqual(pieces(leaving.raw()), []);
+  await bye.gateway.finish(bye.gateway.started[0], '');
+  assert.equal(spokenText((await leaving.done).text), '');
+});
+
+test('a tool in another session, as a background task runs it, leaves the wait to the silence timer and its plain filler', async () => {
+  const { port, gateway } = await start({ quietMs: 5_000, timing: { fillerAfterSeconds: 0.1, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('Check every open PR.'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  await toolCalled(gateway, 'web.search', { query: 'open PRs' }, 'task:blair:1');
+  await until(() => call.text() === FILLER, 'the timer\'s filler');
+  assert.deepEqual(pieces(call.raw()), [FILLER, FLUSH]);
+  await gateway.finish(gateway.started[0], 'Three are open.');
+  assert.equal(spokenText((await call.done).text), `${FILLER} Three are open.`);
+});
+
+test('when the agent goes quiet after a sentence, as it does while a tool runs, a flush follows it once; sentences that keep coming get none between them', async () => {
+  const { port, gateway } = await start({ quietMs: 100, timing: { fillerAfterSeconds: 0, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('Check the board.'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const [turn] = gateway.started;
+  await gateway.speak(turn, 'Let me check. ');
+  await until(() => pieces(call.raw()).includes(FLUSH), 'the flush after the quiet');
+  await tick(250);
+  assert.deepEqual(pieces(call.raw()), ['Let me check.', FLUSH], 'one flush, not one per quiet spell');
+  await gateway.speak(turn, 'Two cards are open. Both wait on you. ');
+  await gateway.finish(turn, '', { streamed: true });
+  const done = await call.done;
+  assert.deepEqual(pieces(done.text), ['Let me check.', FLUSH, ' Two cards are open.', ' Both wait on you.']);
+});
+
+test('with Vapi\'s chunking turned off in the voice config, which would speak the token, no flush is sent', async () => {
+  const voice = { provider: '11labs', voiceId: 'voice-id', chunkPlan: { enabled: false } };
+  const { port, gateway } = await start({ agent: { voice }, quietMs: 20, timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, llmRequest(greeted(user('Check the board.'))));
+  await until(() => call.text() === FILLER, 'the filler');
+  const [turn] = gateway.started;
+  await gateway.speak(turn, 'Still looking. ');
+  await tick(100);
+  await gateway.finish(turn, '', { streamed: true });
+  assert.deepEqual(pieces((await call.done).text), [FILLER, ' Still looking.']);
+});
+
+test('an answer that does not stream carries no flush', async () => {
+  const { port, gateway } = await start({ quietMs: 20, timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 5 } });
+  const call = openLlm(port, { ...llmRequest(greeted(user('Check the board.'))), stream: false });
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  const [turn] = gateway.started;
+  await gateway.speak(turn, 'Let me check. ');
+  await tick(100);
+  await gateway.finish(turn, 'Two cards are open.');
+  const done = await call.done;
+  assert.equal(JSON.parse(done.text).choices[0].message.content, 'Let me check. Two cards are open.');
 });
 
 test('a slow turn gets a filler, then hands off; what it says after that is spoken through the control URL when it ends', async () => {

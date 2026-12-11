@@ -26,25 +26,55 @@ over gRPC.
   `N K7QM2X` or `ALWAYS K7QM2X`. A code only counts when an approver sends
   it over iMessage. Three wrong answers deny every request that's waiting,
   and the approvers are told someone may be guessing.
+- **Replies read like texting.** An answer goes out as one text per
+  paragraph, at most six (the rest stays in the sixth). A list, a code
+  block or a table stays in one text, together with a heading or a line
+  ending in a colon that introduces it. Anything over 4,000 characters is
+  still cut into more texts. What the agent writes before it calls a tool
+  goes out when the tool starts, and the typing indicator comes back while
+  it keeps working. Approval texts, notes and `message.send` stay one text
+  each. Every text counts against Photon's daily send quota.
+- **Read when picked up.** When the agent takes a text (a message, an
+  approval answer or `stop`), the plugin marks the chat read, so the sender
+  sees "Read" while the agent works. On iMessage this marks the whole chat
+  read. A text the plugin refuses stays unread.
 - **`stop`.** When an approver texts `stop` during a turn in their chat,
   the turn ends.
 - **Nothing lost across a restart.** Photon keeps a numbered log of each
   line's events. The plugin stores how far it has read each line. At the
   next start it replays the log from there, so texts sent while the daemon
   was down are answered, and none is answered twice. Every text goes out
-  with an id its retries reuse, and a reply keeps its id across a restart,
-  so when Photon gets a text twice it keeps one copy. Catch-up
+  with an id its retries reuse, and each text of a reply keeps its id
+  across a restart, so when Photon gets a text twice it keeps one copy. A
+  reply cut off by a restart is finished at the next start from the
+  session: the texts that went out aren't repeated, and the rest are sent. Catch-up
   skips texts older than `replayCapHours` (default 24) and logs them.
 - **`message.send` and schedules.** The agent can text its principals and
   approvers first, and nobody else. On a shared-pool line the person has
-  to have texted the agent first.
-- **Files it was sent.** The agent is told the name and type of each photo
-  or file it was sent. It can't open them yet.
+  to have texted the agent once; the chat they used is remembered across
+  restarts.
+- **Photos and files you send.** Each is downloaded from Photon once the
+  text is admitted. A JPEG, PNG, GIF or WebP photo reaches the turn as an
+  image, and so does a sticker sent on its own, which the agent is told is
+  a sticker. An iPhone photo in HEIC is made a JPEG first, at most 2048
+  pixels a side, with macOS `sips`. On another host it can't be converted,
+  so the agent gets its name and says it can't see it. Under
+  `admit: "anyone"`, a stranger's HEIC photo isn't decoded on the host at
+  all; only principals' photos are. A small UTF-8 text
+  file (Markdown, CSV, JSON and the like, up to 100 KB each and 200 KB a
+  text) is read into the message. Anything else, or anything over the
+  caps (core's for images, 25 MB for a HEIC photo before it's converted)
+  or not downloaded within a minute, reaches the agent by name with the
+  reason. A Live Photo's video and voice memos aren't read. While a text's
+  files download, later texts in that chat wait, so turns start in the
+  order the texts were sent. A file still downloading when the daemon
+  stops is read again at the next start.
 - **Files it makes.** When a tool in the turn returns a file (an ok result
   with `file` or `files`, as `filePathsOf` in `@stratusagent/core` reads
-  it), the file is texted in the chat before the answer. It goes out under
-  an id that is the same after a restart, so the person gets one copy. A
-  file that is a link, has a second name, is over 100 MB, or was changed
+  it), the file is texted in the chat when the turn ends: after anything
+  the agent said before the tool call, before the rest of its answer. It
+  goes out under an id that is the same after a restart, so the person
+  gets one copy. A file that is a link, has a second name, is over 100 MB, or was changed
   after the tool result named it isn't sent. When a file doesn't go out,
   the person is told which one and why, and the log says so too.
 - **`imessage.send_file`.** A tool that texts a file from the agent's

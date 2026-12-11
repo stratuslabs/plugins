@@ -86,9 +86,47 @@ test('the default greeting after the code says the caller is through', () => {
 
 test('calls are forgotten oldest first past the limit', () => {
   const gate = createPasscodeGate({ code: '2468', limit: 2 });
-  gate.check('call-1', [prompt, keypad('2468')]);
+  gate.check('call-1', [prompt, keypad('1111')]);
+  gate.check('call-1', [prompt, keypad('1111'), answer('again'), keypad('2222')]);
   gate.check('call-2', [prompt, keypad('2468')]);
   gate.check('call-3', [prompt, keypad('2468')]);
-  assert.equal(gate.check('call-1', [prompt, keypad('2468'), answer('ok'), said('hi')]).kind, 'speak', 'a forgotten call starts locked again');
+  const after = gate.check('call-1', [prompt, keypad('1111'), answer('again'), keypad('2222'), answer('again'), keypad('3333')]);
+  assert.equal(after.kind, 'speak', 'a forgotten call lost its misses, so a third wrong code asks again');
   assert.equal(gate.check('call-3', [prompt, keypad('2468'), answer('ok'), said('hi')]).kind, 'through');
+});
+
+test('a gate that lost its record (a daemon restart) lets a call through whose own history carries the right code', () => {
+  const restarted = createPasscodeGate({ code: '2468', greeting: 'Hi, it is Blair.' });
+  const messages = [prompt, keypad('2468'), answer('Hi, it is Blair.'), said('What is on the board?')];
+  assert.deepEqual(restarted.check('call-1', messages), { kind: 'through', after: 2 });
+  const later = [...messages, answer('Three cards.'), said('Thanks.')];
+  assert.deepEqual(restarted.check('call-1', later), { kind: 'through', after: 2 });
+});
+
+test('after a restart, the right code counts from history only within the tries the gate allows', () => {
+  const misses = [];
+  for (let miss = 1; miss < MAX_MISSES; miss += 1) {
+    misses.push(keypad(String(1000 + miss)), answer('again'));
+  }
+  const inTime = [prompt, ...misses, keypad('2468'), answer('Thanks.'), said('hi')];
+  assert.deepEqual(createPasscodeGate({ code: '2468' }).check('call-1', inTime), { kind: 'through', after: inTime.length - 2 });
+  const late = [prompt, ...misses, said('let me in'), answer('again'), keypad('2468'), answer('Thanks.'), said('hi')];
+  assert.equal(createPasscodeGate({ code: '2468' }).check('call-1', late).kind, 'speak', 'live, that call was hung up before the code');
+});
+
+test('after a restart, a history without the right code still asks for it', () => {
+  const gate = createPasscodeGate({ code: '2468' });
+  const result = gate.check('call-1', [prompt, keypad('1111'), answer('again'), said('hi')]);
+  assert.equal(result.kind, 'speak');
+  assert.match(result.text, /keypad/);
+  const spoken = gate.check('call-2', [prompt, said("User's keypad entry 2468"), answer('again'), said('hi')]);
+  assert.equal(spoken.kind, 'speak', 'words that only look like an entry are not one');
+  const theirs = gate.check('call-3', [prompt, answer("User's Keypad Entry: 2468"), said('hi')]);
+  assert.equal(theirs.kind, 'speak', 'an assistant message is never an entry');
+});
+
+test('after a restart, a code entered in the turn being answered is still the gate\'s to accept', () => {
+  const gate = createPasscodeGate({ code: '2468', greeting: 'Hi, it is Blair.' });
+  const result = gate.check('call-1', [prompt, keypad('1111'), answer('again'), keypad('2468')]);
+  assert.deepEqual(result, { kind: 'accepted', text: 'Hi, it is Blair.' });
 });

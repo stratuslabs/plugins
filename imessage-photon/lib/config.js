@@ -11,6 +11,7 @@ import { normalizeHandle } from './handles.js';
  *   principals?: [handle],       // trusted senders; defaults to the approvers
  *   admit?: 'principals' | 'anyone',  // default 'principals': anyone can text a number
  *   replayCapHours?: 24,         // a message caught up later than this after it was sent is not answered
+ *   linkPreviews?: true,         // false: the agent's links go out without Messages' preview
  *   agents?: { <agentId>: { ...any of the above } }
  * }
  *
@@ -23,7 +24,7 @@ import { normalizeHandle } from './handles.js';
  */
 
 const AGENT_ID = /^[a-z0-9][a-z0-9_-]*$/;
-const KNOWN = new Set(['approvers', 'principals', 'admit', 'replayCapHours']);
+const KNOWN = new Set(['approvers', 'principals', 'admit', 'replayCapHours', 'linkPreviews']);
 
 const handles = (value, where) => {
   if (value === undefined) {
@@ -60,10 +61,14 @@ const settingsFor = (agentId, where, values) => {
   if (typeof replayCapHours !== 'number' || !Number.isFinite(replayCapHours) || replayCapHours <= 0) {
     throw new Error(`plugin-imessage-photon: ${where}.replayCapHours must be a number of hours above 0.`);
   }
+  const linkPreviews = values.linkPreviews ?? true;
+  if (typeof linkPreviews !== 'boolean') {
+    throw new Error(`plugin-imessage-photon: ${where}.linkPreviews must be true or false.`);
+  }
   if (approvers.size === 0) {
     return { refused: `no approvers, so nobody could answer its approvals by text. List at least one Apple ID or phone number in approvers, at the top of the plugin block or under agents.${agentId}` };
   }
-  return { agent: { approvers, principals, admit, replayCapMs: replayCapHours * 3_600_000 } };
+  return { agent: { approvers, principals, admit, replayCapMs: replayCapHours * 3_600_000, linkPreviews } };
 };
 
 /**

@@ -49,6 +49,10 @@
         {
           "name": "imessage.sticker",
           "risk": "safe"
+        },
+        {
+          "name": "imessage.effect",
+          "risk": "safe"
         }
       ]
     },
@@ -79,6 +83,9 @@
         "replayCapHours": {
           "type": "number",
           "exclusiveMinimum": 0
+        },
+        "linkPreviews": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false

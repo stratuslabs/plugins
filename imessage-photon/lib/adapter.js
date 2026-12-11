@@ -11,7 +11,8 @@ import { createCursorStore } from './cursor.js';
 import { readOwnFile } from './files.js';
 import { maskHandle, normalizeHandle } from './handles.js';
 import { createLineIntake } from './intake.js';
-import { bubblesOf, isOneEmoji, splitMessages, toPlainText } from './text.js';
+import { MESSAGE_EFFECTS } from './effects.js';
+import { bubblesOf, formattedTextsOf, hasLink, isOneEmoji, splitMessages } from './text.js';
 
 export const CHANNEL = 'imessage-photon';
 
@@ -30,8 +31,34 @@ const sleepFor = (ms, signal) => new Promise((resolve) => {
   }, { once: true });
 });
 
-/** The texts `text` goes out as; none when only formatting is left. */
-const piecesOf = (text, markdown) => splitMessages(markdown ? toPlainText(text) : text);
+/**
+ * Where `words` are in `text`, ignoring case and how much space is between
+ * them, as a formatting range in UTF-16 code units; the whole text when
+ * they aren't given or aren't there.
+ */
+const rangeOf = (text, words) => {
+  const tokens = typeof words === 'string' ? words.trim().split(/\s+/).filter(Boolean) : [];
+  const found = tokens.length === 0 ? null : new RegExp(tokens.map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'iu').exec(text);
+  return found ? { start: found.index, length: found[0].length } : { start: 0, length: text.length };
+};
+
+/**
+ * What a text goes out with besides its words, as Photon's send options:
+ * its formatting, with `previews` a link preview when it holds a link, and
+ * the effect `style` asks for (`imessage.effect`): a bubble or screen
+ * effect, and a text effect on its `words` or on all of it.
+ */
+const extrasFor = (piece, { previews = false, style } = {}) => {
+  const formatting = [...piece.formatting];
+  if (typeof style?.textEffect === 'string') {
+    formatting.push({ type: 'effect', ...rangeOf(piece.text, style.words), effect: style.textEffect });
+  }
+  return {
+    ...(formatting.length > 0 ? { formatting } : {}),
+    ...(typeof style?.effect === 'string' ? { effect: MESSAGE_EFFECTS[style.effect] } : {}),
+    ...(previews && hasLink(piece.text) ? { enableLinkPreview: true } : {}),
+  };
+};
 
 /**
  * What a turn said, in order: the text of each assistant message from the
@@ -250,13 +277,21 @@ export const createPhotonAdapter = ({
    * send Photon took but never confirmed arrives once. `key` makes the id
    * the same across restarts too; without one it holds for this call.
    *
+   * Markdown emphasis goes out as iMessage formatting (`formattedTextsOf`).
+   * With `previews`, a text holding a link asks Messages to preview it; only
+   * for what the agent itself wrote, never for an approval prompt quoting a
+   * tool's input. `style` (from `imessage.effect`) goes on the first piece.
+   *
    * With `replyTo` (a message guid), the first piece goes out as an inline
-   * reply to that text. Photon refusing that is not worth losing the words
-   * over: the piece goes again as an ordinary text, under the same id, so a
-   * reply Photon took after all isn't doubled.
+   * reply to that text. Photon refusing that, or the formatting, effect or
+   * preview, is not worth losing the words over: the piece goes again as an
+   * ordinary text, under the same id, so one Photon took after all isn't
+   * doubled.
    */
-  const sendPieces = async (agentId, client, chatGuid, text, { markdown = true, key, wanted, bubbles = false, replyTo } = {}) => {
-    const pieces = bubbles ? bubblesOf(text) : piecesOf(text, markdown);
+  const sendPieces = async (agentId, client, chatGuid, text, { markdown = true, key, wanted, bubbles = false, replyTo, previews = false, style } = {}) => {
+    const pieces = bubbles || markdown
+      ? formattedTextsOf(text, { bubbles })
+      : splitMessages(text).map((piece) => ({ text: piece, formatting: [] }));
     if (pieces.length === 0) {
       throw new Error('there is nothing to send: the message is empty once formatted for iMessage');
     }
@@ -264,17 +299,22 @@ export const createPhotonAdapter = ({
     for (const [index, piece] of pieces.entries()) {
       const options = { clientMessageId: clientMessageIdFor(`${base}:${index}`) };
       let reply = index === 0 && typeof replyTo === 'string' ? replyTo : undefined;
+      let extras = extrasFor(piece, { previews, style: index === 0 ? style : undefined });
       for (let attempt = 0; ;) {
         if (wanted && !wanted()) {
           return false;
         }
+        const plain = reply === undefined && Object.keys(extras).length === 0;
         try {
-          await client.messages.sendText(chatGuid, piece, reply === undefined ? options : { ...options, replyTo: reply });
+          await client.messages.sendText(chatGuid, piece.text, plain ? options : { ...options, ...extras, ...(reply === undefined ? {} : { replyTo: reply }) });
           break;
         } catch (error) {
-          if (reply !== undefined && !stopping()) {
-            warn(`imessage-photon: ${agentId} could not send its answer as a reply to the text it answers, so it goes as an ordinary text: ${error.message}`);
+          if (!plain && !stopping()) {
+            warn(reply === undefined
+              ? `imessage-photon: ${agentId} could not send a text with its formatting, effect or link preview, so it goes as an ordinary text: ${error.message}`
+              : `imessage-photon: ${agentId} could not send its answer as a reply to the text it answers, so it goes as an ordinary text: ${error.message}`);
             reply = undefined;
+            extras = {};
             continue;
           }
           if (attempt >= sendRetryMs.length || stopping()) {
@@ -561,6 +601,20 @@ export const createPhotonAdapter = ({
   const createSpeaker = ({ agentId, turnId, key, send, typingOn, threadTo = () => undefined }) => {
     const sent = new Set();
     const said = new Map();
+    // imessage.effect's style, for the first text queued after it was set
+    // (`after`, a count of `queued`): words said before the tool ran are
+    // queued before it runs, even when they go out after.
+    let effect;
+    let queued = 0;
+    const queuedAt = new Map();
+    const idOf = (text, times) => `${key}:said:${digestOf(text)}:${times}`;
+    const queue = (text, times) => {
+      const id = idOf(text, times);
+      if (!queuedAt.has(id)) {
+        queuedAt.set(id, queued);
+        queued += 1;
+      }
+    };
     let words = '';
     let running = true;
     let chain = Promise.resolve();
@@ -570,17 +624,21 @@ export const createPhotonAdapter = ({
     let opened = false;
 
     const sayOne = async (text, times, replyTo) => {
-      const id = `${key}:said:${digestOf(text)}:${times}`;
+      const id = idOf(text, times);
       if (sent.has(id) || bubblesOf(text).length === 0) {
         return false;
       }
+      const styled = effect !== undefined && queuedAt.get(id) >= effect.after ? effect : undefined;
       sent.add(id);
       try {
-        await send(text, id, opened ? undefined : replyTo);
+        await send(text, id, opened ? undefined : replyTo, styled?.style);
       } catch (error) {
         // Sent again with the answer, under the same ids.
         sent.delete(id);
         throw error;
+      }
+      if (styled !== undefined && effect === styled) {
+        effect = undefined;
       }
       opened = true;
       return true;
@@ -592,6 +650,7 @@ export const createPhotonAdapter = ({
       }
       const times = said.get(text) ?? 0;
       said.set(text, times + 1);
+      queue(text, times);
       const replyTo = stepped ? undefined : threadTo([], turnId);
       chain = chain.then(async () => {
         try {
@@ -636,6 +695,10 @@ export const createPhotonAdapter = ({
           stepped = true;
         }
       },
+      /** `style` (`imessage.effect`) goes on the next text the turn says, and on no other. */
+      setEffect(style) {
+        effect = { style, after: queued };
+      },
       /** The turn is over: nothing more is said while it runs, and what was going out has gone. */
       async drain() {
         running = false;
@@ -653,6 +716,7 @@ export const createPhotonAdapter = ({
         for (const text of texts) {
           const before = times.get(text) ?? 0;
           times.set(text, before + 1);
+          queue(text, before);
           await sayOne(text, before, replyTo);
         }
       },
@@ -902,9 +966,9 @@ export const createPhotonAdapter = ({
       turnId: randomUUID(),
       key: idempotencyKey,
       threadTo: threadFor,
-      send: (text, key, replyTo) => (lineEntry
-        ? sendPieces(agentId, lineEntry.client, message.chatGuid, text, { key, bubbles: true, replyTo })
-        : deliverTo(agentId, verdict.from, text, { key, bubbles: true })),
+      send: (text, key, replyTo, style) => (lineEntry
+        ? sendPieces(agentId, lineEntry.client, message.chatGuid, text, { key, bubbles: true, replyTo, previews: agent.linkPreviews, style })
+        : deliverTo(agentId, verdict.from, text, { key, bubbles: true, previews: agent.linkPreviews, style })),
       typingOn: () => {
         if (lineEntry) {
           typed = true;
@@ -1255,7 +1319,7 @@ export const createPhotonAdapter = ({
       }
       return {
         post: async (text) => {
-          await deliverTo(agentId, handle, text);
+          await deliverTo(agentId, handle, text, { previews: entry.agent.linkPreviews });
           return { channel: handle, ts: String(now()) };
         },
       };
@@ -1352,6 +1416,23 @@ export const createPhotonAdapter = ({
       }
       const text = (chosen.content?.text ?? '').trim();
       return { client: lineEntry.client, chatGuid: route.chatGuid, guid: chosen.guid, text: text.length > 0 ? quoteOf(text) : '(a photo or file)', principal, handle };
+    },
+    /**
+     * For imessage.effect: `style` goes on the next text the agent's turn
+     * in this conversation (`sessionId`) says. Only while this adapter is
+     * sending that turn's answer: anywhere else there is no text of this
+     * conversation's for it to go on.
+     */
+    setEffect({ agentId, sessionId, metadata, style }) {
+      if (metadata?.channel !== CHANNEL) {
+        const where = typeof metadata?.channel === 'string' ? `, and this one is on ${metadata.channel}` : '';
+        throw new Error(`Effects work only in an iMessage conversation${where}.`);
+      }
+      const speaker = running.has(agentId) && typeof sessionId === 'string' ? speakerFor(sessionId) : undefined;
+      if (!speaker) {
+        throw new Error('No answer of yours is going out in this iMessage conversation now, so there is no text to put it on.');
+      }
+      speaker.setEffect(style);
     },
     /** A tapback (`reaction`, as Photon takes it) on `target` (`theirText`), under `key`. */
     async setTapback(target, reaction, key) {

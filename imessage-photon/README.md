@@ -91,6 +91,11 @@ over gRPC.
   text, the agent sees which text it was. When the agent answers a text
   the person has already texted again behind, the answer is attached to
   that text. See [Inline replies](#inline-replies).
+- **Bold, italics, effects and link previews.** The agent's markdown
+  emphasis shows as bold, italic or struck-through text, and a link in what
+  it writes shows as a preview. With `imessage.effect` it can send a text
+  with confetti, slam and the like. See
+  [Formatting, effects and link previews](#formatting-effects-and-link-previews).
 
 ## Set it up
 
@@ -139,6 +144,7 @@ they aren't merged.
 | `principals` | the approvers | Who the agent answers, and trusts as a user, when iMessage carries the text. |
 | `admit` | `"principals"` | `"anyone"` also answers strangers, as `unknown`. |
 | `replayCapHours` | `24` | Catch-up after an outage skips texts older than this. |
+| `linkPreviews` | `true` | `false` sends the agent's links without Messages' preview. |
 
 ## Sending a file
 
@@ -217,6 +223,42 @@ This only happens over iMessage: Photon can't attach a reply to an SMS
 text. If Photon refuses a reply, the same text goes out as an ordinary
 one, and the person gets one copy.
 
+## Formatting, effects and link previews
+
+Markdown bold (`**`, `__`), italics (`*`, `_`) and strikethrough (`~~`) go
+out as iMessage formatting over the plain words, and a heading goes out
+bold. Phones before iOS 18 show the words without it. Markers inside a
+code block stay as written.
+
+A text holding a link asks Messages to preview it. Building a preview
+fetches the page without anyone tapping the link, as when a person pastes
+one. Only what the agent writes is previewed: its answers and
+`message.send`. Approval texts and notes never are, so a link in a tool's
+input isn't fetched before anyone approves the call. Set
+`linkPreviews: false` to turn previews off for an agent.
+
+`imessage.effect` sends the agent's next text in the conversation it is
+answering with an effect:
+
+- `effect`, a bubble or screen effect: `slam`, `loud`, `gentle`,
+  `invisible` (invisible ink), `confetti`, `fireworks`, `balloons`,
+  `heart`, `lasers`, `celebration`, `sparkles`, `spotlight` or `echo`.
+- `textEffect`, an animation on words of the text (iOS 18 or later):
+  `big`, `small`, `shake`, `nod`, `explode`, `ripple`, `bloom` or `jitter`.
+  `words` picks which words; without it, or when the text doesn't say
+  them, the whole text moves.
+
+The effect goes on the first text the agent sends after the call, and on
+no other: words it wrote alongside the call already went out. An effect set
+in a turn that then says nothing is dropped. The tool works only while the
+agent is answering in an iMessage conversation and refuses anywhere else.
+It is `safe`, since it changes only how the agent's own next text there
+looks.
+
+When Photon refuses a text with formatting, an effect or a preview, the
+same text goes out again without them, under the same id, so the person
+gets one copy.
+
 ## Where it keeps state
 
 The plugin writes `<agentId>.json` in its state directory under the Stratus
@@ -238,6 +280,8 @@ Texts sent since it was last written won't be answered.
 - A file is read whole into memory before it is sent, up to 100 MB, the
   most the Advanced iMessage SDK sends in one call. What Photon itself
   takes per file hasn't been checked.
+- Whether Photon sends formatting, effects and previews to an SMS or RCS
+  chat hasn't been checked. If it refuses them, the text goes out plain.
 - Photon's default quotas apply: 5,000 sent messages per server a day, and
   50 new conversations per line a day.
 - If Photon refuses the stored read position, for example because the log

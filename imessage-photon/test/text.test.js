@@ -48,6 +48,8 @@ test('bubblesOf sends each paragraph as its own text, the way people text', () =
 test('bubblesOf keeps a list, a code block or a table in one text, with the line that introduces it', () => {
   const list = 'Three things:\n\n- milk\n\n- eggs\n  (a dozen)\n\n- bread\n\nThat is all.';
   assert.deepEqual(bubblesOf(list), ['Three things:\n\n- milk\n\n- eggs\n  (a dozen)\n\n- bread', 'That is all.']);
+  const loose = '- eggs\n\n  the big ones, a dozen\n\n- bread\n\nThat is all.';
+  assert.deepEqual(bubblesOf(loose), ['- eggs\n\n  the big ones, a dozen\n\n- bread', 'That is all.']);
   const numbered = 'Steps\n\n1. one\n\n2. two\n\nDone.';
   assert.deepEqual(bubblesOf(numbered), ['Steps', '1. one\n\n2. two', 'Done.']);
   const code = 'Run this:\n\n```sh\nnpm test\n\nnpm run lint\n```\n\nThen tell me.';

@@ -29,7 +29,8 @@ const waitFor = async (check, ms = 3000) => {
 
 /**
  * A gateway that answers every dispatch with `reply(input)` as one turn:
- * its `text` as the answer, or `messages` as everything the turn added.
+ * its `text` as the answer, or `messages` as everything the turn added,
+ * and `turnError` as the turn's failure.
  */
 const fakeGateway = (reply = (input) => ({ text: `echo: ${input.userMessage}` })) => {
   const dispatched = [];
@@ -59,7 +60,7 @@ const fakeGateway = (reply = (input) => ({ text: `echo: ${input.userMessage}` })
         id: input.sessionId,
         status: 'completed',
         messages: [
-          { role: 'user', content: input.userMessage, idempotencyKey: input.idempotencyKey },
+          { role: 'user', content: input.userMessage, idempotencyKey: input.idempotencyKey, ...(outcome.turnError ? { turnError: outcome.turnError } : {}) },
           ...(outcome.messages ?? (outcome.text !== undefined ? [{ role: 'assistant', content: outcome.text }] : [])),
         ],
       };
@@ -348,6 +349,9 @@ test('words written before a tool call go out when the tool starts, before it fi
 test('a provider that runs its own tool loop: the words streamed before a tool go out at the tool, and the answer after', async (t) => {
   let photon;
   const gateway = fakeGateway(async (input) => {
+    // An attempt the provider abandoned, then the one it kept.
+    gateway.emit({ type: 'provider.delta', sessionId: input.sessionId, delta: { type: 'text', text: 'Abandoned' } });
+    gateway.emit({ type: 'provider.delta', sessionId: input.sessionId, delta: { type: 'reset' } });
     gateway.emit({ type: 'provider.delta', sessionId: input.sessionId, delta: { type: 'text', text: 'Checking your calendar.' } });
     gateway.emit(toolCalled(input.sessionId));
     await waitFor(() => photon.sent.length === 1);
@@ -364,6 +368,7 @@ test('a provider that runs its own tool loop: the words streamed before a tool g
 });
 
 test('an answer that repeats the words before the last tool call is not texted twice, and words said twice are', async (t) => {
+  let photon;
   const gateway = fakeGateway(async (input) => {
     if (input.userMessage === 'repeat') {
       gateway.emit({ type: 'provider.response', sessionId: input.sessionId, parts: [{ type: 'text', text: 'Done.' }, { type: 'tool-call', call: { id: 'c1', toolName: 'web.fetch', input: {} } }] });
@@ -375,15 +380,68 @@ test('an answer that repeats the words before the last tool call is not texted t
       gateway.emit({ type: 'provider.response', sessionId: input.sessionId, parts: [{ type: 'text', text: 'Checking.' }, { type: 'tool-call', call: { id: `c${step}`, toolName: 'web.fetch', input: {} } }] });
       gateway.emit(toolCalled(input.sessionId));
     }
+    // Both went out while the turn ran.
+    await waitFor(() => photon.sent.length === 3);
     return { messages: [...toolTurn('Checking.'), ...toolTurn('Checking.', 'Both fine.')] };
   });
-  const { photon } = await setup(t, { gateway });
+  ({ photon } = await setup(t, { gateway }));
   photon.receive({ from: APPROVER, text: 'repeat' });
   await waitFor(() => photon.sent.length === 1);
   photon.receive({ from: APPROVER, text: 'twice' });
   await waitFor(() => photon.sent.length === 4);
   await pause(30);
   assert.deepEqual(photon.sent.map((entry) => entry.text), ['Done.', 'Checking.', 'Checking.', 'Both fine.']);
+});
+
+test('words before a tool call that could not be sent go again with the answer, ahead of it', async (t) => {
+  let photon;
+  const gateway = fakeGateway(async (input) => {
+    gateway.emit({ type: 'provider.response', sessionId: input.sessionId, parts: [{ type: 'text', text: 'Let me check.' }, { type: 'tool-call', call: { id: 'c1', toolName: 'web.fetch', input: {} } }] });
+    gateway.emit(toolCalled(input.sessionId));
+    await waitFor(() => logs.some((line) => line.includes('could not send what it said before a tool call')));
+    return { messages: toolTurn('Let me check.', 'Found it.') };
+  });
+  let refused = 0;
+  photon = createFakePhoton();
+  // Photon refuses the first two tries (the send and its retry), then takes it.
+  photon.failSends((_chat, text) => text === 'Let me check.' && (refused += 1) <= 2);
+  const { logs } = await setup(t, { photon, gateway });
+  photon.receive({ from: APPROVER, text: 'look it up' });
+  await waitFor(() => photon.sent.length === 2);
+  await pause(30);
+  assert.deepEqual(photon.sent.map((entry) => entry.text), ['Let me check.', 'Found it.']);
+});
+
+test('a finished turn answered after a restart sends words it said twice, twice', async (t) => {
+  const photon = createFakePhoton();
+  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const gateway = fakeGateway(() => ({ messages: [...toolTurn('Checking.'), ...toolTurn('Checking.', 'Both fine.')] }));
+  const first = await setup(t, { photon, directory, gateway });
+  photon.failSends(() => true);
+  photon.receive({ from: APPROVER, text: 'check both' });
+  await waitFor(() => first.logs.some((line) => line.includes('could not send its answer')));
+  await first.stop();
+  photon.failSends(() => false);
+  const second = await setup(t, { photon, directory, gateway });
+  await waitFor(() => second.adapter.status().ava[0].cursor === 1);
+  assert.deepEqual(photon.sent.map((entry) => entry.text), ['Checking.', 'Checking.', 'Both fine.']);
+});
+
+test('a turn that fails after saying something sends those words first, then says it failed', async (t) => {
+  let refused = 0;
+  const photon = createFakePhoton();
+  // The first try fails, so the words are still on their retry when the turn ends.
+  photon.failSends((_chat, text) => text === 'Let me check.' && (refused += 1) === 1);
+  const gateway = fakeGateway((input) => {
+    gateway.emit({ type: 'provider.response', sessionId: input.sessionId, parts: [{ type: 'text', text: 'Let me check.' }, { type: 'tool-call', call: { id: 'c1', toolName: 'web.fetch', input: {} } }] });
+    gateway.emit(toolCalled(input.sessionId));
+    return { messages: toolTurn('Let me check.'), turnError: 'the provider timed out' };
+  });
+  await setup(t, { photon, gateway });
+  photon.receive({ from: APPROVER, text: 'look it up' });
+  await waitFor(() => photon.sent.length === 2);
+  assert.deepEqual(photon.sent.map((entry) => entry.text), ['Let me check.', "Something went wrong and I couldn't finish that: the provider timed out"]);
 });
 
 test('a restart between the texts of a reply sends the rest under the same ids: no text twice, none missing', async (t) => {

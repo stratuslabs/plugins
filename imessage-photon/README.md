@@ -69,6 +69,17 @@ over gRPC.
   files download, later texts in that chat wait, so turns start in the
   order the texts were sent. A file still downloading when the daemon
   stops is read again at the next start.
+- **Files it makes.** When a tool in the turn returns a file (an ok result
+  with `file` or `files`, as `filePathsOf` in `@stratusagent/core` reads
+  it), the file is texted in the chat when the turn ends: after anything
+  the agent said before the tool call, before the rest of its answer. It
+  goes out under an id that is the same after a restart, so the person
+  gets one copy. A file that is a link, has a second name, is over 100 MB, or was changed
+  after the tool result named it isn't sent. When a file doesn't go out,
+  the person is told which one and why, and the log says so too.
+- **`imessage.send_file`.** A tool that texts a file from the agent's
+  workspace to one of its principals, from any conversation, so a turn on
+  a phone call can send an image. See [Sending a file](#sending-a-file).
 
 ## Set it up
 
@@ -118,6 +129,30 @@ they aren't merged.
 | `admit` | `"principals"` | `"anyone"` also answers strangers, as `unknown`. |
 | `replayCapHours` | `24` | Catch-up after an outage skips texts older than this. |
 
+## Sending a file
+
+`imessage.send_file` takes `path` (absolute, or relative to the agent's
+workspace) and `to` (a principal's phone number or Apple ID email). Leave
+`to` out to send to the person the iMessage conversation is with, or to the
+agent's only principal. An agent with a `tools` list needs
+`imessage.send_file` on it.
+
+- It sends only to the agent's `principals`. Approvers who aren't
+  principals are refused too.
+- It sends only a file inside the agent's workspace, checked through
+  links: a link inside the workspace to a file outside it is refused.
+- It is `safe`, because it reaches only the people the agent already
+  answers, with what it could already put in a reply to them, and a
+  `gated` tool can't run on a phone call, where nothing can be approved.
+  To be asked first anyway, raise it in the plugin block:
+  `"toolRisks": { "imessage.send_file": "gated" }`.
+- A call that runs again, as a recovery after a restart does, sends under
+  the same id, so the person gets one copy.
+- When Photon refuses the file, the tool fails and says so, so the agent
+  knows it didn't go out.
+
+On a shared-pool line, the person has to have texted the agent first.
+
 ## Where it keeps state
 
 The plugin writes `<agentId>.json` in its state directory under the Stratus
@@ -132,6 +167,9 @@ Texts sent since it was last written won't be answered.
 - A line added to the project while the daemon runs is picked up at the
   next restart.
 - No group chats, and no reading of photos or files yet.
+- A file is read whole into memory before it is sent, up to 100 MB, the
+  most the Advanced iMessage SDK sends in one call. What Photon itself
+  takes per file hasn't been checked.
 - Photon's default quotas apply: 5,000 sent messages per server a day, and
   50 new conversations per line a day.
 - If Photon refuses the stored read position, for example because the log

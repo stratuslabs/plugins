@@ -56,6 +56,20 @@ const saidIn = (session, key) => {
     .map((message) => message.content);
 };
 
+/**
+ * The keys of the texts a turn took in: the one it started on and any
+ * absorbed into it, merged or steered in at a tool step (core's
+ * `absorbedKeys`).
+ */
+const carriedIn = (session, key) => {
+  const start = (session?.messages ?? []).findLast((message) => message.role === 'user'
+    && (message.idempotencyKey === key || message.absorbedKeys?.includes(key) === true));
+  return start ? [start.idempotencyKey, ...(start.absorbedKeys ?? [])].filter((carried) => typeof carried === 'string') : [];
+};
+
+/** Whether two chat guids name one chat, whichever service prefix (`any;-;…`, `iMessage;-;…`) each carries. */
+const sameChat = (a, b) => typeof a === 'string' && typeof b === 'string' && a.slice(a.indexOf(';')) === b.slice(b.indexOf(';'));
+
 /** Epoch ms of a Photon date, 0 when there is none, so a list sorts without NaN. */
 const timeOf = (value) => {
   const ms = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : Number.NaN;
@@ -112,6 +126,21 @@ export const noticeText = (notice, target, { hasImage = false } = {}) => {
   }
   const image = hasImage ? ' It is attached as an image.' : '';
   return `[They put a sticker on ${on ? `${on}.` : 'one of your texts.'}${image}]`;
+};
+
+/**
+ * What the agent is told ahead of an inline reply's words: the text it
+ * answers, the agent's or the person's own, or that Photon couldn't say.
+ * `target` is `targetOf`'s.
+ */
+export const replyNote = (target) => {
+  if (!target) {
+    return "[Replying to an earlier text that couldn't be looked up.]";
+  }
+  if (target.text === undefined) {
+    return target.mine ? '[Replying to a photo or file you sent.]' : '[Replying to a photo or file they sent earlier.]';
+  }
+  return `[Replying to ${target.mine ? 'your text' : 'their own earlier text'}: "${quoteOf(target.text)}"]`;
 };
 
 /**
@@ -218,8 +247,13 @@ export const createPhotonAdapter = ({
    * Every piece carries a client message id that its retries reuse, so a
    * send Photon took but never confirmed arrives once. `key` makes the id
    * the same across restarts too; without one it holds for this call.
+   *
+   * With `replyTo` (a message guid), the first piece goes out as an inline
+   * reply to that text. Photon refusing that is not worth losing the words
+   * over: the piece goes again as an ordinary text, under the same id, so a
+   * reply Photon took after all isn't doubled.
    */
-  const sendPieces = async (agentId, client, chatGuid, text, { markdown = true, key, wanted, bubbles = false } = {}) => {
+  const sendPieces = async (agentId, client, chatGuid, text, { markdown = true, key, wanted, bubbles = false, replyTo } = {}) => {
     const pieces = bubbles ? bubblesOf(text) : piecesOf(text, markdown);
     if (pieces.length === 0) {
       throw new Error('there is nothing to send: the message is empty once formatted for iMessage');
@@ -227,19 +261,26 @@ export const createPhotonAdapter = ({
     const base = key ?? randomUUID();
     for (const [index, piece] of pieces.entries()) {
       const options = { clientMessageId: clientMessageIdFor(`${base}:${index}`) };
-      for (let attempt = 0; ; attempt += 1) {
+      let reply = index === 0 && typeof replyTo === 'string' ? replyTo : undefined;
+      for (let attempt = 0; ;) {
         if (wanted && !wanted()) {
           return false;
         }
         try {
-          await client.messages.sendText(chatGuid, piece, options);
+          await client.messages.sendText(chatGuid, piece, reply === undefined ? options : { ...options, replyTo: reply });
           break;
         } catch (error) {
+          if (reply !== undefined && !stopping()) {
+            warn(`imessage-photon: ${agentId} could not send its answer as a reply to the text it answers, so it goes as an ordinary text: ${error.message}`);
+            reply = undefined;
+            continue;
+          }
           if (attempt >= sendRetryMs.length || stopping()) {
             throw error;
           }
           warn(`imessage-photon: ${agentId} could not send, retrying: ${error.message}`);
           await sleepFor(sendRetryMs[attempt], stopController.signal);
+          attempt += 1;
         }
       }
     }
@@ -505,27 +546,39 @@ export const createPhotonAdapter = ({
    * words and its tool call, so the words streamed since the last response
    * or call are what it said before the tool. Core's loop sends the
    * response first, and its text parts are what the session records.
+   *
+   * The first text the turn sends may go out as an inline reply:
+   * `threadTo(carried)` names the text to attach it to, or undefined. Said
+   * before the turn's first tool step, nothing can have joined the turn
+   * yet, so nothing is carried; after one, a newer text may have been
+   * steered in, and only the session can say, so words said then go out
+   * unattached. The answer at the end is told what the turn carried.
    */
-  const createSpeaker = ({ agentId, turnId, key, send, typingOn }) => {
+  const createSpeaker = ({ agentId, turnId, key, send, typingOn, threadTo = () => undefined }) => {
     const sent = new Set();
     const said = new Map();
     let words = '';
     let running = true;
     let chain = Promise.resolve();
+    // A tool step has run: a newer text may be part of the turn now.
+    let stepped = false;
+    // A text of this turn has gone out: later ones are never attached.
+    let opened = false;
 
-    const sayOne = async (text, times) => {
+    const sayOne = async (text, times, replyTo) => {
       const id = `${key}:said:${digestOf(text)}:${times}`;
       if (sent.has(id) || bubblesOf(text).length === 0) {
         return false;
       }
       sent.add(id);
       try {
-        await send(text, id);
+        await send(text, id, opened ? undefined : replyTo);
       } catch (error) {
         // Sent again with the answer, under the same ids.
         sent.delete(id);
         throw error;
       }
+      opened = true;
       return true;
     };
 
@@ -535,9 +588,10 @@ export const createPhotonAdapter = ({
       }
       const times = said.get(text) ?? 0;
       said.set(text, times + 1);
+      const replyTo = stepped ? undefined : threadTo([]);
       chain = chain.then(async () => {
         try {
-          if (await sayOne(text, times) && running) {
+          if (await sayOne(text, times, replyTo) && running) {
             typingOn();
           }
         } catch (error) {
@@ -575,6 +629,7 @@ export const createPhotonAdapter = ({
         if (event.type === 'tool.called') {
           sayNow(words);
           words = '';
+          stepped = true;
         }
       },
       /** The turn is over: nothing more is said while it runs, and what was going out has gone. */
@@ -584,15 +639,17 @@ export const createPhotonAdapter = ({
       },
       /**
        * Sends what the turn said, in order, that hasn't gone out yet.
+       * `carried` is the keys of the texts the turn took in (`carriedIn`).
        * Throws when a text can't be sent; the ones before it are out.
        */
-      async finish(texts) {
+      async finish(texts, carried = []) {
         await this.drain();
+        const replyTo = threadTo(carried);
         const times = new Map();
         for (const text of texts) {
           const before = times.get(text) ?? 0;
           times.set(text, before + 1);
-          await sayOne(text, before);
+          await sayOne(text, before, replyTo);
         }
       },
     };
@@ -662,7 +719,7 @@ export const createPhotonAdapter = ({
    * reads it again, the gateway hands back the finished turn, and what
    * went out is sent again under the same ids, so Photon keeps one copy.
    */
-  const sayAnswer = async (agentId, speaker, texts) => {
+  const sayAnswer = async (agentId, speaker, texts, carried) => {
     if (texts.length === 0) {
       return 'settled';
     }
@@ -673,7 +730,7 @@ export const createPhotonAdapter = ({
       return 'settled';
     }
     try {
-      await speaker.finish(texts);
+      await speaker.finish(texts, carried);
     } catch (error) {
       warn(`imessage-photon: ${agentId} could not send its answer; it will be sent after the next start: ${error.message}`);
       return 'kept';
@@ -711,10 +768,13 @@ export const createPhotonAdapter = ({
   };
 
   /**
-   * The text a tapback or sticker was on: `{ mine, text }`, or undefined
-   * when Photon can't say in time, so the note goes without the quote.
+   * The text a tapback or sticker was on, or an inline reply answers:
+   * `{ mine, text }`, or undefined when Photon can't say in time, so the
+   * note goes without the quote. With `chatGuid`, a text from any other
+   * chat is undefined too: a reply names its text by guid, and a sender's
+   * client could name one from someone else's conversation.
    */
-  const targetOf = async (agentId, client, guid) => {
+  const targetOf = async (agentId, client, guid, { chatGuid, what = 'a tapback was on' } = {}) => {
     let timer;
     try {
       const found = await Promise.race([
@@ -723,9 +783,12 @@ export const createPhotonAdapter = ({
           timer = setTimeout(() => reject(new Error(`no answer in ${LOOKUP_TIMEOUT_MS / 1000}s`)), LOOKUP_TIMEOUT_MS);
         }),
       ]);
+      if (chatGuid !== undefined && !(found?.chatGuids ?? []).some((other) => sameChat(other, chatGuid))) {
+        throw new Error('it is not in this chat');
+      }
       return { mine: found?.isFromMe === true, text: typeof found?.content?.text === 'string' && found.content.text.trim().length > 0 ? found.content.text : undefined };
     } catch (error) {
-      log(`imessage-photon: ${agentId} could not look up the text a tapback was on: ${error?.message ?? String(error)}`);
+      log(`imessage-photon: ${agentId} could not look up the text ${what}: ${error?.message ?? String(error)}`);
       return undefined;
     } finally {
       clearTimeout(timer);
@@ -811,12 +874,30 @@ export const createPhotonAdapter = ({
     const mine = turns.get(sessionId) ?? new Set();
     mine.add(controller);
     turns.set(sessionId, mine);
+    /**
+     * The text this turn's answer goes out attached to, as an inline reply:
+     * this one, when the person has texted here since and the turn didn't
+     * take that newer text in (`carried`). Never a tapback's turn, and only
+     * over iMessage: Photon refuses a reply to an SMS text, and sends one
+     * to an RCS text unattached.
+     */
+    const threadFor = (carried) => {
+      if (notice || !lineEntry || message.service !== 'iMessage' || typeof message.guid !== 'string') {
+        return undefined;
+      }
+      const texts = heard.get(sessionId) ?? [];
+      const at = texts.findIndex((text) => text.guid === message.guid);
+      const newer = at >= 0 && texts.slice(at + 1)
+        .some((text) => text.chatGuid === message.chatGuid && !carried.includes(idempotencyKeyFor(agentId, text.guid)));
+      return newer ? message.guid : undefined;
+    };
     const speaker = createSpeaker({
       agentId,
       turnId: randomUUID(),
       key: idempotencyKey,
-      send: (text, key) => (lineEntry
-        ? sendPieces(agentId, lineEntry.client, message.chatGuid, text, { key, bubbles: true })
+      threadTo: threadFor,
+      send: (text, key, replyTo) => (lineEntry
+        ? sendPieces(agentId, lineEntry.client, message.chatGuid, text, { key, bubbles: true, replyTo })
         : deliverTo(agentId, verdict.from, text, { key, bubbles: true })),
       typingOn: () => {
         if (lineEntry) {
@@ -840,6 +921,7 @@ export const createPhotonAdapter = ({
     try {
       let files = NO_FILES;
       let userMessage;
+      let userText = message.text;
       if (notice) {
         await place.before;
         const target = await targetOf(agentId, lineEntry?.client, notice.target);
@@ -856,8 +938,14 @@ export const createPhotonAdapter = ({
           });
           userMessage = userMessageFor(noticeText(notice, target?.text, { hasImage: files.images.length > 0 }), files);
         }
-      } else if (place.before || message.attachments.length > 0) {
+      } else if (place.before || message.attachments.length > 0 || message.replyTo !== undefined) {
         await place.before;
+        if (message.replyTo !== undefined) {
+          // An inline reply: the text it answers goes ahead of the words.
+          const target = await targetOf(agentId, lineEntry?.client, message.replyTo, { chatGuid: message.chatGuid, what: 'a reply was to' });
+          const note = replyNote(target);
+          userText = message.text.length > 0 ? `${note}\n${message.text}` : note;
+        }
         // Read only once admitted: nothing is downloaded for a text the
         // agent won't answer. "stop" or the daemon stopping ends it. A
         // photo is decoded on this host (sips) only for a principal: under
@@ -878,7 +966,7 @@ export const createPhotonAdapter = ({
         const dispatched = gateway.dispatch({
           sessionId,
           agentId,
-          userMessage: userMessage ?? userMessageFor(message.text, files),
+          userMessage: userMessage ?? userMessageFor(userText, files),
           ...(files.images.length > 0 ? { images: files.images } : {}),
           // A tapback is said to the agent, and may need nothing back.
           ...(notice ? { replyOptional: true } : {}),
@@ -969,7 +1057,7 @@ export const createPhotonAdapter = ({
       unsent = await sendTurnFiles(agentId, entry, lineEntry, message.chatGuid, verdict.from, session, idempotencyKey);
       const failed = turnFailureFor(session, idempotencyKey);
       if (failed === undefined) {
-        const answered = await sayAnswer(agentId, speaker, saidIn(session, idempotencyKey));
+        const answered = await sayAnswer(agentId, speaker, saidIn(session, idempotencyKey), carriedIn(session, idempotencyKey));
         if (answered === 'settled') {
           await tellUnsent(unsent);
         }

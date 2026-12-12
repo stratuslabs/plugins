@@ -230,6 +230,14 @@ export const createPhotonClient = async ({ projectId, apiKey, fetch, io, retry }
       path: { id },
       query: { spaceId, perspectiveUserId: userId, pageSize: 100 },
     }))?.items ?? []),
+    /**
+     * The project's agent user on iMessage, the one its line texts as, or
+     * undefined: the oldest users first, since the line's comes with it.
+     */
+    agentUser: () => call(async () => ((await photon.projects.listUsers({
+      path: { id },
+      query: { platform: 'imessage', order: 'asc', pageSize: 100 },
+    }))?.items ?? []).find((user) => user?.kind === 'agent')?.id),
     userFor: (handle) => call(() => photon.projects.createOrGetUser({ path: { id }, body: { handle, platform: 'imessage' } })),
     spaceWith: (participantIds) => call(() => photon.projects.createOrGetSpace({ path: { id }, body: { participantIds, platform: 'imessage' } })),
     events: ({ startSeq }) => openEvents({ io: connect, projectId: id, apiKey, startSeq }),

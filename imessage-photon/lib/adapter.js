@@ -378,9 +378,9 @@ export const createPhotonAdapter = ({
 
   /**
    * Where to text `handle`: the space they last texted the agent in, or
-   * else a direct space Photon opens with them. Photon sends as one of the
-   * project's agent users, which the plugin learns from a text to it, so
-   * until someone has texted the agent here it can't start a conversation.
+   * else a direct space Photon opens with them and the project's agent
+   * user, the one its line texts as: the one texts to the agent came to,
+   * or else the one Photon lists.
    */
   const chatFor = async (entry, handle) => {
     const known = entry.chats.get(handle);
@@ -391,9 +391,10 @@ export const createPhotonAdapter = ({
     if (!first) {
       throw new Error('it has no Photon project connected');
     }
-    const sender = entry.chats.anySender();
-    if (sender === undefined) {
-      throw new Error("nobody has texted it on iMessage yet, and Photon needs a first text to say which line it answers from");
+    entry.agentUser ??= entry.chats.anySender() ?? await first.client.agentUser();
+    const sender = entry.agentUser;
+    if (typeof sender !== 'string') {
+      throw new Error('its Photon project has no iMessage line yet');
     }
     const user = await first.client.userFor(handle);
     const space = await first.client.spaceWith([sender, user?.id]);

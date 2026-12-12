@@ -97,7 +97,12 @@ class EventStream {
   }
 }
 
-export const createFakePhoton = () => {
+/**
+ * `history` is how many events the project had before the agent first
+ * read it (Photon acknowledges a first subscription at its newest event,
+ * so a project that never had one can't be resumed from before its first).
+ */
+export const createFakePhoton = ({ history = 1 } = {}) => {
   const log = [];
   const events = [];
   const live = new Set();
@@ -122,6 +127,7 @@ export const createFakePhoton = () => {
   let failSend = () => false;
   let failRead;
   let refuseKey;
+  let noAgent = false;
   let sequence = 0;
   let messageCount = 0;
   let offline;
@@ -312,6 +318,7 @@ export const createFakePhoton = () => {
       // Oldest first, as a page may come: the plugin must not rely on the order.
       return [...byId.values()].filter((message) => message.space.id === spaceId).slice(-100);
     },
+    agentUser: async () => (noAgent ? undefined : AGENT_USER),
     userFor: async (handle) => {
       created.push(handle);
       return user(handle);
@@ -345,6 +352,10 @@ export const createFakePhoton = () => {
       client.closed = true;
     },
   };
+
+  for (let index = 0; index < history; index += 1) {
+    append({ id: PROJECT_ID, kind: 'project' }, 'project.updated');
+  }
 
   return {
     client,
@@ -442,6 +453,13 @@ export const createFakePhoton = () => {
     other(type = 'space.updated') {
       return append({ id: 'pho_spc_x', kind: 'direct' }, type);
     },
+    /** Hands an event already on the log to every live stream again, as Photon may after a reconnect. */
+    redeliver(sequenceNumber) {
+      const delivery = log.find((entry) => entry.seq === sequenceNumber);
+      for (const stream of live) {
+        stream.push(delivery);
+      }
+    },
     drop(error = new Error('connection reset')) {
       for (const stream of [...live]) {
         stream.fail(error);
@@ -452,6 +470,10 @@ export const createFakePhoton = () => {
     },
     rejectNextCursor(error) {
       rejectCursor = error;
+    },
+    /** The project has no agent user on iMessage yet. */
+    withoutAgent() {
+      noAgent = true;
     },
     /** `check()` throws `error` (a PhotonRefused, say) until cleared. */
     refuseKey(error) {

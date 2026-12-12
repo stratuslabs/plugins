@@ -164,7 +164,7 @@ test('a turn that made a file and said nothing still sends the file', async (t) 
   const { photon, adapter } = await setup(t, { gateway: fakeGateway(() => ({ files: [chart] })) });
   photon.receive({ from: APPROVER, text: 'just the chart' });
   await waitFor(() => photon.sent.length === 1);
-  await waitFor(() => adapter.status().ava[0].cursor === 1);
+  await waitFor(() => adapter.status().ava[0].cursor === 2);
   assert.equal(photon.sent[0].fileName, 'chart.png');
 });
 
@@ -180,7 +180,7 @@ test('an upload Photon refuses is reported in the chat, and the answer still goe
   assert.equal(photon.sent[0].text, 'Here it is.');
   assert.match(photon.sent[1].text, /^I couldn't send chart\.png: Photon refused the upload: test/);
   assert.ok(logs.some((line) => line.startsWith('WARN imessage-photon: ava could not send chart.png: Photon refused the upload: test')));
-  await waitFor(() => adapter.status().ava[0].cursor === 1);
+  await waitFor(() => adapter.status().ava[0].cursor === 2);
   assert.deepEqual(adapter.status().ava[0].kept, []);
 });
 
@@ -213,13 +213,13 @@ test('a restart does not send the file twice: the replay reuses its id and Photo
   photon.receive({ from: APPROVER, text: 'make me a chart' });
   await waitFor(() => first.logs.some((line) => line.includes('could not send its answer')));
   assert.equal(files(photon).length, 1);
-  assert.deepEqual(first.adapter.status().ava[0].kept, [1]);
+  assert.deepEqual(first.adapter.status().ava[0].kept, [2]);
   await first.stop();
 
   photon.failSends(() => false);
   const second = await setup(t, { photon, gateway, directory: dir });
   await waitFor(() => texts(photon).length === 1);
-  await waitFor(() => second.adapter.status().ava[0].cursor === 1);
+  await waitFor(() => second.adapter.status().ava[0].cursor === 2);
   assert.equal(gateway.dispatched.length, 2, 'the second delivery found the finished turn');
   assert.equal(photon.attachmentSends.length, 2);
   assert.equal(photon.attachmentSends[0].key, photon.attachmentSends[1].key);

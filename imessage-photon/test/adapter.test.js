@@ -6,9 +6,9 @@ import { test } from 'node:test';
 
 import { createPlugin } from '../index.js';
 import { createPhotonAdapter } from '../lib/adapter.js';
-import { PhotonRefused } from '../lib/photon.js';
+import { PhotonRefused, PhotonStopped } from '../lib/photon.js';
 import { parsePhotonConfig } from '../lib/config.js';
-import { createFakePhoton, pngBytes, PROJECT_ID, spaceOf } from './fake-photon.js';
+import { AGENT_USER, createFakePhoton, pngBytes, PROJECT_ID, spaceOf } from './fake-photon.js';
 
 const PROJECT = PROJECT_ID;
 const APPROVER = '+15551234821';
@@ -114,8 +114,7 @@ test('the first start answers nothing from before it, then answers new texts in 
   const photon = createFakePhoton();
   photon.receive({ from: APPROVER, text: 'old news', at: Date.now() - 1000 });
   const { gateway, logs, connected } = await setup(t, { photon });
-  assert.equal(connected[0].address, 'imessage.spectrum.photon.codes:443');
-  assert.equal(await connected[0].token(), 'shared-token-1');
+  assert.equal(connected[0].projectId, PROJECT);
   photon.receive({ from: APPROVER, text: 'hello there' });
   await waitFor(() => photon.sent.length === 1);
   assert.deepEqual(gateway.dispatched.map((input) => input.userMessage), ['hello there']);
@@ -126,8 +125,10 @@ test('the first start answers nothing from before it, then answers new texts in 
   assert.deepEqual(input.metadata.conversation, { kind: 'direct', with: APPROVER });
   assert.equal(photon.sent[0].chat, spaceOf(APPROVER));
   assert.equal(photon.sent[0].text, 'echo: hello there');
-  assert.match(photon.sent[0].key, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-  assert.ok(logs.some((line) => line.includes('first start; texts before event 1 are history')));
+  assert.match(photon.sent[0].key, /^imessage-photon:ava:pho_msg_2:said:[0-9a-f]{16}:0:0$/);
+  // Sent as the agent user the text came to.
+  assert.equal(photon.sent[0].sender, AGENT_USER);
+  assert.ok(logs.some((line) => line.includes('first start; texts before event 2 are history')));
   // Typing shown while the turn ran, then cleared.
   await waitFor(() => photon.typing.length === 2);
   assert.deepEqual(photon.typing, [[spaceOf(APPROVER), true], [spaceOf(APPROVER), false]]);
@@ -141,7 +142,7 @@ test('a text sent while the daemon was down is answered at the next start, and n
   photon.receive({ from: APPROVER, text: 'one' });
   await waitFor(() => photon.sent.length === 1);
   photon.other('message.read');
-  await waitFor(() => first.adapter.status().ava[0].cursor === 2);
+  await waitFor(() => first.adapter.status().ava[0].cursor === 3);
   await first.stop();
 
   photon.receive({ from: APPROVER, text: 'two, while you were down' });
@@ -150,10 +151,10 @@ test('a text sent while the daemon was down is answered at the next start, and n
   await pause(50);
   assert.deepEqual(second.gateway.dispatched.map((input) => input.userMessage), ['two, while you were down']);
   assert.deepEqual(photon.sent.map((entry) => entry.text), ['echo: one', 'echo: two, while you were down']);
-  assert.equal(photon.catchUps.at(-1), 2);
-  const stored = JSON.parse(readFileSync(path.join(directory, 'state', 'ava.json'), 'utf8'));
-  assert.deepEqual(stored, { version: 1, lines: { shared: { cursor: 3, settled: [] } }, chats: { [APPROVER]: { line: 'shared', chatGuid: spaceOf(APPROVER) } } });
-  assert.equal(statSync(path.join(directory, 'state', 'ava.json')).mode & 0o777, 0o600);
+  assert.equal(photon.catchUps.at(-1), 3);
+  const stored = JSON.parse(readFileSync(path.join(directory, 'state', 'ava.v2.json'), 'utf8'));
+  assert.deepEqual(stored, { version: 2, lines: { [PROJECT]: { cursor: 4, settled: [] } }, chats: { [APPROVER]: { line: PROJECT, chatGuid: spaceOf(APPROVER), sender: AGENT_USER } } });
+  assert.equal(statSync(path.join(directory, 'state', 'ava.v2.json')).mode & 0o777, 0o600);
 });
 
 test('catch-up does not answer a text older than replayCapHours, and says so in the log', async (t) => {
@@ -168,8 +169,8 @@ test('catch-up does not answer a text older than replayCapHours, and says so in 
   await waitFor(() => photon.sent.length === 1);
   await pause(30);
   assert.deepEqual(second.gateway.dispatched.map((input) => input.userMessage), ['from an hour ago']);
-  assert.ok(second.logs.some((line) => /not answering event 1, sent 30h ago/.test(line)));
-  assert.equal(second.adapter.status().ava[0].cursor, 2);
+  assert.ok(second.logs.some((line) => /not answering event 2, sent 30h ago/.test(line)));
+  assert.equal(second.adapter.status().ava[0].cursor, 3);
 });
 
 test('a dropped connection reconnects and catches up from the last event it handed over', async (t) => {
@@ -184,12 +185,12 @@ test('a dropped connection reconnects and catches up from the last event it hand
   await waitFor(() => photon.sent.length === 2);
   await pause(30);
   assert.deepEqual(gateway.dispatched.map((input) => input.userMessage), ['before the drop', 'during the drop']);
-  assert.ok(logs.some((line) => line.startsWith('WARN imessage-photon: ava line shared: the Photon connection dropped (connection reset)')));
-  assert.equal(adapter.status().ava[0].cursor, 2);
-  assert.ok(photon.catchUps.includes(1));
+  assert.ok(logs.some((line) => line.startsWith('WARN imessage-photon: ava: the Photon connection dropped (connection reset)')));
+  assert.equal(adapter.status().ava[0].cursor, 3);
+  assert.ok(photon.catchUps.includes(2));
 });
 
-test('a refused read position starts again from the head and warns that texts may have been missed', async (t) => {
+test('a read position Photon will not resume from stops the line with why, and the daemon carries on', async (t) => {
   const photon = createFakePhoton();
   const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -197,15 +198,21 @@ test('a refused read position starts again from the head and warns that texts ma
   photon.receive({ from: APPROVER, text: 'one' });
   await waitFor(() => photon.sent.length === 1);
   await first.stop();
-  photon.receive({ from: APPROVER, text: 'lost to the refused cursor' });
-  const refused = new Error('cursor out of range');
-  refused.name = 'ValidationError';
-  photon.rejectNextCursor(refused);
-  const second = await setup(t, { photon, directory });
-  await waitFor(() => second.logs.some((line) => line.includes('Photon refused the stored read position')));
-  photon.receive({ from: APPROVER, text: 'after the re-seed' });
-  await waitFor(() => photon.sent.length === 2);
-  assert.deepEqual(second.gateway.dispatched.map((input) => input.userMessage), ['after the re-seed']);
+  photon.rejectNextCursor(new PhotonStopped('Photon turned down the event subscription (CURSOR_EXPIRED)', 'CURSOR_EXPIRED'));
+  const logs = [];
+  const adapter = createPhotonAdapter({
+    config: parsePhotonConfig(CONFIG, { withSecrets: ['ava'] }),
+    secrets: { ava: { projectId: PROJECT, apiKey: 'pho_sk_test' } },
+    stateDirectory: path.join(directory, 'state'),
+    connect: async () => photon.client,
+    log: (line) => logs.push(line),
+    warn: (line) => logs.push(`WARN ${line}`),
+    retryMs: [5],
+  });
+  await adapter.start(fakeGateway());
+  await waitFor(() => logs.some((line) => line.includes('CURSOR_EXPIRED')));
+  await adapter.stop();
+  assert.ok(logs.some((line) => line.startsWith('WARN imessage-photon: ava: Photon turned down the event subscription (CURSOR_EXPIRED). Not reading iMessage until the daemon restarts.')));
 });
 
 test('a text the daemon was stopping for is kept: a note now, the answer after the restart, sent once', async (t) => {
@@ -217,15 +224,15 @@ test('a text the daemon was stopping for is kept: a note now, the answer after t
   photon.receive({ from: APPROVER, text: 'are you there' });
   await waitFor(() => photon.sent.length === 1);
   assert.equal(photon.sent[0].text, "I'm restarting. I'll answer this when I'm back.");
-  assert.deepEqual(first.adapter.status().ava[0].kept, [1]);
-  assert.equal(first.adapter.status().ava[0].cursor, 0);
+  assert.deepEqual(first.adapter.status().ava[0].kept, [2]);
+  assert.equal(first.adapter.status().ava[0].cursor, 1);
   await first.stop();
   const second = await setup(t, { photon, directory });
   await waitFor(() => photon.sent.length === 2);
   assert.equal(photon.sent[1].text, 'echo: are you there');
   // The note's id is its own, so Photon doesn't take the answer for a repeat of it.
   assert.notEqual(photon.sent[0].key, photon.sent[1].key);
-  assert.equal(second.adapter.status().ava[0].cursor, 1);
+  assert.equal(second.adapter.status().ava[0].cursor, 2);
 });
 
 test('an answer whose send failed is sent after the restart under the same id, so Photon keeps one', async (t) => {
@@ -237,7 +244,7 @@ test('an answer whose send failed is sent after the restart under the same id, s
   photon.failSends(() => true);
   photon.receive({ from: APPROVER, text: 'hello' });
   await waitFor(() => first.logs.some((line) => line.includes('could not send its answer')));
-  assert.deepEqual(first.adapter.status().ava[0].kept, [1]);
+  assert.deepEqual(first.adapter.status().ava[0].kept, [2]);
   await first.stop();
   photon.failSends(() => false);
   await setup(t, { photon, directory, gateway });
@@ -260,21 +267,17 @@ test('a send Photon took but never confirmed is sent again after the restart und
   await first.stop();
   photon.failSends(() => false);
   const second = await setup(t, { photon, directory });
-  await waitFor(() => second.adapter.status().ava[0].cursor === 1);
+  await waitFor(() => second.adapter.status().ava[0].cursor === 2);
   assert.deepEqual(photon.sent.map((entry) => entry.text), ['echo: hello']);
 });
 
-test('a text in both the catch-up and the live stream is answered once', async (t) => {
-  const photon = createFakePhoton();
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const first = await setup(t, { photon, directory });
-  await first.stop();
-  photon.onNextCatchUp(() => photon.receive({ from: APPROVER, text: 'just as you came back' }));
-  const second = await setup(t, { photon, directory });
+test('a text Photon delivers twice is answered once', async (t) => {
+  const { photon, gateway } = await setup(t);
+  const event = photon.receive({ from: APPROVER, text: 'just as you came back' });
   await waitFor(() => photon.sent.length === 1);
+  photon.redeliver(event.sequence);
   await pause(50);
-  assert.deepEqual(second.gateway.dispatched.map((input) => input.userMessage), ['just as you came back']);
+  assert.deepEqual(gateway.dispatched.map((input) => input.userMessage), ['just as you came back']);
   assert.equal(photon.sent.length, 1);
 });
 
@@ -290,11 +293,11 @@ test('a later text answered while an earlier one is kept is not answered again a
   photon.receive({ from: PRINCIPAL, text: 'second' });
   await waitFor(() => photon.sent.length === 1);
   await waitFor(() => first.adapter.status().ava[0].open.length === 1);
-  const stored = JSON.parse(readFileSync(path.join(directory, 'state', 'ava.json'), 'utf8'));
-  assert.deepEqual(stored.lines.shared, { cursor: 0, settled: [2] });
+  const stored = JSON.parse(readFileSync(path.join(directory, 'state', 'ava.v2.json'), 'utf8'));
+  assert.deepEqual(stored.lines[PROJECT], { cursor: 1, settled: [3] });
   await first.stop();
   const second = await setup(t, { photon, directory });
-  await waitFor(() => second.adapter.status().ava[0].cursor === 2);
+  await waitFor(() => second.adapter.status().ava[0].cursor === 3);
   await pause(30);
   assert.deepEqual(second.gateway.dispatched.map((input) => input.userMessage), ['first']);
   assert.deepEqual(photon.sent.map((entry) => entry.text), ['echo: second', 'echo: first']);
@@ -425,7 +428,7 @@ test('a finished turn answered after a restart sends words it said twice, twice'
   await first.stop();
   photon.failSends(() => false);
   const second = await setup(t, { photon, directory, gateway });
-  await waitFor(() => second.adapter.status().ava[0].cursor === 1);
+  await waitFor(() => second.adapter.status().ava[0].cursor === 2);
   assert.deepEqual(photon.sent.map((entry) => entry.text), ['Checking.', 'Checking.', 'Both fine.']);
 });
 
@@ -460,11 +463,11 @@ test('a restart between the texts of a reply sends the rest under the same ids: 
   photon.receive({ from: APPROVER, text: 'look it up' });
   await waitFor(() => first.logs.some((line) => line.includes('could not send its answer')));
   assert.deepEqual(photon.sent.map((entry) => entry.text), ['Let me check.', 'First part.']);
-  assert.deepEqual(first.adapter.status().ava[0].kept, [1]);
+  assert.deepEqual(first.adapter.status().ava[0].kept, [2]);
   await first.stop();
   photon.failSends(() => false);
   const second = await setup(t, { photon, directory, gateway });
-  await waitFor(() => second.adapter.status().ava[0].cursor === 1);
+  await waitFor(() => second.adapter.status().ava[0].cursor === 2);
   assert.deepEqual(photon.sent.map((entry) => entry.text), ['Let me check.', 'First part.', 'Second part.']);
   // The second delivery found the finished turn instead of running it again.
   assert.equal(gateway.dispatched.length, 2);
@@ -474,12 +477,12 @@ test('strangers, a principal over SMS, and group chats are refused before a turn
   const { photon, gateway, logs } = await setup(t);
   photon.receive({ from: STRANGER, text: 'hi' });
   photon.receive({ from: PRINCIPAL, text: 'over sms', service: 'sms' });
-  photon.receive({ from: APPROVER, text: 'in a group', chat: 'any;+;group-1' });
+  photon.receive({ from: APPROVER, text: 'in a group', chat: 'pho_spc_group-1', group: true });
   photon.receive({ from: undefined, text: 'no sender' });
   await waitFor(() => logs.filter((line) => line.includes('refused a message')).length === 4);
   assert.equal(gateway.dispatched.length, 0);
   assert.equal(photon.sent.length, 0);
-  assert.ok(logs.some((line) => line.includes('principal over SMS, not iMessage')));
+  assert.ok(logs.some((line) => line.includes('principal over sms, not iMessage')));
   assert.ok(logs.some((line) => line.includes('group chat')));
   assert.ok(!logs.some((line) => line.includes(STRANGER)), 'handles are masked in the log');
 
@@ -751,7 +754,7 @@ test('"stop" in a group chat does not end the turn running in the approver\'s ow
   const { photon, logs } = await setup(t, { gateway });
   photon.receive({ from: APPROVER, text: 'do the long thing' });
   await waitFor(() => gateway.dispatched.length === 1);
-  photon.receive({ from: APPROVER, text: 'stop', chat: 'any;+;group-1' });
+  photon.receive({ from: APPROVER, text: 'stop', chat: 'pho_spc_group-1', group: true });
   await waitFor(() => logs.some((line) => line.includes('group chat')));
   assert.equal(aborted, false);
   release({ text: 'done' });
@@ -782,7 +785,7 @@ test('texts the plugin refuses stay unread', async (t) => {
   const { photon, gateway, logs } = await setup(t);
   photon.receive({ from: STRANGER, text: 'hi' });
   photon.receive({ from: PRINCIPAL, text: 'over sms', service: 'sms' });
-  photon.receive({ from: APPROVER, text: 'in a group', chat: 'any;+;group-1' });
+  photon.receive({ from: APPROVER, text: 'in a group', chat: 'pho_spc_group-1', group: true });
   await waitFor(() => logs.filter((line) => line.includes('refused a message')).length === 3);
   await pause(30);
   assert.equal(gateway.dispatched.length, 0);
@@ -839,7 +842,7 @@ test('an approval answered in a group chat is taken, and the group stays unread'
   await waitFor(() => photon.sent.length === 2);
   const code = /Reply Y ([A-Z0-9]{6})/.exec(photon.sent[1].text)?.[1];
   assert.ok(code);
-  photon.receive({ from: APPROVER, text: `y ${code}`, chat: 'any;+;group-1' });
+  photon.receive({ from: APPROVER, text: `y ${code}`, chat: 'pho_spc_group-1', group: true });
   await waitFor(() => resolved.length === 1);
   await pause(30);
   assert.deepEqual(photon.read, [spaceOf(APPROVER)]);
@@ -887,7 +890,7 @@ test('after a restart, message.send reaches someone in the chat they last texted
   const first = await setup(t, { photon, directory });
   photon.receive({ from: APPROVER, text: 'hi', chat });
   await waitFor(() => photon.sent.length === 1);
-  await waitFor(() => first.adapter.status().ava[0].cursor === 1);
+  await waitFor(() => first.adapter.status().ava[0].cursor === 2);
   await first.stop();
 
   const second = await setup(t, { photon, directory });
@@ -977,7 +980,7 @@ test('an answer that is empty once formatted for iMessage sends nothing, says so
   photon.receive({ from: APPROVER, text: 'next' });
   await waitFor(() => photon.sent.length === 1);
   assert.equal(photon.sent[0].text, 'echo: next');
-  await waitFor(() => adapter.status().ava[0].cursor === 2);
+  await waitFor(() => adapter.status().ava[0].cursor === 3);
   assert.ok(!logs.some((line) => /could not send its answer/.test(line)), logs.join('\n'));
 });
 

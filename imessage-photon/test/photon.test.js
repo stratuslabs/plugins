@@ -35,6 +35,8 @@ const message = (overrides = {}) => ({
   ...overrides,
 });
 
+const user = (overrides) => ({ projectId: PROJECT, platform: 'imessage', details: {}, metadata: {}, createdAt: 'x', updatedAt: 'x', ...overrides });
+
 /** A socket.io-client stand-in: records `io()`'s arguments and the commands emitted. */
 const fakeIo = () => {
   const sockets = [];
@@ -163,6 +165,24 @@ describe('the Photon 2.0 client', () => {
     assert.equal(requests[0].url.searchParams.get('spaceId'), 'pho_spc_1');
     assert.equal(requests[0].url.searchParams.get('perspectiveUserId'), 'pho_usr_agent');
     assert.equal(requests[0].url.searchParams.get('pageSize'), '100');
+  });
+
+  it("finds the project's agent user on iMessage, the oldest first", async () => {
+    const { fetch, requests } = fakeFetch(() => ({ json: { items: [
+      user({ id: 'pho_usr_dylan', kind: 'human', handle: '+15551234567' }),
+      user({ id: 'pho_usr_agent', kind: 'agent', handle: '+15550000000' }),
+    ] } }));
+    const photon = await client({ fetch });
+    assert.equal(await photon.agentUser(), 'pho_usr_agent');
+    assert.equal(requests[0].url.pathname, `/v1/projects/${PROJECT}/users`);
+    assert.equal(requests[0].url.searchParams.get('platform'), 'imessage');
+    assert.equal(requests[0].url.searchParams.get('order'), 'asc');
+  });
+
+  it('has no agent user to give when the project has none on iMessage', async () => {
+    const { fetch } = fakeFetch(() => ({ json: { items: [user({ id: 'pho_usr_dylan', kind: 'human', handle: '+15551234567' })] } }));
+    const photon = await client({ fetch });
+    assert.equal(await photon.agentUser(), undefined);
   });
 
   it('says plainly when Photon refuses the key, without repeating it', async () => {

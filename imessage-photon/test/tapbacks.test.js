@@ -210,7 +210,7 @@ test('a tapback turn that says something before a tool leaves no typing indicato
 test('no turn starts for a tapback on their own text, the agent\'s own, one taken off, or a stranger\'s', async (t) => {
   const { adapter, photon, gateway, logs } = await setup(t);
   const mine = photon.mine({ chat: chatOf(PRINCIPAL), text: 'See you at 5.' });
-  const theirs = photon.receive({ from: PRINCIPAL, text: 'ok' }).message.guid;
+  const theirs = photon.receive({ from: PRINCIPAL, text: 'ok' }).object.id;
   await waitFor(() => gateway.dispatched.length === 1);
   photon.react({ from: PRINCIPAL, on: theirs, reaction: { kind: 'emphasize' } });
   photon.react({ from: PRINCIPAL, on: mine, reaction: { kind: 'love' }, fromMe: true });
@@ -275,8 +275,8 @@ const toolSetup = async (t, options = {}) => {
 
 /** The person texts twice, so the chat is known and there is more than one text to choose from. */
 const twoTexts = async (photon, gateway) => {
-  const first = photon.receive({ from: PRINCIPAL, text: 'Dinner at 7 works', at: Date.now() - 2000 }).message.guid;
-  const second = photon.receive({ from: PRINCIPAL, text: 'see you then', at: Date.now() - 1000 }).message.guid;
+  const first = photon.receive({ from: PRINCIPAL, text: 'Dinner at 7 works', at: Date.now() - 2000 }).object.id;
+  const second = photon.receive({ from: PRINCIPAL, text: 'see you then', at: Date.now() - 1000 }).object.id;
   await waitFor(() => gateway.dispatched.length === 2);
   return { first, second };
 };

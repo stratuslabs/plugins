@@ -47,10 +47,6 @@
         {
           "name": "imessage.sticker",
           "risk": "safe"
-        },
-        {
-          "name": "imessage.effect",
-          "risk": "safe"
         }
       ]
     },

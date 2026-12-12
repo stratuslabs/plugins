@@ -4,11 +4,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { admit, idempotencyKeyFor, isGroupChat, sessionIdFor } from '../lib/admission.js';
-import { createPhotonAuth, PhotonAuthError } from '../lib/cloud.js';
+import { admit, idempotencyKeyFor, sessionIdFor } from '../lib/admission.js';
 import { parsePhotonConfig } from '../lib/config.js';
 import { createCursorStore } from '../lib/cursor.js';
-import { messageOf } from '../lib/intake.js';
 import { PROJECT_ID, spaceOf } from './fake-photon.js';
 
 const PROJECT = PROJECT_ID;
@@ -95,56 +93,14 @@ test("config: the manifest's schema lets the host accept a named person, so the 
   }
 });
 
-test('admission: principal only over iMessage; sessions per person; groups detected', () => {
+test('admission: principal only over iMessage; sessions per person; groups refused', () => {
   const agent = { principals: new Set(['+15551234821']), admit: 'principals' };
   assert.deepEqual(admit({ from: '+15551234821', service: 'imessage' }, agent), { admit: true, from: '+15551234821', principal: true, senderTrust: 'user' });
-  assert.equal(admit({ from: '+15551234821', service: 'RCS' }, agent).admit, false);
+  assert.equal(admit({ from: '+15551234821', service: 'sms' }, agent).admit, false);
+  assert.equal(admit({ from: '+15551234821', service: 'unknown' }, agent).admit, false);
   assert.equal(admit({ from: '+15551234821', service: 'imessage', group: true }, agent).reason, 'group chat');
   assert.equal(sessionIdFor('ava', '+15551234821'), 'imessage-photon:ava:+15551234821');
   assert.equal(idempotencyKeyFor('ava', 'g-1'), 'imessage-photon:ava:g-1');
-  assert.equal(isGroupChat('any;+;abc'), true);
-  assert.equal(isGroupChat('any;-;+15551234821'), false);
-});
-
-test('messageOf: own messages, reactions, empty ones and other events carry nothing to answer', () => {
-  const base = { type: 'message.received', sequence: 4, chatGuid: 'any;-;+15551234821', message: { guid: 'g', isFromMe: false, content: { text: 'hi', attachments: [] }, sender: { address: '+15551234821', service: 'imessage' }, dateCreated: new Date(1000) } };
-  assert.deepEqual(messageOf(base, 'shared'), { sequence: 4, guid: 'g', from: '+15551234821', service: 'imessage', text: 'hi', attachments: [], chatGuid: 'any;-;+15551234821', group: false, sentAt: 1000, line: 'shared' });
-  assert.equal(messageOf({ ...base, message: { ...base.message, isFromMe: true } }), undefined);
-  assert.equal(messageOf({ ...base, message: { ...base.message, reaction: { kind: 'love' } } }), undefined);
-  assert.equal(messageOf({ ...base, message: { ...base.message, content: { text: '  ', attachments: [{ isHidden: true }] } } }), undefined);
-  const sticker = { guid: 's', fileName: 'sticker.png', mimeType: 'image/png', isHidden: false, isSticker: true };
-  assert.deepEqual(messageOf({ ...base, message: { ...base.message, content: { text: '', attachments: [sticker] } } }).attachments, [sticker]);
-  assert.equal(messageOf({ type: 'message.read', sequence: 5 }), undefined);
-  assert.equal(messageOf({ ...base, message: { ...base.message, sender: undefined } }).service, 'unknown');
-});
-
-test('auth: a token is reused until 80% of its life, then renewed, and concurrent callers share one request', async () => {
-  let clock = 0;
-  const tokens = fakeTokenFetch({ expiresIn: 100 });
-  const auth = createPhotonAuth({ projectId: PROJECT, apiKey: 'pho_sk_test', fetch: tokens.fetch, now: () => clock });
-  const [a, b] = await Promise.all([auth.token('shared'), auth.token('shared')]);
-  assert.equal(a, 'shared-token-1');
-  assert.equal(b, 'shared-token-1');
-  assert.equal(tokens.calls.length, 1);
-  clock = 79_999;
-  assert.equal(await auth.token('shared'), 'shared-token-1');
-  clock = 80_000;
-  assert.equal(await auth.token('shared'), 'shared-token-2');
-  assert.deepEqual(await auth.lines(), [{ key: 'shared', address: 'imessage.spectrum.photon.codes:443', shared: true }]);
-});
-
-test('auth: dedicated lines, a line Photon stops listing, and ids this plugin refuses', async () => {
-  const tokens = fakeTokenFetch({ type: 'dedicated', lines: { 'abc123': '+15550001111', 'bad id!': '+15550002222' } });
-  const auth = createPhotonAuth({ projectId: PROJECT, apiKey: 'pho_sk_test', fetch: tokens.fetch });
-  assert.deepEqual(await auth.lines(), [{ key: 'abc123', address: 'abc123.imsg.photon.codes:443', phone: '+15550001111', shared: false }]);
-  await assert.rejects(auth.token('gone'), /no longer lists line gone/);
-  assert.throws(() => createPhotonAuth({ projectId: 'pho_prj_123', apiKey: 'pho_sk_test' }), /Photon 2\.0 \(Beta\) project/);
-  assert.throws(() => createPhotonAuth({ projectId: 'nope', apiKey: 'pho_sk_test' }), PhotonAuthError);
-  assert.throws(() => createPhotonAuth({ projectId: PROJECT, apiKey: 'pho_sk_test' }), /No projectSecret/);
-  const broken = createPhotonAuth({ projectId: PROJECT, apiKey: 'pho_sk_test', fetch: async () => ({ ok: true, status: 200, json: async () => ({ succeed: true, data: { type: 'shared', expiresIn: 60 } }) }) });
-  await assert.rejects(broken.lines(), /isn't an iMessage token payload/);
-  const down = createPhotonAuth({ projectId: PROJECT, apiKey: 'pho_sk_test', fetch: async () => { throw new Error('ENOTFOUND'); } });
-  await assert.rejects(down.lines(), /Could not reach Photon to get iMessage tokens: ENOTFOUND/);
 });
 
 test('cursor store: round trip, nothing yet, and refusing a file it cannot trust', (t) => {
@@ -152,17 +108,30 @@ test('cursor store: round trip, nothing yet, and refusing a file it cannot trust
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const store = createCursorStore({ directory });
   assert.equal(store.load('ava'), undefined);
-  store.save('ava', { lines: { shared: { cursor: 7, settled: [9] } } });
-  assert.deepEqual(store.load('ava'), { lines: { shared: { cursor: 7, settled: [9] } }, chats: {} });
+  assert.equal(path.basename(store.file('ava')), 'ava.v2.json');
+  store.save('ava', { lines: { [PROJECT_ID]: { cursor: 7, settled: [9] } } });
+  assert.deepEqual(store.load('ava'), { lines: { [PROJECT_ID]: { cursor: 7, settled: [9] } }, chats: {} });
   // Where to text each person rides along; a bad route is dropped, not fatal.
-  store.save('ava', { lines: { shared: { cursor: 7, settled: [] } }, chats: { '+15551234821': { line: 'shared', chatGuid: 'any;-;+15551234821' } } });
-  assert.deepEqual(store.load('ava').chats, { '+15551234821': { line: 'shared', chatGuid: 'any;-;+15551234821' } });
-  writeFileSync(store.file('ava'), JSON.stringify({ version: 1, lines: {}, chats: { a: { line: 'shared' }, b: null, c: { line: 'shared', chatGuid: 'any;-;c' } } }));
-  assert.deepEqual(store.load('ava').chats, { c: { line: 'shared', chatGuid: 'any;-;c' } });
+  const route = { line: PROJECT_ID, chatGuid: spaceOf('+15551234821'), sender: 'pho_usr_agent' };
+  store.save('ava', { lines: { [PROJECT_ID]: { cursor: 7, settled: [] } }, chats: { '+15551234821': route } });
+  assert.deepEqual(store.load('ava').chats, { '+15551234821': route });
+  writeFileSync(store.file('ava'), JSON.stringify({ version: 2, lines: {}, chats: { a: { line: PROJECT_ID }, b: null, c: { line: PROJECT_ID, chatGuid: 'pho_spc_c' }, d: { ...route, chatGuid: 'pho_spc_d' } } }));
+  assert.deepEqual(store.load('ava').chats, { d: { ...route, chatGuid: 'pho_spc_d' } });
   writeFileSync(store.file('ava'), 'not json');
   assert.throws(() => store.load('ava'), /is not valid JSON/);
-  writeFileSync(store.file('ava'), JSON.stringify({ version: 1, lines: { shared: { cursor: 7, settled: [3] } } }));
+  writeFileSync(store.file('ava'), JSON.stringify({ version: 2, lines: { [PROJECT_ID]: { cursor: 7, settled: [3] } } }));
   assert.throws(() => store.load('ava'), /does not hold a read position/);
-  writeFileSync(store.file('ava'), JSON.stringify({ version: 2, lines: {} }));
+  writeFileSync(store.file('ava'), JSON.stringify({ version: 1, lines: {} }));
   assert.throws(() => store.load('ava'), /does not hold a read position/);
+});
+
+test("cursor store: a 1.0 version's file is left alone", (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-cursor-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const old = JSON.stringify({ version: 1, lines: { shared: { cursor: 7, settled: [] } } });
+  writeFileSync(path.join(directory, 'ava.json'), old);
+  const store = createCursorStore({ directory });
+  assert.equal(store.load('ava'), undefined);
+  store.save('ava', { lines: { [PROJECT_ID]: { cursor: 1, settled: [] } } });
+  assert.equal(readFileSync(path.join(directory, 'ava.json'), 'utf8'), old);
 });

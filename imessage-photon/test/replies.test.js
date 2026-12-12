@@ -7,9 +7,9 @@ import { test } from 'node:test';
 import { createPhotonAdapter } from '../lib/adapter.js';
 import { parsePhotonConfig } from '../lib/config.js';
 import { messageOf } from '../lib/intake.js';
-import { createFakePhoton, fakeTokenFetch, pngBytes } from './fake-photon.js';
+import { createFakePhoton, pngBytes, PROJECT_ID, spaceOf } from './fake-photon.js';
 
-const PROJECT = '0b5c2a52-7a7e-4c1f-9b3e-2f1d6e8a9c10';
+const PROJECT = PROJECT_ID;
 const APPROVER = '+15551234821';
 const PRINCIPAL = 'ava@example.com';
 const OTHER = 'bea@example.com';
@@ -67,10 +67,9 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
   const logs = [];
   const adapter = createPhotonAdapter({
     config: parsePhotonConfig(config, { withSecrets: ['ava'] }),
-    secrets: { ava: { projectId: PROJECT, projectSecret: 'shh-secret' } },
+    secrets: { ava: { projectId: PROJECT, apiKey: 'pho_sk_test' } },
     stateDirectory: path.join(dir, 'state'),
     connect: async () => photon.client,
-    fetch: fakeTokenFetch().fetch,
     log: (line) => logs.push(line),
     warn: (line) => logs.push(`WARN ${line}`),
     sendRetryMs: [1],
@@ -83,7 +82,7 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
   return { adapter, photon, gateway, logs };
 };
 
-const chatOf = (handle) => `any;-;${handle}`;
+const chatOf = (handle) => spaceOf(handle);
 
 const settledAll = async (adapter, photon) => {
   const head = photon.events.at(-1)?.sequence ?? 0;
@@ -98,7 +97,7 @@ test('messageOf: an inline reply names the text it answers, by either of Photon\
     sequence: 4,
     chatGuid: 'any;-;+15551234821',
     occurredAt: new Date(1000),
-    message: { guid: 'g', chatGuids: ['any;-;+15551234821'], isFromMe: false, content: { text: 'yes', attachments: [] }, sender: { address: '+15551234821', service: 'iMessage' }, dateCreated: new Date(1000) },
+    message: { guid: 'g', chatGuids: ['any;-;+15551234821'], isFromMe: false, content: { text: 'yes', attachments: [] }, sender: { address: '+15551234821', service: 'imessage' }, dateCreated: new Date(1000) },
   };
   assert.equal(messageOf(base, 'l').replyTo, undefined);
   assert.equal(messageOf({ ...base, message: { ...base.message, replyTargetGuid: 'older' } }, 'l').replyTo, 'older');
@@ -445,9 +444,9 @@ test('a reply that Photon refuses goes out as an ordinary text instead, once', a
 test('a text over SMS is never answered as a reply: Photon can\'t thread one', async (t) => {
   const { gateway, release } = heldGateway((input) => (input.userMessage === 'first' ? 'Answer to first.' : 'Answer to second.'));
   const { adapter, photon } = await setup(t, { gateway, config: { ...CONFIG, admit: 'anyone' } });
-  photon.receive({ from: '+15550007777', service: 'SMS', text: 'first' });
+  photon.receive({ from: '+15550007777', service: 'sms', text: 'first' });
   await waitFor(() => gateway.dispatched.length === 1);
-  photon.receive({ from: '+15550007777', service: 'SMS', text: 'second' });
+  photon.receive({ from: '+15550007777', service: 'sms', text: 'second' });
   await pause(30);
   release();
   await settledAll(adapter, photon);

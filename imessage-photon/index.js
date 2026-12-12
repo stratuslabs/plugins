@@ -1,4 +1,4 @@
-import { CHANNEL, createPhotonAdapter } from './lib/adapter.js';
+import { CHANNEL, createPhotonAdapter, STORE_2_0 } from './lib/adapter.js';
 import { parsePhotonConfig } from './lib/config.js';
 import { createEffectTool, EFFECT_TOOL } from './lib/effects.js';
 import { createSendFileTool, SEND_FILE_TOOL } from './lib/send-file.js';
@@ -16,13 +16,13 @@ import { createStickerTool, createTapbackTool, STICKER_TOOL, TAPBACK_TOOL } from
  * person an iMessage conversation is with, and `imessage.effect`
  * (lib/effects.js), which sends the agent's next text there with an effect.
  *
- * Each agent has its own Photon project, stored as the channel's transport
- * secrets: `stratus channel set imessage-photon --agent <id> projectId
- * projectSecret`. The config (lib/config.js) says who it answers and who
+ * Each agent has its own Photon 2.0 project, stored as the channel's
+ * transport secrets: `stratus channel set imessage-photon --agent <id>
+ * projectId apiKey`. The config (lib/config.js) says who it answers and who
  * approves its gated calls.
  *
- * `options.connect` replaces the connection to a Photon line, `fetch` the
- * token request, and the `*RetryMs` lists shorten waits. All for tests.
+ * `options.connect` replaces the Photon client (lib/photon.js), `fetch` its
+ * HTTP, and the `*RetryMs` lists shorten waits. All for tests.
  */
 export const createPlugin = (config = {}, options = {}) => ({
   name: CHANNEL,
@@ -34,7 +34,7 @@ export const createPlugin = (config = {}, options = {}) => ({
       throw new Error('This host gives plugins no state directory, so @stratusagent/plugin-imessage-photon has nowhere to keep how far it has read each line.');
     }
     const secrets = await context.channels.transportSecrets(CHANNEL);
-    const withSecrets = Object.keys(secrets).filter((agentId) => typeof secrets[agentId]?.projectId === 'string' && typeof secrets[agentId]?.projectSecret === 'string');
+    const withSecrets = Object.keys(secrets).filter((agentId) => typeof secrets[agentId]?.projectId === 'string' && typeof secrets[agentId]?.apiKey === 'string');
     const parsed = parsePhotonConfig(config, { withSecrets });
     const log = context.log ?? (() => {});
     const warn = context.warn ?? log;
@@ -42,7 +42,9 @@ export const createPlugin = (config = {}, options = {}) => ({
       warn(`imessage-photon: ${agentId} is not on iMessage: ${reason}.`);
     }
     for (const agentId of parsed.unbound) {
-      warn(`imessage-photon: ${agentId} is configured but has no Photon project stored. Store one with \`stratus channel set imessage-photon --agent ${agentId} projectId projectSecret\`.`);
+      warn(typeof secrets[agentId]?.projectSecret === 'string'
+        ? `imessage-photon: ${agentId} is not on iMessage: ${STORE_2_0.replace('<id>', agentId)}`
+        : `imessage-photon: ${agentId} is configured but has no Photon project stored. Store one with \`stratus channel set imessage-photon --agent ${agentId} projectId apiKey\`.`);
     }
     const adapter = createPhotonAdapter({
       config: parsed,

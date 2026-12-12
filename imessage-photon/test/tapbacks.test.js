@@ -7,9 +7,9 @@ import { test } from 'node:test';
 import { createPhotonAdapter } from '../lib/adapter.js';
 import { parsePhotonConfig } from '../lib/config.js';
 import { createStickerTool, createTapbackTool, STICKER_TOOL, TAPBACK_TOOL } from '../lib/tapbacks.js';
-import { createFakePhoton, fakeTokenFetch, pngBytes } from './fake-photon.js';
+import { createFakePhoton, pngBytes, PROJECT_ID, spaceOf } from './fake-photon.js';
 
-const PROJECT = '0b5c2a52-7a7e-4c1f-9b3e-2f1d6e8a9c10';
+const PROJECT = PROJECT_ID;
 const APPROVER = '+15551234821';
 const PRINCIPAL = 'ava@example.com';
 const STRANGER = '+15550009999';
@@ -69,10 +69,9 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
   const logs = [];
   const adapter = createPhotonAdapter({
     config: parsePhotonConfig(config, { withSecrets: ['ava'] }),
-    secrets: { ava: { projectId: PROJECT, projectSecret: 'shh-secret' } },
+    secrets: { ava: { projectId: PROJECT, apiKey: 'pho_sk_test' } },
     stateDirectory: path.join(dir, 'state'),
     connect: async () => photon.client,
-    fetch: fakeTokenFetch().fetch,
     log: (line) => logs.push(line),
     warn: (line) => logs.push(`WARN ${line}`),
     sendRetryMs: [1],
@@ -85,7 +84,7 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
   return { adapter, photon, gateway, logs, dir };
 };
 
-const chatOf = (handle) => `any;-;${handle}`;
+const chatOf = (handle) => spaceOf(handle);
 
 /** Lets every event on the line be read: the newest handed over and settled. */
 const settledAll = async (adapter, photon) => {
@@ -292,7 +291,7 @@ test('imessage.tapback puts a 👍 on the person\'s latest text in this chat, on
   assert.equal(placed.message, second);
   assert.deepEqual(placed.reaction, { kind: 'like' });
   assert.equal(placed.isSet, true);
-  assert.match(placed.clientMessageId, UUID);
+  assert.match(placed.key, UUID);
   assert.deepEqual(result, { reacted: 'like', on: 'see you then' });
   // The same call run again (recovery after a restart) is the same tapback.
   await tapback.execute({ reaction: 'like' }, callSession(), { callId: 'toolu_1' });
@@ -375,7 +374,7 @@ test('imessage.sticker uploads a workspace image and places it on their latest t
   assert.equal(placed.message, second);
   assert.equal(placed.sticker, 'star.png');
   assert.deepEqual(placed.placement, { x: 0.5, y: 0.5 });
-  assert.match(placed.clientMessageId, UUID);
+  assert.match(placed.key, UUID);
   assert.deepEqual(result, { placed: 'star.png', on: 'see you then' });
   // Nothing was texted: a sticker on a text is not a text.
   assert.deepEqual(photon.attachmentSends, []);

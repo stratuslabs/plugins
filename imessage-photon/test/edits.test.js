@@ -7,9 +7,9 @@ import { test } from 'node:test';
 import { createPhotonAdapter } from '../lib/adapter.js';
 import { parsePhotonConfig } from '../lib/config.js';
 import { changeOf, messageOf } from '../lib/intake.js';
-import { createFakePhoton, fakeTokenFetch } from './fake-photon.js';
+import { createFakePhoton, PROJECT_ID, spaceOf } from './fake-photon.js';
 
-const PROJECT = '0b5c2a52-7a7e-4c1f-9b3e-2f1d6e8a9c10';
+const PROJECT = PROJECT_ID;
 const APPROVER = '+15551234821';
 const PRINCIPAL = 'ava@example.com';
 const STRANGER = '+15550009999';
@@ -86,10 +86,9 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
   const logs = [];
   const adapter = createPhotonAdapter({
     config: parsePhotonConfig(config, { withSecrets: ['ava'] }),
-    secrets: { ava: { projectId: PROJECT, projectSecret: 'shh-secret' } },
+    secrets: { ava: { projectId: PROJECT, apiKey: 'pho_sk_test' } },
     stateDirectory: path.join(dir, 'state'),
     connect: async () => photon.client,
-    fetch: fakeTokenFetch().fetch,
     log: (line) => logs.push(line),
     warn: (line) => logs.push(`WARN ${line}`),
     sendRetryMs: [1],
@@ -132,10 +131,10 @@ test('intake reads an edit and an unsend by the person, and nothing the agent di
     guid: `change:shared:${edit.sequence}`,
     change: { target: sent.message.guid, edited: 'meet at 6' },
     from: PRINCIPAL,
-    service: 'iMessage',
+    service: 'imessage',
     text: '',
     attachments: [],
-    chatGuid: `any;-;${PRINCIPAL}`,
+    chatGuid: spaceOf(PRINCIPAL),
     group: false,
     sentAt: edit.occurredAt.getTime(),
     line: 'shared',
@@ -172,7 +171,7 @@ test('an edit to a text whose turn has started reaches the agent as a note with 
   // typing or read receipt is put on for it.
   assert.deepEqual(photon.sent.map((entry) => entry.text), ['echo: meet at 5']);
   assert.equal(photon.read.length, 1);
-  assert.deepEqual(photon.typing, [[`any;-;${PRINCIPAL}`, true], [`any;-;${PRINCIPAL}`, false]]);
+  assert.deepEqual(photon.typing, [[spaceOf(PRINCIPAL), true], [spaceOf(PRINCIPAL), false]]);
 });
 
 test('an unsend of a text whose turn has started reaches the agent as a note quoting it', async (t) => {

@@ -7,9 +7,9 @@ import { test } from 'node:test';
 import { createPhotonAdapter } from '../lib/adapter.js';
 import { parsePhotonConfig } from '../lib/config.js';
 import { createEffectTool, MESSAGE_EFFECTS, TEXT_EFFECTS } from '../lib/effects.js';
-import { createFakePhoton, fakeTokenFetch } from './fake-photon.js';
+import { createFakePhoton, PROJECT_ID, spaceOf } from './fake-photon.js';
 
-const PROJECT = '0b5c2a52-7a7e-4c1f-9b3e-2f1d6e8a9c10';
+const PROJECT = PROJECT_ID;
 const APPROVER = '+15551234821';
 const PRINCIPAL = 'ava@example.com';
 const CONFETTI = 'com.apple.messages.effect.CKConfettiEffect';
@@ -64,10 +64,9 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
   const logs = [];
   const adapter = createPhotonAdapter({
     config: parsePhotonConfig(config, { withSecrets: ['ava'] }),
-    secrets: { ava: { projectId: PROJECT, projectSecret: 'shh-secret' } },
+    secrets: { ava: { projectId: PROJECT, apiKey: 'pho_sk_test' } },
     stateDirectory: path.join(dir, 'state'),
     connect: async () => photon.client,
-    fetch: fakeTokenFetch().fetch,
     log: (line) => logs.push(line),
     warn: (line) => logs.push(`WARN ${line}`),
     sendRetryMs: [1],
@@ -85,10 +84,10 @@ const settledAll = async (adapter, photon) => {
   await waitFor(() => adapter.status().ava?.[0]?.cursor >= head);
 };
 
-const chatOf = (handle) => `any;-;${handle}`;
+const chatOf = (handle) => spaceOf(handle);
 
 /** What the person saw: each text with what it went out with besides its words. */
-const shown = (photon) => photon.sent.map(({ chat: _chat, clientMessageId: _id, ...rest }) => rest);
+const shown = (photon) => photon.sent.map(({ chat: _chat, key: _id, ...rest }) => rest);
 
 // Formatting and link previews.
 

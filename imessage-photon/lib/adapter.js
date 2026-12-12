@@ -6,18 +6,20 @@ import { turnFailureFor, turnFilesFor } from '@stratusagent/core';
 import { admit, idempotencyKeyFor, sessionIdFor } from './admission.js';
 import { defaultConvertImage, readAttachments, userMessageFor } from './attachments.js';
 import { newCode, outcomeText, parseAnswer, promptText, WRONG_ANSWER_LIMIT } from './approvals.js';
-import { createPhotonAuth } from './cloud.js';
 import { handleFor } from './config.js';
 import { createCursorStore } from './cursor.js';
 import { readOwnFile } from './files.js';
 import { maskHandle, normalizeHandle } from './handles.js';
 import { createLineIntake } from './intake.js';
-import { MESSAGE_EFFECTS } from './effects.js';
-import { bubblesOf, formattedTextsOf, hasLink, isOneEmoji, splitMessages } from './text.js';
+import { createPhotonClient, PhotonRefused } from './photon.js';
+import { bubblesOf, formattedTextsOf, isOneEmoji, splitMessages } from './text.js';
 
 export const CHANNEL = 'imessage-photon';
 
 const SEND_RETRY_MS = [2000, 10_000, 30_000];
+
+/** What an agent without a Photon 2.0 project stored is told to store. */
+export const STORE_2_0 = 'it needs a Photon 2.0 project: store its id (pho_prj_…) and an API key with `stratus channel set imessage-photon --agent <id> projectId apiKey`. Version 0.2 was the last for Photon 1.0 projects.';
 const START_RETRY_MS = [5000, 15_000, 60_000, 300_000];
 
 const sleepFor = (ms, signal) => new Promise((resolve) => {
@@ -31,35 +33,6 @@ const sleepFor = (ms, signal) => new Promise((resolve) => {
     resolve();
   }, { once: true });
 });
-
-/**
- * Where `words` are in `text`, ignoring case and how much space is between
- * them, as a formatting range in UTF-16 code units; the whole text when
- * they aren't given or aren't there.
- */
-const rangeOf = (text, words) => {
-  const tokens = typeof words === 'string' ? words.trim().split(/\s+/).filter(Boolean) : [];
-  const found = tokens.length === 0 ? null : new RegExp(tokens.map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'iu').exec(text);
-  return found ? { start: found.index, length: found[0].length } : { start: 0, length: text.length };
-};
-
-/**
- * What a text goes out with besides its words, as Photon's send options:
- * its formatting, with `previews` a link preview when it holds a link, and
- * the effect `style` asks for (`imessage.effect`): a bubble or screen
- * effect, and a text effect on its `words` or on all of it.
- */
-const extrasFor = (piece, { previews = false, style } = {}) => {
-  const formatting = [...piece.formatting];
-  if (typeof style?.textEffect === 'string') {
-    formatting.push({ type: 'effect', ...rangeOf(piece.text, style.words), effect: style.textEffect });
-  }
-  return {
-    ...(formatting.length > 0 ? { formatting } : {}),
-    ...(typeof style?.effect === 'string' ? { effect: MESSAGE_EFFECTS[style.effect] } : {}),
-    ...(previews && hasLink(piece.text) ? { enableLinkPreview: true } : {}),
-  };
-};
 
 /**
  * What a turn said, in order: the text of each assistant message from the
@@ -95,23 +68,38 @@ const carriedIn = (session, key) => {
   return start ? [start.idempotencyKey, ...(start.absorbedKeys ?? [])].filter((carried) => typeof carried === 'string') : [];
 };
 
-/** Whether two chat guids name one chat, whichever service prefix (`any;-;…`, `iMessage;-;…`) each carries. */
-const sameChat = (a, b) => typeof a === 'string' && typeof b === 'string' && a.slice(a.indexOf(';')) === b.slice(b.indexOf(';'));
-
-/** Epoch ms of a Photon date, 0 when there is none, so a list sorts without NaN. */
+/** Epoch ms of a Photon timestamp, 0 when there is none, so a list sorts without NaN. */
 const timeOf = (value) => {
-  const ms = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  const ms = typeof value === 'string' ? Date.parse(value) : Number.NaN;
   return Number.isFinite(ms) ? ms : 0;
 };
 
+/** The words of a Photon message's content: its text, or a group's text parts. */
+const wordsOf = (content) => (content?.type === 'group' && Array.isArray(content.parts) ? content.parts : [content])
+  .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+  .map((part) => part.text)
+  .join('\n');
+
+/** Whether a Photon message's content holds a file. */
+const hasFile = (content) => (content?.type === 'group' && Array.isArray(content.parts) ? content.parts : [content])
+  .some((part) => part?.type === 'attachment' || part?.type === 'voice');
+
+/**
+ * Whether Photon refused a send for good (4xx), so trying it again as it
+ * is would only be refused again. A key Photon has seen with another
+ * request is not a refusal: see `sentBefore`.
+ */
+const refused = (error) => Number.isInteger(error?.status) && error.status >= 400 && error.status < 500
+  && error.status !== 409 && error.status !== 429 && !sentBefore(error);
+
+/**
+ * Photon has an earlier send under this idempotency key with a different
+ * body: the text went out before (a restart attaching it differently, say).
+ */
+const sentBefore = (error) => error?.code === 'IDEMPOTENCY_KEY_REUSED';
+
 /** A short digest of something said, for the ids of its texts. */
 const digestOf = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
-
-/** A UUID-shaped id that is the same for the same key: Photon drops a second send with one it has seen. */
-const clientMessageIdFor = (key) => {
-  const hex = createHash('sha256').update(key).digest('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-};
 
 /** How long a tapback waits to learn which text it was on before it goes without the quote. */
 const LOOKUP_TIMEOUT_MS = 10_000;
@@ -192,7 +180,7 @@ export const changeText = (change, was) => {
  */
 const noticeKeyOf = (agentId, from, message) => {
   const { target, reaction, sticker } = message.notice;
-  return [agentId, from, message.chatGuid, target, reaction ? `${reaction.kind}:${reaction.emoji ?? ''}` : `sticker:${sticker?.guid ?? ''}`].join('|');
+  return [agentId, from, message.chatGuid, target, reaction ? `${reaction.kind}:${reaction.emoji ?? ''}` : `sticker:${sticker?.id ?? ''}`].join('|');
 };
 
 /** A text with no files: nothing to read before its turn. */
@@ -213,16 +201,6 @@ const turnFiles = (session, idempotencyKey) => {
     return { ...file, key: `${idempotencyKey}:file:${file.position}:${index}` };
   });
   return keyed.filter((file, index) => !keyed.slice(index + 1).some((later) => later.path === file.path));
-};
-
-/**
- * The default connection to one Photon line: Photon's Advanced iMessage
- * SDK over gRPC with TLS, a fresh bearer token per call, retried unary
- * calls, and an idempotency key on every write.
- */
-const connectWithSdk = async ({ address, token }) => {
-  const { createGrpcClient } = await import('@photon-ai/advanced-imessage');
-  return createGrpcClient({ address, token, tls: true, retry: true, autoIdempotency: true });
 };
 
 /**
@@ -254,7 +232,7 @@ export const createPhotonAdapter = ({
   config,
   secrets,
   stateDirectory,
-  connect = connectWithSdk,
+  connect = createPhotonClient,
   fetch,
   log = () => {},
   warn = log,
@@ -265,7 +243,7 @@ export const createPhotonAdapter = ({
   random,
   convertImage = defaultConvertImage,
 }) => {
-  // agentId -> { agent, lines: Map(lineKey -> { line, client, intake }), chats: routes (handle -> { line, chatGuid }), kept across restarts }
+  // agentId -> { agent, lines: Map(projectId -> { line, client, intake }), chats: routes (handle -> { line, chatGuid: space id, sender: agent user }), kept across restarts }
   const running = new Map();
   // requestId -> an approval request put to approvers by text, while it is pending.
   const asks = new Map();
@@ -299,28 +277,28 @@ export const createPhotonAdapter = ({
   const stopping = () => stopController.signal.aborted;
 
   /**
-   * Sends `text` as one or more texts. Text with nothing left once its
-   * markdown is gone is refused rather than reported as sent. With
+   * Sends `text` as one or more texts into a space (`where`: `{ spaceId,
+   * sender }`, the agent user it goes out as). Text with nothing left once
+   * its markdown is gone is refused rather than reported as sent. With
    * `wanted`, stops quietly before any attempt once it says no, and
    * returns false. With `bubbles`, the text goes out a text per paragraph
    * (`bubblesOf`), the way an answer does.
    *
-   * Every piece carries a client message id that its retries reuse, so a
-   * send Photon took but never confirmed arrives once. `key` makes the id
-   * the same across restarts too; without one it holds for this call.
+   * Every piece carries an idempotency key that its retries reuse, so a
+   * send Photon took but never confirmed arrives once. `key` makes it the
+   * same across restarts too; without one it holds for this call. A key
+   * Photon has seen with another request means the piece went out before
+   * (`sentBefore`).
    *
-   * Markdown emphasis goes out as iMessage formatting (`formattedTextsOf`).
-   * With `previews`, a text holding a link asks Messages to preview it; only
-   * for what the agent itself wrote, never for an approval prompt quoting a
-   * tool's input. `style` (from `imessage.effect`) goes on the first piece.
+   * Markdown is taken out (`formattedTextsOf`): Photon 2.0 sends iMessage
+   * text plain. `previews` and `style` are accepted and have no effect yet.
    *
-   * With `replyTo` (a message guid), the first piece goes out as an inline
-   * reply to that text. Photon refusing that, or the formatting, effect or
-   * preview, is not worth losing the words over: the piece goes again as an
-   * ordinary text, under the same id, so one Photon took after all isn't
-   * doubled.
+   * With `replyTo` (a message id), the first piece goes out as an inline
+   * reply to that text. Photon refusing that is not worth losing the words
+   * over: the piece goes again as an ordinary text, under a key of its own,
+   * since a refused send went nowhere.
    */
-  const sendPieces = async (agentId, client, chatGuid, text, { markdown = true, key, wanted, bubbles = false, replyTo, previews = false, style } = {}) => {
+  const sendPieces = async (agentId, client, where, text, { markdown = true, key, wanted, bubbles = false, replyTo } = {}) => {
     const pieces = bubbles || markdown
       ? formattedTextsOf(text, { bubbles })
       : splitMessages(text).map((piece) => ({ text: piece, formatting: [] }));
@@ -329,27 +307,30 @@ export const createPhotonAdapter = ({
     }
     const base = key ?? randomUUID();
     for (const [index, piece] of pieces.entries()) {
-      const options = { clientMessageId: clientMessageIdFor(`${base}:${index}`) };
       let reply = index === 0 && typeof replyTo === 'string' ? replyTo : undefined;
-      let extras = extrasFor(piece, { previews, style: index === 0 ? style : undefined });
       for (let attempt = 0; ;) {
         if (wanted && !wanted()) {
           return false;
         }
-        const plain = reply === undefined && Object.keys(extras).length === 0;
         try {
-          await client.messages.sendText(chatGuid, piece.text, plain ? options : { ...options, ...extras, ...(reply === undefined ? {} : { replyTo: reply }) });
+          await client.send({
+            spaceId: where.spaceId,
+            senderId: where.sender,
+            content: { type: 'text', format: 'plain', text: piece.text },
+            ...(reply === undefined ? {} : { parentMessageId: reply }),
+            key: reply === undefined && index === 0 && typeof replyTo === 'string' ? `${base}:${index}:plain` : `${base}:${index}`,
+          });
           break;
         } catch (error) {
-          if (!plain && !stopping()) {
-            warn(reply === undefined
-              ? `imessage-photon: ${agentId} could not send a text with its formatting, effect or link preview, so it goes as an ordinary text: ${error.message}`
-              : `imessage-photon: ${agentId} could not send its answer as a reply to the text it answers, so it goes as an ordinary text: ${error.message}`);
+          if (sentBefore(error)) {
+            break;
+          }
+          if (reply !== undefined && refused(error) && !stopping()) {
+            warn(`imessage-photon: ${agentId} could not send its answer as a reply to the text it answers, so it goes as an ordinary text: ${error.message}`);
             reply = undefined;
-            extras = {};
             continue;
           }
-          if (attempt >= sendRetryMs.length || stopping()) {
+          if (refused(error) || attempt >= sendRetryMs.length || stopping()) {
             throw error;
           }
           warn(`imessage-photon: ${agentId} could not send, retrying: ${error.message}`);
@@ -362,18 +343,18 @@ export const createPhotonAdapter = ({
   };
 
   /**
-   * Sends one file: uploaded to Photon, then sent in the chat under a
-   * client message id from `key`, so a retry, or the same send after a
-   * restart, arrives once. Photon refusing either step is retried, then
+   * Sends one file: uploaded to Photon, then sent into the space under an
+   * idempotency key from `key`, so a retry, or the same send after a
+   * restart, arrives once. Photon failing either step is retried, then
    * thrown, so the caller can say the file didn't go out.
    */
-  const sendAttachment = async (agentId, client, chatGuid, file, key) => {
+  const sendAttachment = async (agentId, client, where, file, key) => {
     const retrying = async (call) => {
       for (let attempt = 0; ; attempt += 1) {
         try {
           return await call();
         } catch (error) {
-          if (attempt >= sendRetryMs.length || stopping()) {
+          if (refused(error) || attempt >= sendRetryMs.length || stopping()) {
             throw error;
           }
           warn(`imessage-photon: ${agentId} could not send ${file.name}, retrying: ${error.message}`);
@@ -381,36 +362,46 @@ export const createPhotonAdapter = ({
         }
       }
     };
-    const uploaded = await retrying(() => client.attachments.upload({ fileName: file.name, data: file.data }));
-    const guid = uploaded?.attachment?.guid;
-    if (typeof guid !== 'string' || guid.length === 0) {
+    const uploaded = await retrying(() => client.upload({ name: file.name, type: file.type, data: file.data, key: `${key}:upload` }));
+    const id = uploaded?.id;
+    if (typeof id !== 'string' || id.length === 0) {
       throw new Error('Photon took the upload but named no attachment');
     }
-    await retrying(() => client.messages.sendAttachment(chatGuid, guid, { clientMessageId: clientMessageIdFor(key) }));
+    try {
+      await retrying(() => client.send({ spaceId: where.spaceId, senderId: where.sender, content: { type: 'attachment', attachmentId: id }, key }));
+    } catch (error) {
+      if (!sentBefore(error)) {
+        throw error;
+      }
+    }
   };
 
   /**
-   * Where to text `handle`: the chat they last texted the agent from, on
-   * that line, or else a direct chat Photon opens on the agent's first line.
-   * A shared-pool line can't start a conversation, so there the person has
-   * to have texted first.
+   * Where to text `handle`: the space they last texted the agent in, or
+   * else a direct space Photon opens with them. Photon sends as one of the
+   * project's agent users, which the plugin learns from a text to it, so
+   * until someone has texted the agent here it can't start a conversation.
    */
   const chatFor = async (entry, handle) => {
     const known = entry.chats.get(handle);
     if (known && entry.lines.has(known.line)) {
-      return { client: entry.lines.get(known.line).client, chatGuid: known.chatGuid };
+      return { client: entry.lines.get(known.line).client, where: { spaceId: known.chatGuid, sender: known.sender } };
     }
     const first = entry.lines.values().next().value;
     if (!first) {
-      throw new Error('it has no Photon line connected');
+      throw new Error('it has no Photon project connected');
     }
-    const created = await first.client.chats.create([handle]);
-    const chatGuid = created?.chat?.guid;
-    if (typeof chatGuid !== 'string') {
-      throw new Error('Photon opened no chat for that handle');
+    const sender = entry.chats.anySender();
+    if (sender === undefined) {
+      throw new Error("nobody has texted it on iMessage yet, and Photon needs a first text to say which line it answers from");
     }
-    entry.chats.set(handle, { line: first.line.key, chatGuid });
-    return { client: first.client, chatGuid };
+    const user = await first.client.userFor(handle);
+    const space = await first.client.spaceWith([sender, user?.id]);
+    if (typeof space?.id !== 'string') {
+      throw new Error('Photon opened no conversation for that handle');
+    }
+    entry.chats.set(handle, { line: first.line.key, chatGuid: space.id, sender });
+    return { client: first.client, where: { spaceId: space.id, sender } };
   };
 
   const deliverTo = async (agentId, handle, text, options) => {
@@ -418,8 +409,8 @@ export const createPhotonAdapter = ({
     if (!entry) {
       throw new Error(`${agentId} is not on iMessage here`);
     }
-    const { client, chatGuid } = await chatFor(entry, handle);
-    return sendPieces(agentId, client, chatGuid, text, options);
+    const { client, where } = await chatFor(entry, handle);
+    return sendPieces(agentId, client, where, text, options);
   };
 
   /** Sends without failing the caller: for notes whose loss costs nothing but the note. */
@@ -544,7 +535,7 @@ export const createPhotonAdapter = ({
       return undefined;
     }
     const from = normalizeHandle(message.from);
-    const overIMessage = message.service === 'iMessage';
+    const overIMessage = message.service === 'imessage';
     const approver = from !== null && agent.approvers.has(from);
     if (parsed.code === undefined) {
       if (approver && overIMessage && pending.some((ask) => ask.askedTo.includes(from))) {
@@ -585,7 +576,7 @@ export const createPhotonAdapter = ({
    * in a group must not end it.
    */
   const stopRequest = (agentId, agent, message) => {
-    if (!/^\s*stop[\s.!]*$/i.test(message.text) || message.service !== 'iMessage' || message.group) {
+    if (!/^\s*stop[\s.!]*$/i.test(message.text) || message.service !== 'imessage' || message.group) {
       return false;
     }
     const from = normalizeHandle(message.from);
@@ -775,14 +766,14 @@ export const createPhotonAdapter = ({
    * only if unchanged since its result was recorded (lib/files.js). Returns
    * what didn't go out, `name: why`, for the person to be told.
    */
-  const sendTurnFiles = async (agentId, entry, lineEntry, chatGuid, to, session, idempotencyKey) => {
+  const sendTurnFiles = async (agentId, entry, lineEntry, where, to, session, idempotencyKey) => {
     const trouble = [];
     for (const file of turnFiles(session, idempotencyKey)) {
       const name = path.basename(file.path);
       try {
         const read = await readOwnFile(file.path, { producedAt: Date.parse(file.producedAt) });
-        const target = lineEntry ? { client: lineEntry.client, chatGuid } : await chatFor(entry, to);
-        await sendAttachment(agentId, target.client, target.chatGuid, read, file.key);
+        const target = lineEntry ? { client: lineEntry.client, where } : await chatFor(entry, to);
+        await sendAttachment(agentId, target.client, target.where, read, file.key);
       } catch (error) {
         warn(`imessage-photon: ${agentId} could not send ${name}: ${error.message}`);
         trouble.push(`${name}: ${error.message}`);
@@ -791,25 +782,25 @@ export const createPhotonAdapter = ({
     return trouble;
   };
 
-  const typing = (client, chatGuid, on) => {
+  const typing = (client, where, on) => {
     Promise.resolve()
-      .then(() => client.chats?.setTyping?.(chatGuid, on))
+      .then(() => client.send({ spaceId: where.spaceId, senderId: where.sender, content: { type: 'typing', active: on }, key: randomUUID() }))
       .catch((error) => log(`imessage-photon: could not ${on ? 'show' : 'clear'} the typing indicator: ${error.message}`));
   };
 
   /**
-   * Shows the sender their text was picked up: Photon marks every unread
-   * message in the chat read, and the sender sees "Read". Called only for
+   * Shows the sender their text was picked up: Photon marks the space read
+   * as the agent, and the sender sees "Read". Called only for
    * a text the plugin acts on, so a refused one stays unread. Not awaited,
    * like the typing indicator: a slow or failed call never holds up the
    * turn or its place in line.
    */
-  const markRead = (client, chatGuid) => {
-    if (typeof chatGuid !== 'string') {
+  const markRead = (client, where) => {
+    if (typeof where.spaceId !== 'string') {
       return;
     }
     Promise.resolve()
-      .then(() => client.chats?.markRead?.(chatGuid))
+      .then(() => client.markRead({ spaceId: where.spaceId, actorId: where.sender }))
       .catch((error) => log(`imessage-photon: could not mark the chat read: ${error.message}`));
   };
 
@@ -871,23 +862,24 @@ export const createPhotonAdapter = ({
   /**
    * The text a tapback or sticker was on, or an inline reply answers:
    * `{ mine, text }`, or undefined when Photon can't say in time, so the
-   * note goes without the quote. With `chatGuid`, a text from any other
-   * chat is undefined too: a reply names its text by guid, and a sender's
-   * client could name one from someone else's conversation.
+   * note goes without the quote. With `chatGuid` (a space id), a text from
+   * any other space is undefined too: a reply names its text by id, and a
+   * sender's client could name one from someone else's conversation.
    */
   const targetOf = async (agentId, client, guid, { chatGuid, what = 'a tapback was on' } = {}) => {
     let timer;
     try {
       const found = await Promise.race([
-        Promise.resolve().then(() => client.messages.get(guid)),
+        Promise.resolve().then(() => client.message(guid)),
         new Promise((resolve, reject) => {
           timer = setTimeout(() => reject(new Error(`no answer in ${LOOKUP_TIMEOUT_MS / 1000}s`)), LOOKUP_TIMEOUT_MS);
         }),
       ]);
-      if (chatGuid !== undefined && !(found?.chatGuids ?? []).some((other) => sameChat(other, chatGuid))) {
+      if (chatGuid !== undefined && found?.space?.id !== chatGuid) {
         throw new Error('it is not in this chat');
       }
-      return { mine: found?.isFromMe === true, text: typeof found?.content?.text === 'string' && found.content.text.trim().length > 0 ? found.content.text : undefined };
+      const text = wordsOf(found?.content);
+      return { mine: found?.sentBy?.kind === 'agent', text: text.trim().length > 0 && typeof found?.deletedAt !== 'string' ? text : undefined };
     } catch (error) {
       log(`imessage-photon: ${agentId} could not look up the text ${what}: ${error?.message ?? String(error)}`);
       return undefined;
@@ -911,6 +903,9 @@ export const createPhotonAdapter = ({
   const answerMessage = async (gateway, agentId, entry, message, registration) => {
     const { agent } = entry;
     const lineEntry = entry.lines.get(message.line);
+    // The space the text came in, and the agent user it came to, which
+    // answers it.
+    const where = { spaceId: message.chatGuid, sender: message.sender };
     const from = normalizeHandle(message.from);
     // A tapback or sticker on a text: nothing anyone typed, so never read
     // as an approval answer or a stop, whatever text it was on.
@@ -923,22 +918,22 @@ export const createPhotonAdapter = ({
       // Taken as an answer only from an approver over iMessage; anyone
       // else's guess is counted, not read. Never a group: marking it read
       // would mark the refused texts of everyone else in it.
-      if (lineEntry && from !== null && agent.approvers.has(from) && message.service === 'iMessage' && !message.group) {
-        markRead(lineEntry.client, message.chatGuid);
+      if (lineEntry && from !== null && agent.approvers.has(from) && message.service === 'imessage' && !message.group) {
+        markRead(lineEntry.client, where);
       }
       await approval;
       return 'settled';
     }
     if (isText && stopRequest(agentId, agent, message)) {
       if (lineEntry) {
-        markRead(lineEntry.client, message.chatGuid);
+        markRead(lineEntry.client, where);
       }
       return 'settled';
     }
-    if (isText && from !== null && agent.approvers.has(from) && message.service === 'iMessage' && !message.group && typeof message.chatGuid === 'string' && lineEntry) {
+    if (isText && from !== null && agent.approvers.has(from) && message.service === 'imessage' && !message.group && typeof message.chatGuid === 'string' && typeof message.sender === 'string' && lineEntry) {
       // Where approvals reach an approver, whether or not they may also
       // talk to the agent: a shared-pool line can't open the chat itself.
-      entry.chats.set(from, { line: message.line, chatGuid: message.chatGuid });
+      entry.chats.set(from, { line: message.line, chatGuid: message.chatGuid, sender: message.sender });
     }
     const verdict = admit(message, agent);
     if (!verdict.admit) {
@@ -958,8 +953,8 @@ export const createPhotonAdapter = ({
       }
       noticesSeen.set(key, seenAt);
     }
-    if (typeof message.chatGuid === 'string' && lineEntry) {
-      entry.chats.set(verdict.from, { line: message.line, chatGuid: message.chatGuid });
+    if (typeof message.chatGuid === 'string' && typeof message.sender === 'string' && lineEntry) {
+      entry.chats.set(verdict.from, { line: message.line, chatGuid: message.chatGuid, sender: message.sender });
     }
     const sessionId = sessionIdFor(agentId, verdict.from);
     let was;
@@ -1033,7 +1028,7 @@ export const createPhotonAdapter = ({
      * unattached.
      */
     const threadFor = (carried, during) => {
-      if (!isText || !lineEntry || message.service !== 'iMessage' || typeof message.guid !== 'string') {
+      if (!isText || !lineEntry || message.service !== 'imessage' || typeof message.guid !== 'string') {
         return undefined;
       }
       const texts = heard.get(sessionId) ?? [];
@@ -1049,12 +1044,12 @@ export const createPhotonAdapter = ({
       key: idempotencyKey,
       threadTo: threadFor,
       send: (text, key, replyTo, style) => (lineEntry
-        ? sendPieces(agentId, lineEntry.client, message.chatGuid, text, { key, bubbles: true, replyTo, previews: agent.linkPreviews, style })
+        ? sendPieces(agentId, lineEntry.client, where, text, { key, bubbles: true, replyTo, previews: agent.linkPreviews, style })
         : deliverTo(agentId, verdict.from, text, { key, bubbles: true, previews: agent.linkPreviews, style })),
       typingOn: () => {
         if (lineEntry) {
           typed = true;
-          typing(lineEntry.client, message.chatGuid, true);
+          typing(lineEntry.client, where, true);
         }
       },
     });
@@ -1064,8 +1059,8 @@ export const createPhotonAdapter = ({
     // A tapback may well need no answer: nothing to mark read, and no
     // typing shown for a reply that may not come.
     if (lineEntry && isText) {
-      markRead(lineEntry.client, message.chatGuid);
-      typing(lineEntry.client, message.chatGuid, true);
+      markRead(lineEntry.client, where);
+      typing(lineEntry.client, where, true);
     }
     const place = inOrder(sessionId);
     let held = false;
@@ -1082,7 +1077,7 @@ export const createPhotonAdapter = ({
           ignored = true;
         } else {
           // The sticker as an image, said as the sticker on the text it is.
-          files = await readAttachments(lineEntry?.client, message.attachments.map((attachment) => ({ ...attachment, isSticker: false })), {
+          files = await readAttachments(lineEntry?.client, message.attachments.map((attachment) => ({ ...attachment, kind: 'attachment' })), {
             convertImage: verdict.senderTrust === 'user' ? convertImage ?? undefined : undefined,
             convertRefused: verdict.senderTrust !== 'user' && typeof convertImage === 'function',
             signal: AbortSignal.any([stopController.signal, controller.signal]),
@@ -1165,7 +1160,7 @@ export const createPhotonAdapter = ({
         speaking.delete(sessionId);
       }
       if (lineEntry && typed) {
-        typing(lineEntry.client, message.chatGuid, false);
+        typing(lineEntry.client, where, false);
       }
     }
     if (held) {
@@ -1181,7 +1176,7 @@ export const createPhotonAdapter = ({
         await deliverTo(agentId, verdict.from, text, { key: idempotencyKey });
         return;
       }
-      await sendPieces(agentId, lineEntry.client, message.chatGuid, text, { key: idempotencyKey });
+      await sendPieces(agentId, lineEntry.client, where, text, { key: idempotencyKey });
     };
     if (controller.signal.aborted) {
       const stop = controller.signal.reason;
@@ -1205,7 +1200,7 @@ export const createPhotonAdapter = ({
       const options = { markdown: false, key: `${idempotencyKey}:files` };
       try {
         if (lineEntry) {
-          await sendPieces(agentId, lineEntry.client, message.chatGuid, note, options);
+          await sendPieces(agentId, lineEntry.client, where, note, options);
         } else {
           await deliverTo(agentId, verdict.from, note, options);
         }
@@ -1220,7 +1215,7 @@ export const createPhotonAdapter = ({
       // The files the turn's tools made go out before the rest of the
       // answer, which usually speaks of them. What it said before a tool
       // call has already gone out.
-      unsent = await sendTurnFiles(agentId, entry, lineEntry, message.chatGuid, verdict.from, session, idempotencyKey);
+      unsent = await sendTurnFiles(agentId, entry, lineEntry, where, verdict.from, session, idempotencyKey);
       const failed = turnFailureFor(session, idempotencyKey);
       if (failed === undefined) {
         const answered = await sayAnswer(agentId, speaker, saidIn(session, idempotencyKey), carriedIn(session, idempotencyKey));
@@ -1246,7 +1241,7 @@ export const createPhotonAdapter = ({
         // A note, not the answer: no idempotency key, so the real answer
         // after the restart isn't taken for a repeat of it.
         if (lineEntry) {
-          await sendPieces(agentId, lineEntry.client, message.chatGuid, reply, { markdown: false });
+          await sendPieces(agentId, lineEntry.client, where, reply, { markdown: false });
         } else {
           await deliverTo(agentId, verdict.from, reply, { markdown: false });
         }
@@ -1264,18 +1259,21 @@ export const createPhotonAdapter = ({
   };
 
   /**
-   * Where each person was last texted from, kept in the agent's record so a
-   * restart doesn't lose it: a shared-pool line can't open a chat, so
-   * without it `message.send` and approval texts would fail until the
-   * person texted again. Written only when a route changes.
+   * Where each person last texted the agent, and as which agent user it
+   * answers there, kept in the agent's record so a restart doesn't lose
+   * it: without it `message.send` and approval texts would have no line
+   * to go out on until someone texted again. Written only when a route
+   * changes.
    */
   const routesFor = (agentId, record) => {
     const chats = new Map(Object.entries(record.chats ?? {}));
     return {
       get: (handle) => chats.get(handle),
+      /** The agent user of any route: who the agent texts as when it starts a conversation. */
+      anySender: () => [...chats.values()].find((route) => typeof route.sender === 'string')?.sender,
       set: (handle, route) => {
         const known = chats.get(handle);
-        if (known?.line === route.line && known?.chatGuid === route.chatGuid) {
+        if (known?.line === route.line && known?.chatGuid === route.chatGuid && known?.sender === route.sender) {
           return;
         }
         chats.set(handle, route);
@@ -1298,11 +1296,11 @@ export const createPhotonAdapter = ({
   });
 
   /**
-   * Brings one agent onto its Photon lines: asks Photon which lines the
-   * project has, then reads each. Photon being unreachable at start is
-   * retried with backoff; a refused project id or secret is said once and
-   * retried slowly, so fixing it with `stratus channel set` needs no more
-   * than a restart.
+   * Brings one agent onto its Photon 2.0 project: checks the key against
+   * the project, then reads its events. Photon being unreachable at start
+   * is retried with backoff. A refused key, or a Photon 1.0 project id, is
+   * said once and the agent stays off iMessage until it is fixed with
+   * `stratus channel set` and the daemon restarts.
    */
   const startAgent = async (gateway, agentId, agent) => {
     let record;
@@ -1312,58 +1310,53 @@ export const createPhotonAdapter = ({
       warn(`imessage-photon: ${agentId} is not on iMessage: ${error.message}. Remove ${store.file(agentId)} to start reading from now on; texts sent since it was last written won't be answered.`);
       return;
     }
-    let auth;
+    const { projectId, apiKey } = secrets[agentId] ?? {};
+    if (typeof projectId !== 'string' || !projectId.startsWith('pho_prj_') || typeof apiKey !== 'string' || apiKey.length === 0) {
+      warn(`imessage-photon: ${agentId} is not on iMessage: ${STORE_2_0.replace('<id>', agentId)}`);
+      return;
+    }
+    let client;
     try {
-      auth = createPhotonAuth({ projectId: secrets[agentId]?.projectId, projectSecret: secrets[agentId]?.projectSecret, ...(fetch ? { fetch } : {}) });
+      client = await connect({ projectId, apiKey, ...(fetch ? { fetch } : {}) });
     } catch (error) {
       warn(`imessage-photon: ${agentId} is not on iMessage: ${error.message}`);
       return;
     }
-    let lines;
     for (let attempt = 0; !stopping(); attempt += 1) {
       try {
-        lines = await auth.lines();
+        await client.check();
         break;
       } catch (error) {
+        if (error instanceof PhotonRefused) {
+          warn(`imessage-photon: ${agentId} is not on iMessage: ${error.message}. Store a key for this project with \`stratus channel set imessage-photon --agent ${agentId} projectId apiKey\`, then restart the daemon.`);
+          return;
+        }
         const delay = startRetryMs[Math.min(attempt, startRetryMs.length - 1)];
         (attempt === 0 ? warn : log)(`imessage-photon: ${agentId} could not reach its Photon project: ${error.message} Trying again in ${Math.round(delay / 1000)}s.`);
         await sleepFor(delay, stopController.signal);
       }
     }
-    if (stopping() || !lines) {
-      return;
-    }
-    if (lines.length === 0) {
-      warn(`imessage-photon: ${agentId}'s Photon project has no iMessage line yet. Add one at app.photon.codes, then restart the daemon.`);
+    if (stopping()) {
       return;
     }
     const entry = { agent, lines: new Map(), chats: routesFor(agentId, record) };
     running.set(agentId, entry);
-    for (const line of lines) {
-      let client;
-      try {
-        client = await connect({ address: line.address, token: () => auth.token(line.key) });
-      } catch (error) {
-        warn(`imessage-photon: ${agentId} could not open line ${line.key}: ${error.message}`);
-        continue;
-      }
-      const label = `${agentId} line ${line.shared ? 'shared' : maskHandle(line.phone)}`;
-      const intake = createLineIntake({
-        client,
-        line,
-        label,
-        position: positionFor(agentId, record, line.key),
-        handle: (message) => answer(gateway, agentId, entry, message),
-        log,
-        warn,
-        now,
-        replayCapMs: agent.replayCapMs,
-        ...(retryMs ? { retryMs } : {}),
-      });
-      entry.lines.set(line.key, { line, client, intake });
-      void intake.start();
-      log(`imessage-photon: ${agentId} is on iMessage through Photon, ${line.shared ? 'on a shared-pool line' : `on ${maskHandle(line.phone)}`}.`);
-    }
+    const line = { key: projectId };
+    const intake = createLineIntake({
+      client,
+      line,
+      label: agentId,
+      position: positionFor(agentId, record, line.key),
+      handle: (message) => answer(gateway, agentId, entry, message),
+      log,
+      warn,
+      now,
+      replayCapMs: agent.replayCapMs,
+      ...(retryMs ? { retryMs } : {}),
+    });
+    entry.lines.set(line.key, { line, client, intake });
+    void intake.start();
+    log(`imessage-photon: ${agentId} is on iMessage through Photon.`);
   };
 
   return {
@@ -1485,8 +1478,8 @@ export const createPhotonAdapter = ({
       if (!entry) {
         throw new Error(`${agentId} is not on iMessage here`);
       }
-      const { client, chatGuid } = await chatFor(entry, to);
-      await sendAttachment(agentId, client, chatGuid, file, key);
+      const { client, where } = await chatFor(entry, to);
+      await sendAttachment(agentId, client, where, file, key);
     },
     /**
      * For imessage.tapback and imessage.sticker: a text of the person
@@ -1521,24 +1514,25 @@ export const createPhotonAdapter = ({
       const known = (heard.get(sessionIdFor(agentId, handle)) ?? []).filter((text) => text.chatGuid === route.chatGuid);
       const recent = known.findLast((text) => says(text.text));
       const principal = entry.agent.principals.has(handle);
+      const where = { spaceId: route.chatGuid, sender: route.sender };
       if (recent) {
         const text = (recent.text ?? '').trim();
-        return { client: lineEntry.client, chatGuid: route.chatGuid, guid: recent.guid, text: text.length > 0 ? quoteOf(text) : '(a photo or file)', principal, handle };
+        return { client: lineEntry.client, where, guid: recent.guid, text: text.length > 0 ? quoteOf(text) : '(a photo or file)', principal, handle };
       }
-      const page = await lineEntry.client.messages.listInChat(route.chatGuid, { isFromMe: false, pageSize: 100 });
-      const theirs = (page?.messages ?? [])
-        .filter((message) => !message.isFromMe && message.reactionTargetGuid === undefined && !message.isSystemMessage && !message.isServiceMessage)
-        .filter((message) => (message.content?.text ?? '').trim().length > 0 || (message.content?.attachments ?? []).some((attachment) => !attachment.isHidden))
-        .sort((a, b) => timeOf(b.dateCreated) - timeOf(a.dateCreated));
+      const page = await lineEntry.client.recent({ spaceId: route.chatGuid, userId: route.sender });
+      const theirs = (Array.isArray(page) ? page : [])
+        .filter((message) => message?.sentBy?.kind === 'human' && message.space?.id === route.chatGuid && typeof message.deletedAt !== 'string')
+        .filter((message) => wordsOf(message.content).trim().length > 0 || hasFile(message.content))
+        .sort((a, b) => timeOf(b.createdAt) - timeOf(a.createdAt));
       if (theirs.length === 0) {
         throw new Error("They haven't texted you here yet, so there is no text of theirs to put it on.");
       }
-      const chosen = theirs.find((message) => says(message.content?.text));
+      const chosen = theirs.find((message) => says(wordsOf(message.content)));
       if (!chosen) {
         throw new Error(`None of their recent texts here says "${quoteOf(words)}".`);
       }
-      const text = (chosen.content?.text ?? '').trim();
-      return { client: lineEntry.client, chatGuid: route.chatGuid, guid: chosen.guid, text: text.length > 0 ? quoteOf(text) : '(a photo or file)', principal, handle };
+      const text = wordsOf(chosen.content).trim();
+      return { client: lineEntry.client, where, guid: chosen.id, text: text.length > 0 ? quoteOf(text) : '(a photo or file)', principal, handle };
     },
     /**
      * For imessage.effect: `style` goes on the next text the agent's turn
@@ -1557,25 +1551,35 @@ export const createPhotonAdapter = ({
       }
       speaker.setEffect(style);
     },
-    /** A tapback (`reaction`, as Photon takes it) on `target` (`theirText`), under `key`. */
+    /**
+     * A tapback (`reaction` from `reactionFor`: a tapback by name, or one
+     * emoji) on `target` (`theirText`), under `key`.
+     */
     async setTapback(target, reaction, key) {
+      const content = reaction.kind === 'emoji'
+        ? { type: 'reaction', kind: 'emoji', reaction: reaction.emoji }
+        : { type: 'reaction', kind: 'native', reaction: reaction.kind };
       try {
-        await target.client.messages.setReaction(target.chatGuid, target.guid, reaction, true, { clientMessageId: clientMessageIdFor(key) });
+        await target.client.send({ spaceId: target.where.spaceId, senderId: target.where.sender, content, parentMessageId: target.guid, key });
       } catch (error) {
-        throw new Error(`The tapback didn't go on: ${error.message}`);
+        if (!sentBefore(error)) {
+          throw new Error(`The tapback didn't go on: ${error.message}`);
+        }
       }
     },
     /** `file` ({ name, data }) uploaded and placed as a sticker on `target` (`theirText`), under `key`. */
     async placeSticker(target, file, key) {
       try {
-        const uploaded = await target.client.attachments.upload({ fileName: file.name, data: file.data });
-        const guid = uploaded?.attachment?.guid;
-        if (typeof guid !== 'string' || guid.length === 0) {
+        const uploaded = await target.client.upload({ name: file.name, type: file.type, data: file.data, key: `${key}:upload` });
+        const id = uploaded?.id;
+        if (typeof id !== 'string' || id.length === 0) {
           throw new Error('Photon took the upload but named no attachment');
         }
-        await target.client.messages.placeSticker(target.chatGuid, target.guid, guid, { x: 0.5, y: 0.5 }, { clientMessageId: clientMessageIdFor(key) });
+        await target.client.send({ spaceId: target.where.spaceId, senderId: target.where.sender, content: { type: 'sticker', attachmentId: id }, parentMessageId: target.guid, key });
       } catch (error) {
-        throw new Error(`${file.name} didn't go on: ${error.message}`);
+        if (!sentBefore(error)) {
+          throw new Error(`${file.name} didn't go on: ${error.message}`);
+        }
       }
     },
     /** For doctor and tests: where each agent's lines stand. */

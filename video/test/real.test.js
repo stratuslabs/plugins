@@ -32,13 +32,13 @@ const tool = createVideoReadTool({}, {
   workspaces: { forAgent: (agentId) => path.join(base, agentId, 'workspace'), prepare: () => workspace, all: async () => [] },
 });
 
-const generate = (name, encode) => {
+const generate = (name, encode, { audioSeconds = 4 } = {}) => {
   mkdirSync(workspace, { recursive: true });
   const result = spawnSync('ffmpeg', [
     '-hide_banner', '-loglevel', 'error', '-y',
     '-f', 'lavfi', '-i', 'color=c=blue:s=1280x720:d=2:r=10',
     '-f', 'lavfi', '-i', 'testsrc=s=1280x720:d=2:r=10',
-    '-f', 'lavfi', '-i', 'sine=f=440:d=4',
+    '-f', 'lavfi', '-i', `sine=f=440:d=${audioSeconds}`,
     '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]',
     '-map', '[v]', '-map', '2:a',
     ...encode,
@@ -87,5 +87,15 @@ test('a WebM recording', { skip }, async () => {
   assert.equal(output.notShown, undefined, JSON.stringify(output.notShown));
   assert.ok(output.frames.length >= 6, JSON.stringify(output.frames));
   assert.ok(output.frames.some((frame) => Math.abs(frame.seconds - 2) <= 0.2), JSON.stringify(output.frames));
+  assert.equal(images.length, output.frames.length);
+});
+
+test('a recording whose sound runs on after the picture ends', { skip }, async () => {
+  generate('talk.mp4', ['-c:v', 'mpeg4', '-q:v', '5', '-c:a', 'aac'], { audioSeconds: 10 });
+  const { output, images } = await look({ path: 'talk.mp4' });
+  assert.equal(output.notShown, undefined, JSON.stringify(output.notShown));
+  assert.equal(output.length, '0:04.0', 'the picture\'s length, not the sound\'s');
+  assert.ok(output.frames.every((frame) => frame.seconds < 4.1), JSON.stringify(output.frames));
+  assert.ok(output.frames.at(-1).seconds > 3.5, JSON.stringify(output.frames));
   assert.equal(images.length, output.frames.length);
 });

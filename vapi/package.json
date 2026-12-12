@@ -1,6 +1,6 @@
 {
   "name": "@stratusagent/plugin-vapi",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Vapi phone line for Stratus: an agent answers calls from the numbers you allow, through Vapi's custom LLM.",
   "type": "module",
   "exports": "./index.js",

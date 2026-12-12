@@ -17,9 +17,10 @@ import {
  * The files a text carries, read for its turn: images the model takes go
  * as images, an iPhone photo in HEIC is made a JPEG first where the host
  * can (macOS `sips`), small UTF-8 text files are read into the message,
- * and everything else reaches the turn by name, with why. Files come down
- * through Photon (`attachments.downloadStream`), one at a time, under one
- * deadline for the whole text. The rules and wording are plugin-discord's,
+ * and everything else reaches the turn by name, with why. Each file is
+ * described by Photon (`attachment`: its name, type and size) and only
+ * then downloaded (`download`), one at a time, under one deadline for the
+ * whole text. The rules and wording are plugin-discord's,
  * so an agent reads a file the same way on either channel.
  */
 
@@ -38,6 +39,9 @@ export const CONVERTED_MAX_SIDE = 2048;
 
 /** The longest one conversion may take. */
 const CONVERT_TIMEOUT_MS = 30_000;
+
+/** The longest describing a text's files may take, apart from downloading them. */
+const LOOKUP_TIMEOUT_MS = 10_000;
 
 /** At most this many unread file names are listed; the rest are counted. */
 const MAX_LISTED = 5;
@@ -92,49 +96,41 @@ const isConvertible = (attachment) => {
   return CONVERTIBLE_TYPES.has(type) || ((type === undefined || type === 'application/octet-stream') && CONVERTIBLE_EXTENSIONS.test(attachment?.fileName ?? ''));
 };
 
-/**
- * Downloads one file and reads at most `limit` bytes of it; `truncated`
- * says there was more. A Live Photo's video, which follows the photo,
- * isn't read. `signal` ending closes the stream at once.
- */
-const download = async (client, guid, signal, limit) => {
-  const stream = client.attachments.downloadStream(guid);
-  const close = () => {
-    Promise.resolve().then(() => stream.close?.()).catch(() => {});
-  };
-  signal.addEventListener('abort', close, { once: true });
-  const chunks = [];
-  let size = 0;
-  try {
-    for await (const frame of stream) {
-      if (signal.aborted) {
-        break;
-      }
-      if (frame?.type === 'header') {
-        if (frame.info?.totalBytes > limit) {
-          return { body: Buffer.alloc(0), truncated: true };
-        }
-        continue;
-      }
-      if (frame?.type === 'companionChunk') {
-        break;
-      }
-      if (frame?.type === 'primaryChunk') {
-        size += frame.data.length;
-        if (size > limit) {
-          return { body: Buffer.concat(chunks), truncated: true };
-        }
-        chunks.push(frame.data);
-      }
-    }
-  } finally {
-    signal.removeEventListener('abort', close);
-    close();
-  }
+/** `promise`, or the reason `signal` ended first. */
+const until = (promise, signal) => new Promise((resolve, reject) => {
   if (signal.aborted) {
-    throw signal.reason ?? new Error('aborted');
+    reject(signal.reason ?? new Error('aborted'));
+    return;
   }
-  return { body: Buffer.concat(chunks), truncated: false };
+  const stop = () => reject(signal.reason ?? new Error('aborted'));
+  signal.addEventListener('abort', stop, { once: true });
+  Promise.resolve(promise).then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+});
+
+/**
+ * Downloads one file, under `signal`; `truncated` says it was bigger than
+ * `limit` after all, so it isn't used. Photon's download comes whole, so
+ * the size Photon reports is checked before it starts.
+ */
+const download = async (client, id, signal, limit) => {
+  const body = await until(client.download(id, { signal }), signal);
+  return body.length > limit ? { body: Buffer.alloc(0), truncated: true } : { body, truncated: false };
+};
+
+/**
+ * What Photon says of a file a message carries (`{ id, kind }`), as the
+ * rules below read it: its name, type and size, and whether it was sent
+ * as a sticker.
+ */
+const describe = async (client, attachment, signal) => {
+  const info = await until(client.attachment(attachment.id), signal);
+  return {
+    id: attachment.id,
+    fileName: typeof info?.filename === 'string' ? info.filename : undefined,
+    mimeType: typeof info?.contentType === 'string' ? info.contentType : undefined,
+    totalBytes: typeof info?.sizeBytes === 'number' ? info.sizeBytes : undefined,
+    isSticker: attachment.kind === 'sticker',
+  };
 };
 
 const run = promisify(execFile);
@@ -196,7 +192,26 @@ export const readAttachments = async (client, attachments, { convertImage, conve
   };
   let imageBytes = 0;
   let textBytes = 0;
-  for (const attachment of attachments) {
+  // Every file is described at once, under its own short deadline, so each
+  // is named to the turn even when the downloads run out of time.
+  const lookups = AbortSignal.any([signal ?? new AbortController().signal, AbortSignal.timeout(LOOKUP_TIMEOUT_MS)]);
+  const usable = (listed) => typeof listed?.id === 'string' && listed.id.length > 0 && typeof client?.download === 'function' && typeof client?.attachment === 'function';
+  const described = await Promise.allSettled(attachments.map((listed) => (usable(listed) ? describe(client, listed, lookups) : Promise.resolve(undefined))));
+  for (const [index, listed] of attachments.entries()) {
+    if (!usable(listed)) {
+      skip(listed, 'failed', 'has no Photon download');
+      continue;
+    }
+    if (described[index].status === 'rejected') {
+      const error = described[index].reason;
+      if (signal?.aborted) {
+        skip(listed, 'timed-out');
+      } else {
+        skip(listed, 'failed', `could not be looked up: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      continue;
+    }
+    const attachment = described[index].value;
     const type = typeOf(attachment);
     const image = isImageAttachmentMediaType(type);
     const convertible = !image && isConvertible(attachment);
@@ -207,10 +222,6 @@ export const readAttachments = async (client, attachments, { convertImage, conve
     }
     if (convertible && typeof convertImage !== 'function') {
       skip(attachment, convertRefused ? 'not-converted' : 'unconvertible');
-      continue;
-    }
-    if (typeof attachment.guid !== 'string' || attachment.guid.length === 0 || typeof client?.attachments?.downloadStream !== 'function') {
-      skip(attachment, 'failed', 'has no Photon download');
       continue;
     }
     let limit;
@@ -233,7 +244,7 @@ export const readAttachments = async (client, attachments, { convertImage, conve
     }
     let got;
     try {
-      got = await download(client, attachment.guid, both, limit);
+      got = await download(client, attachment.id, both, limit);
     } catch (error) {
       if (deadline.aborted) {
         skip(attachment, 'timed-out', `was not downloaded: this text's downloads took longer than ${timeoutMs}ms`);

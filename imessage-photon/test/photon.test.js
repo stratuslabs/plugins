@@ -13,7 +13,7 @@ const fakeFetch = (route) => {
   const fetch = async (input, init) => {
     const request = new Request(input, init);
     const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : Buffer.from(await request.arrayBuffer());
-    const seen = { method: request.method, url: new URL(request.url), headers: request.headers, body };
+    const seen = { method: request.method, url: new URL(request.url), headers: request.headers, body, signal: request.signal };
     requests.push(seen);
     const { status = 200, json, bytes, type } = route(seen) ?? {};
     if (bytes !== undefined) {
@@ -129,6 +129,18 @@ describe('the Photon 2.0 client', () => {
     assert.equal(requests[1].url.pathname, `/v1/projects/${PROJECT}/attachments/pho_att_1/content`);
   });
 
+  it('downloads under the signal it is given, so a stop or a deadline ends it', async () => {
+    const controller = new AbortController();
+    const { fetch, requests } = fakeFetch(() => {
+      controller.abort();
+      return { bytes: Buffer.from('png'), type: 'image/png' };
+    });
+    const photon = await client({ fetch });
+    await photon.download('pho_att_1', { signal: controller.signal }).catch(() => {});
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].signal.aborted, true);
+  });
+
   it('finds a person and a direct space with them on iMessage', async () => {
     const { fetch, requests } = fakeFetch((request) => (request.url.pathname.endsWith('/users')
       ? { json: { id: 'pho_usr_dylan', projectId: PROJECT, platform: 'imessage', kind: 'human', handle: '+15551234567', details: {}, metadata: {}, createdAt: 'x', updatedAt: 'x' } }
@@ -139,6 +151,18 @@ describe('the Photon 2.0 client', () => {
     assert.equal(space.id, 'pho_spc_2');
     assert.deepEqual(JSON.parse(requests[0].body), { handle: '+15551234567', platform: 'imessage' });
     assert.deepEqual(JSON.parse(requests[1].body), { participantIds: ['pho_usr_agent', 'pho_usr_dylan'], platform: 'imessage' });
+  });
+
+  it('lists the newest messages of a space as the agent sees them', async () => {
+    const { fetch, requests } = fakeFetch(() => ({ json: { items: [message({ id: 'pho_msg_9' })] } }));
+    const photon = await client({ fetch });
+    const items = await photon.recent({ spaceId: 'pho_spc_1', userId: 'pho_usr_agent' });
+    assert.deepEqual(items.map((item) => item.id), ['pho_msg_9']);
+    assert.equal(requests[0].method, 'GET');
+    assert.equal(requests[0].url.pathname, `/v1/projects/${PROJECT}/messages`);
+    assert.equal(requests[0].url.searchParams.get('spaceId'), 'pho_spc_1');
+    assert.equal(requests[0].url.searchParams.get('perspectiveUserId'), 'pho_usr_agent');
+    assert.equal(requests[0].url.searchParams.get('pageSize'), '100');
   });
 
   it('says plainly when Photon refuses the key, without repeating it', async () => {

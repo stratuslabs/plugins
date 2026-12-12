@@ -216,9 +216,20 @@ export const createPhotonClient = async ({ projectId, apiKey, fetch, io, retry }
     })),
     /** An attachment's description: `contentType`, `sizeBytes`, `filename`. */
     attachment: (attachmentId) => call(() => photon.projects.getAttachment({ path: { id, attachmentId } })),
-    /** An attachment's bytes. */
-    download: (attachmentId) => call(async () => Buffer.from(await (await photon.projects.downloadAttachment({ path: { id, attachmentId } })).arrayBuffer())),
+    /** An attachment's bytes; `signal` ending abandons the download. */
+    download: (attachmentId, { signal } = {}) => call(async () => Buffer.from(await (await photon.projects.downloadAttachment(
+      { path: { id, attachmentId } },
+      ...(signal ? [{ signal }] : []),
+    )).arrayBuffer())),
     message: (messageId) => call(() => photon.projects.getMessage({ path: { id, messageId } })),
+    /**
+     * The newest messages of a space as `userId` (the agent) sees them,
+     * newest first, a page of up to 100; the caller picks out the person's.
+     */
+    recent: ({ spaceId, userId }) => call(async () => (await photon.projects.listMessages({
+      path: { id },
+      query: { spaceId, perspectiveUserId: userId, pageSize: 100 },
+    }))?.items ?? []),
     userFor: (handle) => call(() => photon.projects.createOrGetUser({ path: { id }, body: { handle, platform: 'imessage' } })),
     spaceWith: (participantIds) => call(() => photon.projects.createOrGetSpace({ path: { id }, body: { participantIds, platform: 'imessage' } })),
     events: ({ startSeq }) => openEvents({ io: connect, projectId: id, apiKey, startSeq }),

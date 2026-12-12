@@ -1,31 +1,32 @@
-import { isGroupChat } from './admission.js';
+import { PhotonStopped } from './photon.js';
 
 /**
- * Reading one Photon line for one agent, in order, without losing a text
- * or answering one twice.
+ * Reading one agent's Photon project, in order, without losing a text or
+ * answering one twice.
  *
- * Photon keeps a durable, numbered event log per line. Each connection
- * opens the live stream first and buffers it, replays the log from where
- * this agent's read position stands (`events.catchUp`), then hands over
- * the buffered live events and carries on live. An event whose sequence
- * was already handed over is skipped, so the overlap between the replay
- * and the live stream is harmless. A dropped connection reconnects with
- * backoff and replays from the last event handed over.
+ * Photon numbers the project's events (`seq`) and keeps them for a while.
+ * Each connection subscribes from where this agent's read position stands
+ * and Photon sends everything after it, then carries on live. A dropped
+ * connection reconnects with backoff from the last event handed over. An
+ * event whose cursor was already handed over is skipped, and a message
+ * delivered again after a reconnect has the same id, which the gateway
+ * takes as a repeat.
  *
- * The very first start has no position. It reads the log through to its
- * head without answering anything, so texts from before the agent was on
- * the line are history, and stores the head.
+ * The very first start has no position. It subscribes from now on and
+ * stores the cursor Photon acknowledges, so texts from before the agent
+ * was on the line are history.
  *
- * Received messages, the tapbacks and stickers put on texts
- * (`noticeOf`), and texts edited or unsent (`changeOf`) are handed to `handle` synchronously and in order (it
- * dispatches before it awaits anything), and settle when it resolves:
- * 'settled' means done, 'kept' means read again at the next start (the
- * daemon was stopping, or the answer couldn't be sent). The stored cursor
- * moves only past settled events (lib/cursor.js).
+ * Received messages, the tapbacks and stickers put on texts (`noticeOf`),
+ * and texts edited or unsent (`changeOf`) are handed to `handle`
+ * synchronously and in order (it dispatches before it awaits anything),
+ * and settle when it resolves: 'settled' means done, 'kept' means read
+ * again at the next start (the daemon was stopping, or the answer couldn't
+ * be sent). The stored cursor moves only past settled events
+ * (lib/cursor.js).
  *
- * Catch-up after a long outage does not answer a text sent more than
- * `replayCapMs` ago: a reply to a day-old text reads as a glitch. It is
- * logged instead.
+ * A text sent more than `replayCapMs` ago is not answered: after a long
+ * outage, a reply to a day-old text reads as a glitch. It is logged
+ * instead.
  */
 
 const RETRY_MS = [1000, 2000, 5000, 15_000, 30_000];
@@ -39,161 +40,141 @@ const sleepFor = (ms, signal) => new Promise((resolve) => {
   }, { once: true });
 });
 
-class CursorRejected extends Error {
-  constructor(cause) {
-    super(`Photon refused the stored read position: ${cause?.message ?? String(cause)}`);
-    this.name = 'CursorRejected';
-    this.cause = cause;
-  }
-}
+const timeOf = (value) => {
+  const ms = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(ms) ? ms : Number.NaN;
+};
 
-const timeOf = (value) => (value instanceof Date ? value.getTime() : typeof value === 'number' ? value : Number.NaN);
+const nonEmpty = (value) => typeof value === 'string' && value.length > 0;
 
 /**
- * The message a received event carries for the agent, or undefined when
- * there is none to answer. `replyTo` is the guid of the text it answers,
- * when the person used Reply on one.
+ * The person's received message an event carries, or undefined: the
+ * agent's own messages, deliveries, and events of other kinds are not.
  */
-export const messageOf = (event, lineKey) => {
+const receivedOf = (event) => {
   if (event?.type !== 'message.received') {
     return undefined;
   }
-  const message = event.message;
-  // A text Photon already shows as unsent (a replay can carry that) is
-  // nothing to answer.
-  if (!message || message.isFromMe || message.reaction !== undefined || message.reactionTargetGuid !== undefined
-    || message.isSystemMessage || message.isServiceMessage || message.dateRetracted !== undefined) {
+  const message = event.data?.object;
+  if (!message || message.status !== 'received' || message.sentBy?.kind !== 'human' || nonEmpty(message.deletedAt)) {
     return undefined;
   }
-  const text = typeof message.content?.text === 'string' ? message.content.text : '';
+  return message;
+};
+
+/** What every message handed on carries, whatever it is. */
+const common = (event, message, seq, lineKey) => ({
+  sequence: seq,
+  from: message.sentBy?.handle,
+  service: message.platform ?? 'unknown',
+  chatGuid: message.space?.id,
+  group: typeof message.space?.kind === 'string' && message.space.kind !== 'direct',
+  // The agent's own user in the space: who its answers are sent as.
+  sender: message.receivedBy?.id,
+  sentAt: timeOf(message.timestamps?.receivedAt ?? message.createdAt ?? event.timestamp),
+  line: lineKey,
+});
+
+/** A message's parts: a group's, or the message's own content. */
+const partsOf = (content) => (content?.type === 'group' && Array.isArray(content.parts) ? content.parts : [content]);
+
+const FILE_PARTS = new Set(['attachment', 'sticker', 'voice']);
+
+/**
+ * The message a received event carries for the agent, or undefined when
+ * there is none to answer. `replyTo` is the id of the text it answers,
+ * when the person used Reply on one. A tapback, or a sticker placed on a
+ * text, is a notice instead (`noticeOf`).
+ */
+export const messageOf = (event, lineKey, seq) => {
+  const message = receivedOf(event);
+  if (!message || noticeOf(event, lineKey, seq) || changeOf(event, lineKey, seq)) {
+    return undefined;
+  }
+  const parts = partsOf(message.content);
+  const text = parts.filter((part) => part?.type === 'text' && typeof part.text === 'string').map((part) => part.text).join('\n');
   // A sticker sent on its own is an image like any other (lib/attachments.js).
-  const attachments = (message.content?.attachments ?? []).filter((attachment) => !attachment.isHidden);
+  const attachments = parts.filter((part) => FILE_PARTS.has(part?.type) && nonEmpty(part.attachmentId))
+    .map((part) => ({ id: part.attachmentId, kind: part.type }));
   if (text.trim().length === 0 && attachments.length === 0) {
     return undefined;
   }
-  const chatGuid = event.chatGuid ?? message.chatGuids?.[0];
-  // An inline reply: the text it answers. Photon's own client reads
-  // `replyTargetGuid` first, then the thread's first text.
-  const replyTo = [message.replyTargetGuid, message.threadOriginatorGuid]
-    .find((guid) => typeof guid === 'string' && guid.length > 0);
+  const replyTo = message.parentMessageId;
   return {
-    sequence: event.sequence,
-    guid: message.guid,
-    ...(replyTo !== undefined && replyTo !== message.guid ? { replyTo } : {}),
-    from: message.sender?.address,
-    service: message.sender?.service ?? 'unknown',
+    ...common(event, message, seq, lineKey),
+    guid: message.id,
+    ...(nonEmpty(replyTo) && replyTo !== message.id ? { replyTo } : {}),
     text,
     attachments,
-    chatGuid,
-    group: isGroupChat(chatGuid),
-    sentAt: timeOf(message.dateCreated ?? event.occurredAt),
-    line: lineKey,
   };
 };
 
 /**
  * A tapback or sticker someone put on a text, for the agent to hear of,
- * or undefined. Photon reports one as a change event
- * (`message.reactionAdded`, `message.stickerPlaced`) and may also deliver
- * the tapback's own row as a received message pointing at its target
- * (`reactionTargetGuid`); both are read, and the adapter keeps one. A
- * tapback taken off, and anything the agent put on itself, is nothing.
- * Its `guid` is the event's place in the line's log, the same on every
- * replay.
+ * or undefined. Photon sends one as a received message whose content is
+ * a `reaction` (an emoji, or `kind: 'native'` for an iMessage tapback by
+ * name) or a `sticker`, naming the text in `parentMessageId`. Its `guid`
+ * is the message's id, the same on every replay.
  */
-export const noticeOf = (event, lineKey) => {
-  let target;
-  let reaction;
-  let sticker;
-  let actor;
-  if (event?.type === 'message.reactionAdded' || event?.type === 'message.stickerPlaced') {
-    if (event.isFromMe) {
+export const noticeOf = (event, lineKey, seq) => {
+  const message = receivedOf(event);
+  const content = message?.content;
+  const target = message?.parentMessageId;
+  if (!nonEmpty(target) || (content?.type !== 'reaction' && content?.type !== 'sticker')) {
+    return undefined;
+  }
+  let notice;
+  let attachments = [];
+  if (content.type === 'reaction') {
+    if (!nonEmpty(content.reaction)) {
       return undefined;
     }
-    target = event.messageGuid;
-    actor = event.actor;
-    if (event.type === 'message.stickerPlaced') {
-      sticker = event.sticker ?? null;
-    } else if (event.reaction?.kind === 'sticker') {
-      sticker = null;
-    } else {
-      reaction = event.reaction;
-    }
-  } else if (event?.type === 'message.received' && event.message?.reactionTargetGuid !== undefined) {
-    const message = event.message;
-    if (message.isFromMe || message.reactionSelected === false || message.reaction === undefined) {
-      return undefined;
-    }
-    target = message.reactionTargetGuid;
-    actor = message.sender;
-    if (message.reaction.kind === 'sticker') {
-      sticker = (message.content?.attachments ?? []).find((attachment) => !attachment.isHidden) ?? null;
-    } else {
-      reaction = message.reaction;
-    }
+    notice = { target, reaction: content.kind === 'native' ? { kind: content.reaction } : { kind: 'emoji', emoji: content.reaction } };
   } else {
-    return undefined;
+    const sticker = nonEmpty(content.attachmentId) ? { id: content.attachmentId, kind: 'sticker' } : null;
+    notice = { target, sticker };
+    attachments = sticker ? [sticker] : [];
   }
-  if (typeof target !== 'string' || target.length === 0 || (reaction === undefined && sticker === undefined)) {
-    return undefined;
-  }
-  const chatGuid = event.chatGuid ?? event.message?.chatGuids?.[0];
   return {
-    sequence: event.sequence,
-    guid: `notice:${lineKey}:${event.sequence}`,
-    notice: sticker === undefined
-      ? { target, reaction: { kind: reaction.kind, ...(typeof reaction.emoji === 'string' ? { emoji: reaction.emoji } : {}) } }
-      : { target, sticker },
-    from: actor?.address,
-    service: actor?.service ?? 'unknown',
+    ...common(event, message, seq, lineKey),
+    guid: `notice:${message.id}`,
+    notice,
     text: '',
-    attachments: sticker ? [sticker] : [],
-    chatGuid,
-    group: isGroupChat(chatGuid),
-    sentAt: timeOf(event.occurredAt ?? event.message?.dateCreated),
-    line: lineKey,
+    attachments,
   };
 };
 
 /**
  * A person editing or unsending one of their texts, for the adapter to
- * apply or tell the agent of, or undefined. Photon reports each as a
- * change event naming the text (`message.edited` with its new content,
- * `message.unsent`). The agent's own edits are nothing, and so is an edit
- * that leaves no words. Its `guid` is the event's place in the line's log,
- * the same on every replay.
+ * apply or tell the agent of, or undefined. Photon's schema carries each
+ * as a received message naming the text in `parentMessageId`, with
+ * `message.update` content (the new words) or `message.delete`. Whether
+ * Photon sends them for iMessage is not documented. An edit that leaves
+ * no words is nothing.
  */
-export const changeOf = (event, lineKey) => {
-  if ((event?.type !== 'message.edited' && event?.type !== 'message.unsent') || event.isFromMe) {
-    return undefined;
-  }
-  const target = event.messageGuid;
-  if (typeof target !== 'string' || target.length === 0) {
+export const changeOf = (event, lineKey, seq) => {
+  const message = receivedOf(event);
+  const content = message?.content;
+  const target = message?.parentMessageId;
+  if (!nonEmpty(target) || (content?.type !== 'message.update' && content?.type !== 'message.delete')) {
     return undefined;
   }
   let change;
-  if (event.type === 'message.unsent') {
+  if (content.type === 'message.delete') {
     change = { target, unsent: true };
   } else {
-    const text = typeof event.content?.text === 'string' ? event.content.text : '';
+    const text = partsOf(content.content).filter((part) => part?.type === 'text' && typeof part.text === 'string').map((part) => part.text).join('\n');
     if (text.trim().length === 0) {
       return undefined;
     }
     change = { target, edited: text };
   }
-  const chatGuid = event.chatGuid;
   return {
-    sequence: event.sequence,
-    guid: `change:${lineKey}:${event.sequence}`,
+    ...common(event, message, seq, lineKey),
+    guid: `change:${message.id}`,
     change,
-    from: event.actor?.address,
-    service: event.actor?.service ?? 'unknown',
     text: '',
     attachments: [],
-    chatGuid,
-    group: isGroupChat(chatGuid),
-    sentAt: timeOf(event.occurredAt ?? event.editedAt ?? event.retractedAt),
-    line: lineKey,
   };
 };
 
@@ -212,7 +193,6 @@ export const createLineIntake = ({
   const stopController = new AbortController();
   let streams = new Set();
   let running;
-  let wake = () => {};
 
   const stored = position.get();
   // Everything at or before `cursor` is settled; `settled` holds the ones
@@ -254,8 +234,7 @@ export const createLineIntake = ({
     advance();
   };
 
-  const take = (event, { replay }) => {
-    const sequence = event?.sequence;
+  const take = ({ event, seq: sequence }) => {
     if (!Number.isSafeInteger(sequence) || sequence <= handedThrough) {
       return;
     }
@@ -263,12 +242,12 @@ export const createLineIntake = ({
     if (settled.has(sequence)) {
       return;
     }
-    const message = messageOf(event, line.key) ?? noticeOf(event, line.key) ?? changeOf(event, line.key);
+    const message = messageOf(event, line.key, sequence) ?? noticeOf(event, line.key, sequence) ?? changeOf(event, line.key, sequence);
     if (!message) {
       settle(sequence);
       return;
     }
-    if (replay && Number.isFinite(message.sentAt) && now() - message.sentAt > replayCapMs) {
+    if (Number.isFinite(message.sentAt) && now() - message.sentAt > replayCapMs) {
       log(`imessage-photon: ${label}: not answering event ${sequence}, sent ${Math.round((now() - message.sentAt) / 3_600_000)}h ago, before the catch-up limit.`);
       settle(sequence);
       return;
@@ -301,89 +280,34 @@ export const createLineIntake = ({
     await Promise.allSettled(closing.map((stream) => stream.close?.()));
   };
 
-  /** Reads the log through to its head without answering, and stores the head. */
-  const seed = async () => {
-    const replay = client.events.catchUp(0);
-    streams.add(replay);
-    let head = 0;
-    for await (const event of replay) {
-      if (stopController.signal.aborted) {
-        return false;
-      }
-      if (event.type === 'catchup.complete') {
-        head = Math.max(head, event.headSequence ?? 0);
-        break;
-      }
-      if (Number.isSafeInteger(event.sequence)) {
-        head = Math.max(head, event.sequence);
-      }
-    }
-    cursor = head;
-    handedThrough = head;
-    settled.clear();
-    save();
-    log(`imessage-photon: ${label}: first start; texts before event ${head} are history.`);
-    return true;
-  };
-
   const connectOnce = async () => {
-    const queue = [];
-    let liveError;
-    let liveEnded = false;
-    const live = client.messages.subscribeEvents();
-    streams.add(live);
-    const pump = (async () => {
-      try {
-        for await (const event of live) {
-          queue.push(event);
-          wake();
-        }
-        liveEnded = true;
-      } catch (error) {
-        liveError = error;
-      }
-      wake();
-    })();
+    // A saved cursor resumes after it. With none, Photon sends events from
+    // now on, and the cursor it acknowledges is where this agent starts.
+    // (A cursor of 0, before the project's first event, can't replay: an
+    // event that comes while the stream is down is missed.)
+    const stream = client.events({ startSeq: handedThrough ?? 0 });
+    streams.add(stream);
     try {
+      const startSeq = await stream.started;
       if (cursor === undefined) {
-        if (!await seed()) {
+        cursor = startSeq;
+        handedThrough = startSeq;
+        settled.clear();
+        save();
+        log(`imessage-photon: ${label}: first start; texts before event ${startSeq} are history.`);
+      }
+      for await (const delivery of stream) {
+        if (stopController.signal.aborted) {
           return;
         }
-      } else {
-        const replay = client.events.catchUp(handedThrough);
-        streams.add(replay);
-        try {
-          for await (const event of replay) {
-            if (stopController.signal.aborted) {
-              return;
-            }
-            if (event.type === 'catchup.complete') {
-              break;
-            }
-            take(event, { replay: true });
-          }
-        } catch (error) {
-          throw error?.name === 'ValidationError' ? new CursorRejected(error) : error;
-        }
+        take(delivery);
       }
-      while (!stopController.signal.aborted) {
-        while (queue.length > 0) {
-          take(queue.shift(), { replay: false });
-        }
-        if (liveError) {
-          throw liveError;
-        }
-        if (liveEnded) {
-          throw new Error('Photon closed the event stream');
-        }
-        await new Promise((resolve) => {
-          wake = resolve;
-        });
+      if (!stopController.signal.aborted) {
+        throw new Error('Photon closed the event stream');
       }
     } finally {
-      wake = () => {};
-      await closeAll();
-      await pump;
+      streams.delete(stream);
+      await stream.close?.();
     }
   };
 
@@ -400,17 +324,14 @@ export const createLineIntake = ({
         if (stopController.signal.aborted) {
           break;
         }
-        if (error instanceof CursorRejected) {
-          warn(`imessage-photon: ${label}: ${error.message}. Starting again from the head of the log; texts sent since the last event read may go unanswered.`);
-          cursor = undefined;
-          handedThrough = undefined;
-          settled.clear();
-          continue;
+        if (error instanceof PhotonStopped) {
+          warn(`imessage-photon: ${label}: ${error.message}. Not reading iMessage until the daemon restarts.`);
+          break;
         }
         if (now() - startedAt >= HEALTHY_MS) {
           failures = 0;
         }
-        const delay = retryMs[Math.min(failures, retryMs.length - 1)];
+        const delay = Number.isSafeInteger(error?.retryAfterMs) ? error.retryAfterMs : retryMs[Math.min(failures, retryMs.length - 1)];
         failures += 1;
         (failures === 1 || failures % 10 === 0 ? warn : log)(`imessage-photon: ${label}: the Photon connection dropped (${error?.message ?? String(error)}); reconnecting in ${Math.round(delay / 1000)}s.`);
         await sleepFor(delay, stopController.signal);
@@ -425,7 +346,6 @@ export const createLineIntake = ({
     },
     async stop() {
       stopController.abort();
-      wake();
       await closeAll();
       await running;
       // Turns under way end as the gateway stops; what they settle is saved.

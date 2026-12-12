@@ -1,172 +1,109 @@
 import { deflateSync } from 'node:zlib';
 
 /**
- * A stand-in Photon line with the parts of the Advanced iMessage SDK's
- * client the channel uses: a numbered, durable event log replayed by
- * `events.catchUp(since)`, live `messages.subscribeEvents()` streams,
- * `messages.sendText` and `messages.sendAttachment` (recording the
- * clientMessageId, and a text's `replyTo`, `formatting`, `effect` and
- * `enableLinkPreview`, and dropping a repeat of one,
- * as Photon does),
- * `attachments.upload`, `chats.create`, `chats.setTyping`,
- * `chats.markRead` and `attachments.downloadStream` (a header frame, then
- * the file's bytes in chunks, then a Live Photo's video if it has one),
- * `messages.get` and `messages.listInChat` over the texts sent and
- * received, and `messages.setReaction` and `messages.placeSticker`
- * (recorded like sends, a repeated clientMessageId dropped).
+ * A stand-in Photon 2.0 project with the surface lib/photon.js's
+ * `createPhotonClient` gives the channel, over a numbered event log:
  *
- * `receive` appends a received message to the log and pushes it to every
- * live stream; `drop` fails the live streams, as a lost connection does;
- * `offline` makes new streams fail until it is cleared.
+ * - `events({ startSeq })`: a stream whose `started` resolves with the
+ *   cursor Photon acknowledges (the head when `startSeq` is 0), then hands
+ *   over `{ seq, event }` for every event after it, then live ones;
+ * - `send`: a text, attachment, typing, reaction or sticker into a space,
+ *   recorded under its idempotency key, a repeated key dropped as Photon
+ *   replays it;
+ * - `markRead`, `upload`, `attachment`, `download`, `message`, `recent`,
+ *   `userFor`, `spaceWith` and `check`.
+ *
+ * `receive`, `react` and `change` append a person's message, tapback or
+ * sticker, or edit or unsend to the log as Photon's 2026-07-01
+ * `message.received` events, and push it to every live stream; `drop`
+ * fails the live streams, as a lost connection does; `offline` makes new
+ * streams fail until it is cleared.
  */
 
-class LiveStream {
-  constructor(onClose) {
-    this.queue = [];
-    this.waiting = undefined;
-    this.done = false;
-    this.error = undefined;
+export const PROJECT_ID = 'pho_prj_test';
+export const AGENT_USER = 'pho_usr_agent';
+export const AGENT_HANDLE = '+15550000000';
+
+/** The direct space Photon keeps with `handle`. */
+export const spaceOf = (handle) => `pho_spc_${handle}`;
+
+/** The user Photon knows `handle` as. */
+export const userOf = (handle) => `pho_usr_${handle}`;
+
+const iso = (at) => new Date(at).toISOString();
+
+/** One subscription to the event log. */
+class EventStream {
+  constructor({ ack, backlog, onClose, refuse }) {
+    this.queue = [...backlog];
+    this.wake = () => {};
+    this.ended = undefined;
+    this.closed = false;
     this.onClose = onClose;
+    this.started = refuse ? Promise.reject(refuse) : Promise.resolve(ack);
+    this.started.catch(() => {});
+    if (refuse) {
+      this.ended = { error: refuse };
+    }
   }
 
-  push(event) {
-    if (this.done) {
-      return;
-    }
-    if (this.waiting) {
-      const { resolve } = this.waiting;
-      this.waiting = undefined;
-      resolve({ value: event, done: false });
-    } else {
-      this.queue.push(event);
+  push(delivery) {
+    if (this.ended === undefined) {
+      this.queue.push(delivery);
+      this.wake();
     }
   }
 
   fail(error) {
-    if (this.done) {
-      return;
-    }
-    this.error = error;
-    if (this.waiting) {
-      const { reject } = this.waiting;
-      this.waiting = undefined;
-      this.done = true;
+    if (this.ended === undefined) {
+      this.ended = { error };
       this.onClose(this);
-      reject(error);
+      this.wake();
     }
   }
 
   async close() {
-    if (this.done) {
-      return;
+    this.closed = true;
+    if (this.ended === undefined) {
+      this.ended = {};
     }
-    this.done = true;
     this.onClose(this);
-    if (this.waiting) {
-      const { resolve } = this.waiting;
-      this.waiting = undefined;
-      resolve({ value: undefined, done: true });
-    }
+    this.wake();
   }
 
-  [Symbol.asyncIterator]() {
-    return {
-      next: () => {
-        if (this.queue.length > 0) {
-          return Promise.resolve({ value: this.queue.shift(), done: false });
+  async *[Symbol.asyncIterator]() {
+    for (;;) {
+      if (this.queue.length > 0 && this.ended?.error === undefined) {
+        yield this.queue.shift();
+        continue;
+      }
+      if (this.ended !== undefined) {
+        if (this.ended.error) {
+          throw this.ended.error;
         }
-        if (this.error) {
-          this.done = true;
-          this.onClose(this);
-          return Promise.reject(this.error);
-        }
-        if (this.done) {
-          return Promise.resolve({ value: undefined, done: true });
-        }
-        return new Promise((resolve, reject) => {
-          this.waiting = { resolve, reject };
+        return;
+      }
+      // A real stream holds a socket open while it waits; so does this, or
+      // a test waiting on it would end with the event loop.
+      const socket = setInterval(() => {}, 1000);
+      try {
+        await new Promise((resolve) => {
+          this.wake = resolve;
         });
-      },
-      return: async () => {
-        await this.close();
-        return { value: undefined, done: true };
-      },
-    };
+      } finally {
+        clearInterval(socket);
+      }
+    }
   }
 }
 
-/** One download of a file `file(...)` registered: frames as Photon streams them, and closable mid-way. */
-const downloadOf = (file, record) => {
-  let closed = false;
-  let wakeClosed;
-  const closedNow = new Promise((resolve) => {
-    wakeClosed = resolve;
-  });
-  return {
-    async close() {
-      closed = true;
-      record.closed = true;
-      wakeClosed();
-    },
-    async *[Symbol.asyncIterator]() {
-      if (!file) {
-        throw new Error('NOT_FOUND: no such attachment: test');
-      }
-      if (file.gate) {
-        // A real download holds a socket open while it waits; so does this,
-        // or a test waiting on it would end with the event loop.
-        const socket = setInterval(() => {}, 1000);
-        try {
-          await Promise.race([file.gate, closedNow]);
-        } finally {
-          clearInterval(socket);
-        }
-      }
-      if (closed) {
-        return;
-      }
-      if (file.fail) {
-        throw file.fail;
-      }
-      yield { type: 'header', info: file.info };
-      for (let at = 0; at < file.bytes.length; at += file.chunk) {
-        if (closed) {
-          return;
-        }
-        record.sent += Math.min(file.chunk, file.bytes.length - at);
-        yield { type: 'primaryChunk', data: file.bytes.subarray(at, at + file.chunk) };
-      }
-      if (file.companion) {
-        yield { type: 'companionChunk', data: file.companion };
-      }
-    },
-  };
-};
-
-const replayOf = (events, since, { reject, onOpen } = {}) => {
-  let closed = false;
-  const stream = {
-    async close() {
-      closed = true;
-    },
-    async *[Symbol.asyncIterator]() {
-      onOpen?.();
-      if (reject) {
-        throw reject;
-      }
-      for (const event of events.filter((entry) => entry.sequence > (since ?? 0))) {
-        if (closed) {
-          return;
-        }
-        yield event;
-      }
-      yield { type: 'catchup.complete', headSequence: events.at(-1)?.sequence ?? 0 };
-    },
-  };
-  return stream;
-};
-
-export const createFakePhoton = () => {
+/**
+ * `history` is how many events the project had before the agent first
+ * read it (Photon acknowledges a first subscription at its newest event,
+ * so a project that never had one can't be resumed from before its first).
+ */
+export const createFakePhoton = ({ history = 1 } = {}) => {
+  const log = [];
   const events = [];
   const live = new Set();
   const sent = [];
@@ -176,185 +113,258 @@ export const createFakePhoton = () => {
   const catchUps = [];
   const files = new Map();
   const downloads = [];
-  const seenIds = new Set();
+  const seenKeys = new Set();
   const uploads = [];
   const attachmentSends = [];
-  // guid -> a text on the line, sent or received, as messages.get returns it.
-  const byGuid = new Map();
+  // id -> a message in the project, sent or received, as `message` returns it.
+  const byId = new Map();
   const reactions = [];
   let failReact = () => false;
   let failGet = () => false;
   let failList = () => false;
   let failUpload = () => false;
   let failAttachment = () => false;
-  let sequence = 0;
-  let guid = 0;
-  let offline;
-  let rejectCursor;
   let failSend = () => false;
   let failRead;
-  let duringCatchUp;
+  let refuseKey;
+  let noAgent = false;
+  let sequence = 0;
+  let messageCount = 0;
+  let offline;
+  let rejectCursor;
+
+  const user = (handle, kind = 'human') => ({ id: kind === 'agent' ? AGENT_USER : userOf(handle), kind, handle });
+  const agent = user(AGENT_HANDLE, 'agent');
+
+  /** A message object as Photon's API describes one. */
+  const messageObject = ({ id, from, mine = false, space, content, parent, at = Date.now(), platform = 'imessage', spaceKind = 'direct' }) => ({
+    id,
+    projectId: PROJECT_ID,
+    platform,
+    status: mine ? 'dispatched' : 'received',
+    content,
+    metadata: {},
+    ...(parent !== undefined ? { parentMessageId: parent } : {}),
+    sentBy: mine ? agent : user(from),
+    ...(mine ? {} : { receivedBy: agent }),
+    space: { id: space, kind: spaceKind },
+    timestamps: mine ? {} : { receivedAt: iso(at) },
+    createdAt: iso(at),
+    updatedAt: iso(at),
+    deletedAt: null,
+  });
+
+  /** Appends `object` to the log as a `message.received` event and hands it to every live stream. */
+  const append = (object, type = 'message.received') => {
+    sequence += 1;
+    const event = {
+      id: `pho_evt_${sequence}`,
+      type,
+      apiVersion: '2026-07-01',
+      source: 'imessage.photon',
+      timestamp: object?.createdAt ?? iso(Date.now()),
+      data: { projectId: PROJECT_ID, object },
+    };
+    const delivery = { seq: sequence, event };
+    log.push(delivery);
+    const appended = { ...event, sequence, object };
+    events.push(appended);
+    for (const stream of live) {
+      stream.push(delivery);
+    }
+    return appended;
+  };
+
+  const keyed = (key) => {
+    if (key !== undefined && seenKeys.has(key)) {
+      return true;
+    }
+    if (key !== undefined) {
+      seenKeys.add(key);
+    }
+    return false;
+  };
 
   const client = {
-    events: {
-      catchUp: (since) => {
-        catchUps.push(since);
-        const reject = rejectCursor && since !== 0 ? rejectCursor : undefined;
-        if (reject) {
-          rejectCursor = undefined;
-        }
-        const onOpen = duringCatchUp;
-        duringCatchUp = undefined;
-        return replayOf(events, since, { reject: offline ?? reject, onOpen });
-      },
+    check: async () => {
+      if (refuseKey) {
+        throw refuseKey;
+      }
+      return { id: PROJECT_ID };
     },
-    messages: {
-      subscribeEvents: () => {
-        const stream = new LiveStream((closed) => live.delete(closed));
-        if (offline) {
-          stream.fail(offline);
-        } else {
-          live.add(stream);
+    send: async ({ spaceId, senderId, content, parentMessageId, key }) => {
+      const replyTo = parentMessageId;
+      if (content?.type === 'typing') {
+        typing.push([spaceId, content.active]);
+        return { id: 'typing' };
+      }
+      if (content?.type === 'reaction' || content?.type === 'sticker') {
+        if (failReact(content.type) === true) {
+          throw new Error(`Photon refused the ${content.type === 'reaction' ? 'tapback' : 'sticker'}: test`);
         }
-        return stream;
-      },
-      sendText: async (chat, text, options = {}) => {
-        const failure = failSend(chat, text, options);
-        if (failure === true) {
-          throw new Error('Photon refused the send: test');
-        }
-        const repeat = options.clientMessageId !== undefined && seenIds.has(options.clientMessageId);
-        if (!repeat) {
-          if (options.clientMessageId) {
-            seenIds.add(options.clientMessageId);
+        if (!keyed(key)) {
+          if (content.type === 'reaction') {
+            reactions.push({ chat: spaceId, message: replyTo, reaction: content.reaction, kind: content.kind, key });
+          } else {
+            const upload = uploads.find((entry) => entry.id === content.attachmentId);
+            if (!upload) {
+              throw new Error(`no attachment ${content.attachmentId}: test`);
+            }
+            reactions.push({ chat: spaceId, message: replyTo, sticker: upload.fileName, data: upload.data, key });
           }
-          sent.push({
-            chat,
-            text,
-            clientMessageId: options.clientMessageId,
-            ...(options.replyTo !== undefined ? { replyTo: options.replyTo } : {}),
-            ...(options.formatting !== undefined ? { formatting: options.formatting } : {}),
-            ...(options.effect !== undefined ? { effect: options.effect } : {}),
-            ...(options.enableLinkPreview !== undefined ? { enableLinkPreview: options.enableLinkPreview } : {}),
-          });
-          const mine = `out-${sent.length}`;
-          byGuid.set(mine, { guid: mine, chatGuids: [chat], isFromMe: true, dateCreated: new Date(), content: { text, attachments: [] } });
         }
-        if (failure === 'after') {
-          // Photon took it, and the answer was lost on the way back.
-          throw new Error('deadline exceeded: test');
-        }
-        return { guid: repeat ? 'repeat' : `out-${sent.length}` };
-      },
-      sendAttachment: async (chat, attachment, options = {}) => {
-        attachmentSends.push({ chat, attachment, clientMessageId: options.clientMessageId });
-        const upload = uploads.find((entry) => entry.guid === attachment);
+        return { id: `reaction-${reactions.length}` };
+      }
+      if (content?.type === 'attachment') {
+        attachmentSends.push({ chat: spaceId, attachment: content.attachmentId, key });
+        const upload = uploads.find((entry) => entry.id === content.attachmentId);
         if (!upload) {
-          throw new Error(`no attachment ${attachment}: test`);
+          throw new Error(`no attachment ${content.attachmentId}: test`);
         }
-        if (failAttachment(chat, upload.fileName) === true) {
+        if (failAttachment(spaceId, upload.fileName) === true) {
           throw new Error('Photon refused the attachment: test');
         }
-        const repeat = options.clientMessageId !== undefined && seenIds.has(options.clientMessageId);
+        const repeat = keyed(key);
         if (!repeat) {
-          if (options.clientMessageId) {
-            seenIds.add(options.clientMessageId);
-          }
-          sent.push({ chat, fileName: upload.fileName, data: upload.data, clientMessageId: options.clientMessageId });
+          sent.push({ chat: spaceId, fileName: upload.fileName, data: upload.data, key, sender: senderId });
         }
-        return { guid: repeat ? 'repeat' : `out-${sent.length}` };
-      },
-      get: async (messageGuid) => {
-        if (failGet(messageGuid) === true) {
-          throw new Error('Photon refused get: test');
-        }
-        const found = byGuid.get(messageGuid);
-        if (!found) {
-          throw new Error(`NOT_FOUND: no message ${messageGuid}: test`);
-        }
-        return found;
-      },
-      listInChat: async (chat, filter = {}) => {
-        if (failList() === true) {
-          throw new Error('Photon refused the list: test');
-        }
-        const messages = [...byGuid.values()]
-          .filter((message) => message.chatGuids.includes(chat))
-          .filter((message) => filter.isFromMe === undefined || message.isFromMe === filter.isFromMe)
-          .slice(-(filter.pageSize ?? 100));
-        // Oldest first, as a page may come: the plugin must not rely on the order.
-        return { messages };
-      },
-      setReaction: async (chat, message, reaction, isSet, options = {}) => {
-        if (failReact('reaction') === true) {
-          throw new Error('Photon refused the tapback: test');
-        }
-        const repeat = options.clientMessageId !== undefined && seenIds.has(options.clientMessageId);
-        if (!repeat) {
-          if (options.clientMessageId) {
-            seenIds.add(options.clientMessageId);
-          }
-          reactions.push({ chat, message, reaction, isSet, clientMessageId: options.clientMessageId });
-        }
-        return { guid: `reaction-${reactions.length}` };
-      },
-      placeSticker: async (chat, message, sticker, placement, options = {}) => {
-        if (failReact('sticker') === true) {
-          throw new Error('Photon refused the sticker: test');
-        }
-        const upload = uploads.find((entry) => entry.guid === sticker);
-        if (!upload) {
-          throw new Error(`no attachment ${sticker}: test`);
-        }
-        const repeat = options.clientMessageId !== undefined && seenIds.has(options.clientMessageId);
-        if (!repeat) {
-          if (options.clientMessageId) {
-            seenIds.add(options.clientMessageId);
-          }
-          reactions.push({ chat, message, sticker: upload.fileName, data: upload.data, placement, clientMessageId: options.clientMessageId });
-        }
-        return { guid: `sticker-${reactions.length}` };
-      },
+        return { id: repeat ? 'repeat' : `out-${sent.length}` };
+      }
+      const text = content?.text;
+      const failure = failSend(spaceId, text, { replyTo });
+      if (failure === true) {
+        throw new Error('Photon could not send: test');
+      }
+      if (failure === 'reused') {
+        // Photon has this key from a send with another body: that one went out.
+        throw Object.assign(new Error('Photon: 422 IDEMPOTENCY_KEY_REUSED'), { status: 422, code: 'IDEMPOTENCY_KEY_REUSED' });
+      }
+      if (failure === 'refuse') {
+        // Turned down for good, as Photon answers a request it won't take.
+        throw Object.assign(new Error('Photon: 422 INVALID_CONTENT'), { status: 422, code: 'INVALID_CONTENT' });
+      }
+      const repeat = keyed(key);
+      if (!repeat) {
+        sent.push({ chat: spaceId, text, key, sender: senderId, format: content?.format, ...(replyTo !== undefined ? { replyTo } : {}) });
+        const id = `out-${sent.length}`;
+        byId.set(id, messageObject({ id, mine: true, space: spaceId, content }));
+      }
+      if (failure === 'after') {
+        // Photon took it, and the answer was lost on the way back.
+        throw new Error('deadline exceeded: test');
+      }
+      return { id: repeat ? 'repeat' : `out-${sent.length}` };
     },
-    attachments: {
-      upload: async ({ fileName, data }) => {
-        if (failUpload(fileName) === true) {
-          throw new Error('Photon refused the upload: test');
-        }
-        const guid = `att-${uploads.length + 1}`;
-        uploads.push({ guid, fileName, data: Buffer.from(data) });
-        return { attachment: { guid, fileName, mimeType: 'application/octet-stream', totalBytes: data.length } };
-      },
-      downloadStream: (guid) => {
-        const record = { guid, sent: 0, closed: false };
-        downloads.push(record);
-        return downloadOf(files.get(guid), record);
-      },
+    markRead: async ({ spaceId, actorId }) => {
+      if (failRead === 'hang') {
+        return new Promise(() => {});
+      }
+      if (failRead === 'throw') {
+        throw new Error('Photon refused markRead: test');
+      }
+      read.push(spaceId);
+      return { spaceId, actorId };
     },
-    chats: {
-      create: async ([handle]) => {
-        created.push(handle);
-        return { chat: { guid: `any;-;${handle}` } };
-      },
-      setTyping: async (chat, on) => {
-        typing.push([chat, on]);
-      },
-      markRead: async (chat) => {
-        if (failRead === 'hang') {
-          return new Promise(() => {});
+    upload: async ({ name, type, data, key }) => {
+      if (failUpload(name) === true) {
+        throw new Error('Photon refused the upload: test');
+      }
+      const id = `pho_att_up_${uploads.length + 1}`;
+      uploads.push({ id, fileName: name, type, data: Buffer.from(data), key });
+      return { id, filename: name, contentType: type ?? 'application/octet-stream', sizeBytes: data.length };
+    },
+    attachment: async (attachmentId) => {
+      const file = files.get(attachmentId);
+      if (!file) {
+        throw new Error(`NOT_FOUND: no such attachment: test`);
+      }
+      return { id: attachmentId, filename: file.fileName, contentType: file.mimeType, sizeBytes: file.totalBytes };
+    },
+    download: async (attachmentId, { signal } = {}) => {
+      const record = { guid: attachmentId, sent: 0, closed: false };
+      downloads.push(record);
+      const file = files.get(attachmentId);
+      if (!file) {
+        throw new Error('NOT_FOUND: no such attachment: test');
+      }
+      if (file.gate) {
+        const socket = setInterval(() => {}, 1000);
+        try {
+          await Promise.race([file.gate, new Promise((resolve, reject) => {
+            if (signal?.aborted) {
+              reject(signal.reason ?? new Error('aborted'));
+            }
+            signal?.addEventListener('abort', () => reject(signal.reason ?? new Error('aborted')), { once: true });
+          })]);
+        } catch (error) {
+          record.closed = true;
+          throw error;
+        } finally {
+          clearInterval(socket);
         }
-        if (failRead === 'throw') {
-          throw new Error('Photon refused markRead: test');
-        }
-        read.push(chat);
-        return undefined;
-      },
+      }
+      if (file.fail) {
+        throw file.fail;
+      }
+      record.sent = file.bytes.length;
+      record.closed = true;
+      return Buffer.from(file.bytes);
+    },
+    message: async (id) => {
+      if (failGet(id) === true) {
+        throw new Error('Photon refused get: test');
+      }
+      const found = byId.get(id);
+      if (!found) {
+        throw new Error(`NOT_FOUND: no message ${id}: test`);
+      }
+      return found;
+    },
+    recent: async ({ spaceId }) => {
+      if (failList() === true) {
+        throw new Error('Photon refused the list: test');
+      }
+      // Oldest first, as a page may come: the plugin must not rely on the order.
+      return [...byId.values()].filter((message) => message.space.id === spaceId).slice(-100);
+    },
+    agentUser: async () => (noAgent ? undefined : AGENT_USER),
+    userFor: async (handle) => {
+      created.push(handle);
+      return user(handle);
+    },
+    spaceWith: async (participantIds) => {
+      const person = participantIds.find((participant) => participant !== AGENT_USER);
+      return { id: spaceOf(person.replace(/^pho_usr_/, '')), kind: 'direct', participantIds };
+    },
+    events: ({ startSeq }) => {
+      catchUps.push(startSeq);
+      const head = log.at(-1)?.seq ?? 0;
+      let refuse = offline;
+      if (!refuse && rejectCursor && startSeq !== 0) {
+        refuse = rejectCursor;
+        rejectCursor = undefined;
+      }
+      const ack = startSeq > 0 ? startSeq : head;
+      const stream = new EventStream({
+        ack,
+        backlog: refuse ? [] : log.filter((delivery) => delivery.seq > ack),
+        refuse,
+        onClose: (closed) => live.delete(closed),
+      });
+      if (!refuse) {
+        live.add(stream);
+      }
+      return stream;
     },
     closed: false,
     async close() {
       client.closed = true;
     },
   };
+
+  for (let index = 0; index < history; index += 1) {
+    append({ id: PROJECT_ID, kind: 'project' }, 'project.updated');
+  }
 
   return {
     client,
@@ -370,145 +380,94 @@ export const createFakePhoton = () => {
     downloads,
     liveCount: () => live.size,
     /**
-     * A file on the line that `attachments.downloadStream(guid)` serves:
-     * `bytes` in `chunk`-sized frames, after `gate` (a promise) settles;
-     * `fail` throws instead; `companion` is a Live Photo's video. Returns
-     * the attachment as a received message lists it.
+     * A file in the project that `download(id)` serves: `bytes`, after
+     * `gate` (a promise) settles; `fail` throws instead. `totalBytes` is
+     * the size Photon reports for it. Returns the attachment as a received
+     * message lists it.
      */
-    file(guid, { bytes = Buffer.alloc(0), fileName = guid, mimeType = 'application/octet-stream', isSticker = false, totalBytes = bytes.length, chunk = 64 * 1024, gate, fail, companion } = {}) {
-      const info = { guid, fileName, mimeType, isSticker, isHidden: false, isOutgoing: false, totalBytes, transferState: 'finished', uti: 'public.data' };
-      files.set(guid, { info, bytes, chunk, gate, fail, companion });
-      return info;
+    file(id, { bytes = Buffer.alloc(0), fileName = id, mimeType = 'application/octet-stream', isSticker = false, totalBytes = bytes.length, gate, fail } = {}) {
+      files.set(id, { fileName, mimeType, bytes, totalBytes, gate, fail });
+      return { id, kind: isSticker ? 'sticker' : 'attachment' };
     },
     /**
-     * A text to the line; returns its event. `replyTo` makes it an inline
-     * reply to that text (`replyTargetGuid`); `threadOriginator` sets the
-     * thread's first text (`threadOriginatorGuid`) as well or instead.
+     * A text to the agent; returns its event, with `object` the message.
+     * `replyTo` makes it an inline reply to that message
+     * (`parentMessageId`). `attachments` are `file`'s.
      */
-    receive({ from, text = 'hi', service = 'iMessage', chat, at = Date.now(), attachments = [], fromMe = false, replyTo, threadOriginator } = {}) {
-      sequence += 1;
-      guid += 1;
-      const chatGuid = chat ?? `any;-;${from}`;
-      const event = {
-        type: 'message.received',
-        sequence,
-        chatGuid,
-        isFromMe: fromMe,
-        occurredAt: new Date(at),
-        message: {
-          guid: `msg-${guid}`,
-          chatGuids: [chatGuid],
-          isFromMe: fromMe,
-          isSystemMessage: false,
-          isServiceMessage: false,
-          dateCreated: new Date(at),
-          content: { text, attachments, formatting: [], mentions: [] },
-          sender: from ? { address: from, service } : undefined,
-          ...(replyTo !== undefined ? { replyTargetGuid: replyTo } : {}),
-          ...(threadOriginator !== undefined ? { threadOriginatorGuid: threadOriginator, threadOriginatorPart: '0:0:1' } : {}),
-        },
-      };
-      byGuid.set(event.message.guid, event.message);
-      events.push(event);
-      for (const stream of live) {
-        stream.push(event);
-      }
-      return event;
+    receive({ from, text = 'hi', service = 'imessage', chat, at = Date.now(), attachments = [], replyTo, group = false } = {}) {
+      messageCount += 1;
+      const parts = [
+        ...(text.length > 0 ? [{ type: 'text', format: 'plain', text }] : []),
+        ...attachments.map((attachment) => ({ type: attachment.kind ?? 'attachment', attachmentId: attachment.id })),
+      ];
+      const content = parts.length === 1 ? parts[0] : { type: 'group', parts };
+      const object = messageObject({
+        id: `pho_msg_${messageCount}`, from, space: chat ?? spaceOf(from), content, parent: replyTo, at, platform: service, spaceKind: group ? 'group' : 'direct',
+      });
+      byId.set(object.id, object);
+      return append(object);
     },
-    /** A text the person sent before the agent was reading the line: in the chat's history, never on the log. Returns its guid. */
+    /** A text the person sent before the agent was reading: in the space's history, never on the log. Returns its id. */
     theirsBefore({ from, text, at = Date.now() - 3_600_000 }) {
-      guid += 1;
-      const oldGuid = `before-${guid}`;
-      byGuid.set(oldGuid, { guid: oldGuid, chatGuids: [`any;-;${from}`], isFromMe: false, dateCreated: new Date(at), content: { text, attachments: [] }, sender: { address: from, service: 'iMessage' } });
-      return oldGuid;
+      messageCount += 1;
+      const object = messageObject({ id: `before-${messageCount}`, from, space: spaceOf(from), content: { type: 'text', format: 'plain', text }, at });
+      byId.set(object.id, object);
+      return object.id;
     },
-    /** `check()` true makes messages.listInChat throw. */
+    /** `check()` true makes `recent` throw. */
     failLists(check) {
       failList = check;
     },
-    /** A text the agent sent before this test, so a tapback has something to land on. Returns its guid. */
+    /** A text the agent sent before this test, so a tapback has something to land on. Returns its id. */
     mine({ chat, text = 'Earlier.' }) {
-      guid += 1;
-      const mineGuid = `old-${guid}`;
-      byGuid.set(mineGuid, { guid: mineGuid, chatGuids: [chat], isFromMe: true, dateCreated: new Date(Date.now() - 60_000), content: { text, attachments: [] } });
-      return mineGuid;
+      messageCount += 1;
+      const object = messageObject({ id: `old-${messageCount}`, mine: true, space: chat, content: { type: 'text', format: 'plain', text }, at: Date.now() - 60_000 });
+      byId.set(object.id, object);
+      return object.id;
     },
     /**
-     * A tapback (`reaction` { kind, emoji? }) or, with `sticker` (an
-     * attachment from `file`), a placed sticker, put by `from` on the text
-     * `on`, as Photon's change event (`message.reactionAdded` or
-     * `message.stickerPlaced`) or, with `asRow`, as the tapback row a
-     * received message carries. `removed` takes a tapback off.
+     * A tapback (`reaction` { kind, emoji? }) or, with `sticker` (a
+     * `file`), a placed sticker, put by `from` on the message `on`, as
+     * Photon sends one: a received message whose content is a `reaction`
+     * or `sticker`, naming the message in `parentMessageId`.
      */
-    react({ from, on, reaction = { kind: 'love' }, sticker, chat, asRow = false, removed = false, fromMe = false, service = 'iMessage' }) {
-      sequence += 1;
-      const chatGuid = chat ?? `any;-;${from}`;
-      const actor = from ? { address: from, service } : undefined;
-      let event;
-      if (asRow) {
-        guid += 1;
-        event = {
-          type: 'message.received',
-          sequence,
-          chatGuid,
-          isFromMe: fromMe,
-          occurredAt: new Date(),
-          message: {
-            guid: `row-${guid}`,
-            chatGuids: [chatGuid],
-            isFromMe: fromMe,
-            isSystemMessage: false,
-            isServiceMessage: false,
-            dateCreated: new Date(),
-            content: { text: '', attachments: sticker ? [sticker] : [], formatting: [], mentions: [] },
-            sender: actor,
-            reaction: sticker ? { kind: 'sticker' } : reaction,
-            reactionTargetGuid: on,
-            reactionSelected: !removed,
-          },
-        };
-      } else if (sticker) {
-        event = { type: 'message.stickerPlaced', sequence, chatGuid, isFromMe: fromMe, actor, occurredAt: new Date(), messageGuid: on, sticker, placement: { x: 0.5, y: 0.5 } };
-      } else {
-        event = { type: removed ? 'message.reactionRemoved' : 'message.reactionAdded', sequence, chatGuid, isFromMe: fromMe, actor, occurredAt: new Date(), messageGuid: on, reaction };
-      }
-      events.push(event);
-      for (const stream of live) {
-        stream.push(event);
-      }
-      return event;
+    react({ from, on, reaction = { kind: 'love' }, sticker, chat, service = 'imessage', fromMe = false }) {
+      messageCount += 1;
+      const content = sticker
+        ? { type: 'sticker', attachmentId: sticker.id }
+        : reaction.kind === 'emoji'
+          ? { type: 'reaction', kind: 'emoji', reaction: reaction.emoji }
+          : { type: 'reaction', kind: 'native', reaction: reaction.kind };
+      const object = messageObject({ id: `pho_msg_${messageCount}`, from, mine: fromMe, space: chat ?? spaceOf(from), content, parent: on, platform: service });
+      return append(object);
     },
     /**
-     * The person edits (`text`) or, with `unsent`, unsends their text `on`,
-     * as Photon's `message.edited` / `message.unsent` change event. An edit
-     * also changes what `messages.get` returns for that text.
+     * The person edits (`text`) or, with `unsent`, unsends their message
+     * `on`, as a received `message.update` / `message.delete`. An edit also
+     * changes what `message` returns for it.
      */
-    change({ from, on, text, unsent = false, chat, fromMe = false, service = 'iMessage', at = Date.now() }) {
-      sequence += 1;
-      const chatGuid = chat ?? `any;-;${from}`;
-      const actor = from ? { address: from, service } : undefined;
-      const event = unsent
-        ? { type: 'message.unsent', sequence, chatGuid, isFromMe: fromMe, actor, occurredAt: new Date(at), messageGuid: on, retractedAt: new Date(at) }
-        : { type: 'message.edited', sequence, chatGuid, isFromMe: fromMe, actor, occurredAt: new Date(at), messageGuid: on, content: { text, attachments: [], formatting: [], mentions: [] }, editedAt: new Date(at) };
-      const known = byGuid.get(on);
+    change({ from, on, text, unsent = false, chat, service = 'imessage', at = Date.now(), fromMe = false }) {
+      messageCount += 1;
+      const content = unsent ? { type: 'message.delete' } : { type: 'message.update', content: { type: 'text', format: 'plain', text } };
+      const known = byId.get(on);
       if (known) {
-        byGuid.set(on, unsent ? { ...known, content: { text: '', attachments: [] }, dateRetracted: new Date(at) } : { ...known, content: { ...known.content, text }, dateEdited: new Date(at) });
+        byId.set(on, unsent
+          ? { ...known, content: { type: 'text', format: 'plain', text: '' }, deletedAt: iso(at) }
+          : { ...known, content: { type: 'text', format: 'plain', text } });
       }
-      events.push(event);
-      for (const stream of live) {
-        stream.push(event);
-      }
-      return event;
+      const object = messageObject({ id: `pho_msg_${messageCount}`, from, mine: fromMe, space: chat ?? spaceOf(from), content, parent: on, at, platform: service });
+      return append(object);
     },
-    /** Any other event on the line, such as a read receipt. */
-    other(type = 'message.read') {
-      sequence += 1;
-      const event = { type, sequence, chatGuid: 'any;-;x@y.zz', isFromMe: false, occurredAt: new Date(), messageGuid: 'm' };
-      events.push(event);
+    /** Any other event in the project, such as a space changing. */
+    other(type = 'space.updated') {
+      return append({ id: 'pho_spc_x', kind: 'direct' }, type);
+    },
+    /** Hands an event already on the log to every live stream again, as Photon may after a reconnect. */
+    redeliver(sequenceNumber) {
+      const delivery = log.find((entry) => entry.seq === sequenceNumber);
       for (const stream of live) {
-        stream.push(event);
+        stream.push(delivery);
       }
-      return event;
     },
     drop(error = new Error('connection reset')) {
       for (const stream of [...live]) {
@@ -521,10 +480,18 @@ export const createFakePhoton = () => {
     rejectNextCursor(error) {
       rejectCursor = error;
     },
+    /** The project has no agent user on iMessage yet. */
+    withoutAgent() {
+      noAgent = true;
+    },
+    /** `check()` throws `error` (a PhotonRefused, say) until cleared. */
+    refuseKey(error) {
+      refuseKey = error;
+    },
     failSends(check) {
       failSend = check;
     },
-    /** 'throw' makes chats.markRead fail, 'hang' makes it never settle. */
+    /** 'throw' makes markRead fail, 'hang' makes it never settle. */
     failMarkRead(mode) {
       failRead = mode;
     },
@@ -534,34 +501,14 @@ export const createFakePhoton = () => {
     failAttachments(check) {
       failAttachment = check;
     },
-    /** `check('reaction' | 'sticker')` true makes setReaction or placeSticker throw. */
+    /** `check('reaction' | 'sticker')` true makes a tapback or sticker send throw. */
     failReactions(check) {
       failReact = check;
     },
     failGets(check) {
       failGet = check;
     },
-    /** Runs `fn` as the next catch-up starts, before it reads the log: what it adds is in both streams. */
-    onNextCatchUp(fn) {
-      duringCatchUp = fn;
-    },
   };
-};
-
-/** A token endpoint that answers like Spectrum's, counting calls. */
-export const fakeTokenFetch = ({ type = 'shared', expiresIn = 3600, status = 200, lines = { 'line-1': '+15550001111' } } = {}) => {
-  const calls = [];
-  const fetch = async (url, init) => {
-    calls.push({ url, init });
-    if (status !== 200) {
-      return { ok: false, status, json: async () => ({ code: 'UNAUTHORIZED', message: 'Invalid project credentials' }) };
-    }
-    const data = type === 'shared'
-      ? { type: 'shared', token: `shared-token-${calls.length}`, expiresIn }
-      : { type: 'dedicated', auth: Object.fromEntries(Object.keys(lines).map((id) => [id, `token-${id}-${calls.length}`])), numbers: lines, expiresIn };
-    return { ok: true, status: 200, json: async () => ({ succeed: true, data }) };
-  };
-  return { fetch, calls };
 };
 
 /** A complete PNG of `width` x `height`, which core's imageDimensions reads. */

@@ -7,13 +7,12 @@ import { test } from 'node:test';
 import { createPhotonAdapter } from '../lib/adapter.js';
 import { parsePhotonConfig } from '../lib/config.js';
 import { createStickerTool, createTapbackTool, STICKER_TOOL, TAPBACK_TOOL } from '../lib/tapbacks.js';
-import { createFakePhoton, fakeTokenFetch, pngBytes } from './fake-photon.js';
+import { createFakePhoton, pngBytes, PROJECT_ID, spaceOf } from './fake-photon.js';
 
-const PROJECT = '0b5c2a52-7a7e-4c1f-9b3e-2f1d6e8a9c10';
+const PROJECT = PROJECT_ID;
 const APPROVER = '+15551234821';
 const PRINCIPAL = 'ava@example.com';
 const STRANGER = '+15550009999';
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const pause = (ms = 15) => new Promise((resolve) => setTimeout(resolve, ms));
 const waitFor = async (check, ms = 3000) => {
@@ -69,10 +68,9 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
   const logs = [];
   const adapter = createPhotonAdapter({
     config: parsePhotonConfig(config, { withSecrets: ['ava'] }),
-    secrets: { ava: { projectId: PROJECT, projectSecret: 'shh-secret' } },
+    secrets: { ava: { projectId: PROJECT, apiKey: 'pho_sk_test' } },
     stateDirectory: path.join(dir, 'state'),
     connect: async () => photon.client,
-    fetch: fakeTokenFetch().fetch,
     log: (line) => logs.push(line),
     warn: (line) => logs.push(`WARN ${line}`),
     sendRetryMs: [1],
@@ -85,7 +83,7 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
   return { adapter, photon, gateway, logs, dir };
 };
 
-const chatOf = (handle) => `any;-;${handle}`;
+const chatOf = (handle) => spaceOf(handle);
 
 /** Lets every event on the line be read: the newest handed over and settled. */
 const settledAll = async (adapter, photon) => {
@@ -208,15 +206,13 @@ test('a tapback turn that says something before a tool leaves no typing indicato
   assert.equal(photon.typing.at(-1)[1], false, `typing left on: ${JSON.stringify(photon.typing)}`);
 });
 
-test('no turn starts for a tapback on their own text, the agent\'s own, one taken off, or a stranger\'s', async (t) => {
+test('no turn starts for a tapback on their own text, the agent\'s own, or a stranger\'s', async (t) => {
   const { adapter, photon, gateway, logs } = await setup(t);
   const mine = photon.mine({ chat: chatOf(PRINCIPAL), text: 'See you at 5.' });
-  const theirs = photon.receive({ from: PRINCIPAL, text: 'ok' }).message.guid;
+  const theirs = photon.receive({ from: PRINCIPAL, text: 'ok' }).object.id;
   await waitFor(() => gateway.dispatched.length === 1);
   photon.react({ from: PRINCIPAL, on: theirs, reaction: { kind: 'emphasize' } });
   photon.react({ from: PRINCIPAL, on: mine, reaction: { kind: 'love' }, fromMe: true });
-  photon.react({ from: PRINCIPAL, on: mine, reaction: { kind: 'love' }, removed: true });
-  photon.react({ from: PRINCIPAL, on: mine, reaction: { kind: 'love' }, removed: true, asRow: true });
   const strangerChat = chatOf(STRANGER);
   const toStranger = photon.mine({ chat: strangerChat, text: 'Who is this?' });
   photon.react({ from: STRANGER, on: toStranger, reaction: { kind: 'laugh' } });
@@ -276,8 +272,8 @@ const toolSetup = async (t, options = {}) => {
 
 /** The person texts twice, so the chat is known and there is more than one text to choose from. */
 const twoTexts = async (photon, gateway) => {
-  const first = photon.receive({ from: PRINCIPAL, text: 'Dinner at 7 works', at: Date.now() - 2000 }).message.guid;
-  const second = photon.receive({ from: PRINCIPAL, text: 'see you then', at: Date.now() - 1000 }).message.guid;
+  const first = photon.receive({ from: PRINCIPAL, text: 'Dinner at 7 works', at: Date.now() - 2000 }).object.id;
+  const second = photon.receive({ from: PRINCIPAL, text: 'see you then', at: Date.now() - 1000 }).object.id;
   await waitFor(() => gateway.dispatched.length === 2);
   return { first, second };
 };
@@ -290,9 +286,9 @@ test('imessage.tapback puts a 👍 on the person\'s latest text in this chat, on
   const [placed] = photon.reactions;
   assert.equal(placed.chat, chatOf(PRINCIPAL));
   assert.equal(placed.message, second);
-  assert.deepEqual(placed.reaction, { kind: 'like' });
-  assert.equal(placed.isSet, true);
-  assert.match(placed.clientMessageId, UUID);
+  assert.equal(placed.reaction, 'like');
+  assert.equal(placed.kind, 'native');
+  assert.match(placed.key, /toolu_1/);
   assert.deepEqual(result, { reacted: 'like', on: 'see you then' });
   // The same call run again (recovery after a restart) is the same tapback.
   await tapback.execute({ reaction: 'like' }, callSession(), { callId: 'toolu_1' });
@@ -304,14 +300,16 @@ test('imessage.tapback can go on an earlier text named by its words, or with any
   const { first } = await twoTexts(photon, gateway);
   await tapback.execute({ reaction: '🍝', text: 'dinner AT 7' }, callSession({ callId: 'toolu_2' }), { callId: 'toolu_2' });
   assert.equal(photon.reactions[0].message, first);
-  assert.deepEqual(photon.reactions[0].reaction, { kind: 'emoji', emoji: '🍝' });
+  assert.equal(photon.reactions[0].reaction, '🍝');
+  assert.equal(photon.reactions[0].kind, 'emoji');
   await assert.rejects(
     tapback.execute({ reaction: 'love', text: 'lunch' }, callSession({ callId: 'toolu_3' }), { callId: 'toolu_3' }),
     /None of their recent texts here says "lunch"/,
   );
   // A keycap is one emoji too.
   await tapback.execute({ reaction: '1️⃣' }, callSession({ callId: 'toolu_5' }), { callId: 'toolu_5' });
-  assert.deepEqual(photon.reactions.at(-1).reaction, { kind: 'emoji', emoji: '1️⃣' });
+  assert.equal(photon.reactions.at(-1).reaction, '1️⃣');
+  assert.equal(photon.reactions.at(-1).kind, 'emoji');
   await assert.rejects(
     tapback.execute({ reaction: 'thumbs up please' }, callSession({ callId: 'toolu_4' }), { callId: 'toolu_4' }),
     /love, like, dislike, laugh, emphasize, question, or one emoji/,
@@ -374,8 +372,7 @@ test('imessage.sticker uploads a workspace image and places it on their latest t
   assert.equal(placed.chat, chatOf(PRINCIPAL));
   assert.equal(placed.message, second);
   assert.equal(placed.sticker, 'star.png');
-  assert.deepEqual(placed.placement, { x: 0.5, y: 0.5 });
-  assert.match(placed.clientMessageId, UUID);
+  assert.match(placed.key, /toolu_1/);
   assert.deepEqual(result, { placed: 'star.png', on: 'see you then' });
   // Nothing was texted: a sticker on a text is not a text.
   assert.deepEqual(photon.attachmentSends, []);

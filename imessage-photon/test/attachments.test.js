@@ -38,18 +38,16 @@ test('a text file sent as octet-stream is read by its name; HTML is not read', a
   assert.deepEqual(result.unread, [{ name: 'page.html', reason: 'unsupported' }]);
 });
 
-test('a file over the cap is named as too large: refused by its size before downloading, or stopped once it passes the cap', async () => {
+test('a file over the cap is named as too large: refused by the size Photon reports before downloading, or once downloaded when it is bigger', async () => {
   const photon = createFakePhoton();
   const big = Buffer.alloc(TEXT_ATTACHMENT_MAX_BYTES * 2, 97);
   const result = await read(photon, [
     photon.file('said', { bytes: big.subarray(0, TEXT_ATTACHMENT_MAX_BYTES + 1), fileName: 'said.txt', mimeType: 'text/plain' }),
-    photon.file('unsaid', { bytes: big, fileName: 'unsaid.txt', mimeType: 'text/plain', totalBytes: 0, chunk: 1024 }),
+    photon.file('unsaid', { bytes: big, fileName: 'unsaid.txt', mimeType: 'text/plain', totalBytes: 0 }),
   ]);
   assert.deepEqual(result.texts, []);
   assert.deepEqual(result.unread, [{ name: 'said.txt', reason: 'too-large' }, { name: 'unsaid.txt', reason: 'too-large' }]);
   assert.deepEqual(photon.downloads.map((download) => download.guid), ['unsaid']);
-  assert.equal(photon.downloads[0].closed, true);
-  assert.ok(photon.downloads[0].sent < big.length, 'the download stopped once it passed the cap');
   assert.match(unreadNote(result.unread), /said\.txt, unsaid\.txt \(too large to read here\)/);
 });
 
@@ -107,13 +105,6 @@ test('a sticker is an image, marked as a sticker', async () => {
   assert.equal(result.stickers, 1);
 });
 
-test("a Live Photo's video is not read: only the photo", async () => {
-  const photon = createFakePhoton();
-  const png = pngBytes();
-  const result = await read(photon, [photon.file('a', { bytes: png, fileName: 'live.png', mimeType: 'image/png', companion: Buffer.alloc(10_000) })]);
-  assert.deepEqual(result.images, [{ mediaType: 'image/png', data: png.toString('base64'), name: 'live.png' }]);
-});
-
 test('a download that fails is named as not downloaded, and one that takes too long as not downloaded in time', async () => {
   const photon = createFakePhoton();
   const warnings = [];
@@ -139,8 +130,17 @@ test('a signal that ends mid-download stops it at once', async () => {
 });
 
 test('with no Photon client to download from, each file is named as not downloaded', async () => {
-  const result = await readAttachments(undefined, [{ guid: 'a', fileName: 'a.txt', mimeType: 'text/plain' }]);
-  assert.deepEqual(result.unread, [{ name: 'a.txt', reason: 'failed' }]);
+  const result = await readAttachments(undefined, [{ id: 'a', kind: 'attachment' }]);
+  assert.deepEqual(result.unread, [{ name: 'an unnamed file', reason: 'failed' }]);
+});
+
+test('a file Photon cannot describe is named as not downloaded, and nothing is downloaded for it', async () => {
+  const photon = createFakePhoton();
+  const warnings = [];
+  const result = await read(photon, [{ id: 'gone', kind: 'attachment' }], { warn: (line) => warnings.push(line) });
+  assert.deepEqual(result.unread, [{ name: 'an unnamed file', reason: 'failed' }]);
+  assert.deepEqual(photon.downloads, []);
+  assert.ok(warnings.some((line) => line.includes('could not be looked up') && line.includes('NOT_FOUND')));
 });
 
 test('the message for the turn: what they typed, the files read into it, a sticker said as one, then the files it has only by name', () => {

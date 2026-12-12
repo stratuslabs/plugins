@@ -5,7 +5,8 @@ import { normalizeHandle } from './handles.js';
  * sees it, and how far its sender is trusted.
  *
  * A sender counts as a principal only when two things hold: their handle is
- * in `principals`, and Photon says iMessage carried the message. An SMS
+ * in `principals`, and Photon says iMessage carried the message (its
+ * platform is `imessage`). An SMS
  * sender id can be forged, so SMS, RCS and an unknown service never count,
  * whatever number they show. Under `admit: 'principals'` (the default)
  * anyone else is refused before a turn starts; under `'anyone'` they get a
@@ -23,15 +24,12 @@ export const admit = (message, agent) => {
     return { admit: false, reason: 'group chat' };
   }
   const listed = agent.principals.has(from);
-  const principal = listed && message.service === 'iMessage';
+  const principal = listed && message.service === 'imessage';
   if (!principal && agent.admit === 'principals') {
     return { admit: false, reason: listed ? `principal over ${message.service}, not iMessage` : 'not a principal' };
   }
   return { admit: true, from, principal, senderTrust: principal ? 'user' : 'unknown' };
 };
-
-/** Photon's direct-chat guid shape, `any;-;<handle>`; a group's is `any;+;<id>`. */
-export const isGroupChat = (chatGuid) => typeof chatGuid === 'string' && chatGuid.includes(';+;');
 
 /**
  * The session for a direct conversation: `imessage-photon:agent:person`,
@@ -41,5 +39,5 @@ export const isGroupChat = (chatGuid) => typeof chatGuid === 'string' && chatGui
  */
 export const sessionIdFor = (agentId, from) => ['imessage-photon', agentId, from].join(':');
 
-/** The dispatch key for a message: Photon's guid, stable across restarts and catch-up. */
+/** The dispatch key for a message: Photon's message id, stable across restarts and catch-up. */
 export const idempotencyKeyFor = (agentId, guid) => `imessage-photon:${agentId}:${guid}`;

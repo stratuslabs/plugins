@@ -5,9 +5,10 @@ Text a Stratus agent from your phone over iMessage, on a line
 the agent, or a public URL. The daemon connects out to Photon, and texts
 arrive over that connection.
 
-The plugin is built on Photon's Stable platform (Spectrum) and talks to it
-through Photon's Advanced iMessage SDK (`@photon-ai/advanced-imessage`)
-over gRPC.
+The plugin is built on Photon 2.0. It talks to Photon through Photon's API
+client (`@photon-ai/api`) and reads the project's events over Photon's
+event stream. Version 0.2 was the last for Photon 1.0 (Spectrum) projects:
+see [Moving from 0.2](#moving-from-02).
 
 > Every message passes through Photon's servers. Read Photon's terms and
 > privacy policy before you put anything sensitive on this channel.
@@ -35,24 +36,25 @@ over gRPC.
   it keeps working. Approval texts, notes and `message.send` stay one text
   each. Every text counts against Photon's daily send quota.
 - **Read when picked up.** When the agent takes a text (a message, an
-  approval answer or `stop`), the plugin marks the chat read, so the sender
-  sees "Read" while the agent works. On iMessage this marks the whole chat
-  read. A text the plugin refuses stays unread.
+  approval answer or `stop`), the plugin marks the conversation read as the
+  agent, so the sender sees "Read" while the agent works. This marks the
+  whole conversation read. A text the plugin refuses stays unread.
 - **`stop`.** When an approver texts `stop` during a turn in their chat,
   the turn ends.
-- **Nothing lost across a restart.** Photon keeps a numbered log of each
-  line's events. The plugin stores how far it has read each line. At the
-  next start it replays the log from there, so texts sent while the daemon
-  was down are answered, and none is answered twice. Every text goes out
-  with an id its retries reuse, and each text of a reply keeps its id
-  across a restart, so when Photon gets a text twice it keeps one copy. A
+- **Nothing lost across a restart.** Photon numbers the project's events
+  and keeps them for a while. The plugin stores how far it has read. At the
+  next start Photon sends everything after that, so texts sent while the
+  daemon was down are answered, and none is answered twice. Every text goes
+  out with an idempotency key its retries reuse, and each text of a reply
+  keeps its key across a restart, so when Photon gets a text twice it keeps
+  one copy. A
   reply cut off by a restart is finished at the next start from the
   session: the texts that went out aren't repeated, and the rest are sent. Catch-up
   skips texts older than `replayCapHours` (default 24) and logs them.
 - **`message.send` and schedules.** The agent can text its principals and
-  approvers first, and nobody else. On a shared-pool line the person has
-  to have texted the agent once; the chat they used is remembered across
-  restarts.
+  approvers first, and nobody else. It texts from its project's line, in
+  the conversation the person last texted it in, which is remembered across
+  restarts, or else in a new one Photon opens with them.
 - **People by name.** Give someone a name in the config (see
   [Configuration](#configuration)) and the agent texts them by that name,
   in `message.send`, a schedule's destination or `imessage.send_file`, in
@@ -73,7 +75,7 @@ over gRPC.
   text) is read into the message. Anything else, or anything over the
   caps (core's for images, 25 MB for a HEIC photo before it's converted)
   or not downloaded within a minute, reaches the agent by name with the
-  reason. A Live Photo's video and voice memos aren't read. While a text's
+  reason. Voice messages aren't read. While a text's
   files download, later texts in that chat wait, so turns start in the
   order the texts were sent. A file still downloading when the daemon
   stops is read again at the next start.
@@ -99,11 +101,9 @@ over gRPC.
   text, the agent sees which text it was. When the agent answers a text
   the person has already texted again behind, the answer is attached to
   that text. See [Inline replies](#inline-replies).
-- **Bold, italics, effects and link previews.** The agent's markdown
-  emphasis shows as bold, italic or struck-through text, and a link in what
-  it writes shows as a preview. With `imessage.effect` it can send a text
-  with confetti, slam and the like. See
-  [Formatting, effects and link previews](#formatting-effects-and-link-previews).
+- **Plain text.** Photon 2.0 sends iMessage text without formatting,
+  effects or link previews, so the agent's markdown is taken out and its
+  words go as they read. See [Formatting](#formatting).
 - **Edits and unsends.** When the person edits a text before the agent has
   started on it, the agent gets the new words, and a text unsent by then
   isn't answered. Once the agent has started on it, an edit or unsend comes
@@ -116,12 +116,9 @@ over gRPC.
 
 ## Set it up
 
-1. Create a project at [app.photon.codes](https://app.photon.codes) and
-   give it an iMessage line. On the Free and Pro plans the line comes from
-   a shared pool: the number can differ per person, and there are no group
-   chats. Business gives you one dedicated number. The project id is a
-   UUID. A `pho_prj_` id is a Photon 2.0 (Beta) project, which this plugin
-   doesn't use.
+1. Create a Photon 2.0 project at [app.photon.codes](https://app.photon.codes)
+   and give it an iMessage line. Its id starts with `pho_prj_`. Create an
+   API key for it (it starts with `pho_sk_`).
 2. Install and enable the plugin in `~/.stratus/config.json`:
 
    ```jsonc
@@ -136,18 +133,34 @@ over gRPC.
    }
    ```
 
-3. Store the project id and secret for the agent that answers on the line.
-   The command asks for each value and doesn't echo it:
+3. Store the project id and API key for the agent that answers on the
+   line. The command asks for each value and doesn't echo it:
 
    ```sh
-   stratus channel set imessage-photon --agent ava projectId projectSecret
+   stratus channel set imessage-photon --agent ava projectId apiKey
    ```
 
 4. Restart the daemon (`stratus restart`), then text the line from a phone
    whose number or Apple ID is in `principals`.
 
-Each agent has its own Photon project. The texts sent to a line before the
+Each agent has its own Photon project. The texts sent to it before the
 agent's first start are history and get no answer.
+
+## Moving from 0.2
+
+Version 0.2 read Photon 1.0 (Spectrum) projects, whose ids are UUIDs, with
+a project secret. This version reads only Photon 2.0 projects. To move an
+agent:
+
+1. Create a Photon 2.0 project with an iMessage line and an API key, as in
+   [Set it up](#set-it-up). Its line has its own number, so the people the
+   agent texts with text that number from now on.
+2. Store the new id and key with `stratus channel set imessage-photon
+   --agent <id> projectId apiKey`, then restart the daemon.
+
+Until then the agent stays off iMessage, and the log says what to store.
+The 0.2 state file (`<agentId>.json`) is left as it was, so going back to
+0.2 picks up where it stopped.
 
 ## Configuration
 
@@ -167,7 +180,7 @@ fails if two people share a name or one person has two. A name given in
 one list counts in the other, so a person needs it only once.
 | `admit` | `"principals"` | `"anyone"` also answers strangers, as `unknown`. |
 | `replayCapHours` | `24` | Catch-up after an outage skips texts older than this. |
-| `linkPreviews` | `true` | `false` sends the agent's links without Messages' preview. |
+| `linkPreviews` | `true` | Accepted, and does nothing for now: Photon 2.0 sends no link previews. |
 
 ## Sending a file
 
@@ -191,8 +204,6 @@ agent's only principal. An agent with a `tools` list needs
 - When Photon refuses the file, the tool fails and says so, so the agent
   knows it didn't go out.
 
-On a shared-pool line, the person has to have texted the agent first.
-
 ## Tapbacks and stickers
 
 When the person puts a tapback (love, like, dislike, laugh, emphasize,
@@ -201,8 +212,7 @@ gets a turn with a note such as `[They reacted ❤️ (love) to your text:
 "See you at 5."]`. The quote is cut to 160 characters. A sticker comes
 with its image. The turn may end without a reply, and the plugin shows no
 typing indicator for it. Nothing happens for a tapback on the person's own
-text, one taken off, or one from someone the agent doesn't answer. Photon
-can report the same tapback twice, and the agent hears of it once.
+text, or one from someone the agent doesn't answer.
 
 The agent has two tools for the conversation it is in:
 
@@ -211,7 +221,7 @@ The agent has two tools for the conversation it is in:
   text, or with `text`, on their newest text that says those words.
 - `imessage.sticker` takes `path`, a PNG, JPEG, GIF, HEIC or WebP image in
   the agent's workspace (checked through links, like `imessage.send_file`),
-  and places it on the middle of the same text. Like `imessage.send_file`,
+  and places it on the same text. Like `imessage.send_file`,
   it works only with the agent's principals: under `admit: "anyone"`, a
   stranger gets tapbacks but no images.
 
@@ -246,69 +256,43 @@ This only happens over iMessage: Photon can't attach a reply to an SMS
 text. If Photon refuses a reply, the same text goes out as an ordinary
 one, and the person gets one copy.
 
-## Formatting, effects and link previews
+## Formatting
 
-Markdown bold (`**`, `__`), italics (`*`, `_`) and strikethrough (`~~`) go
-out as iMessage formatting over the plain words, and a heading goes out
-bold. Phones before iOS 18 show the words without it. Markers inside a
-code block stay as written.
-
-A text holding a link asks Messages to preview it. Building a preview
-fetches the page without anyone tapping the link, as when a person pastes
-one. Only what the agent writes is previewed: its answers and
-`message.send`. Approval texts and notes never are, so a link in a tool's
-input isn't fetched before anyone approves the call. Set
-`linkPreviews: false` to turn previews off for an agent.
-
-`imessage.effect` sends the agent's next text in the conversation it is
-answering with an effect:
-
-- `effect`, a bubble or screen effect: `slam`, `loud`, `gentle`,
-  `invisible` (invisible ink), `confetti`, `fireworks`, `balloons`,
-  `heart`, `lasers`, `celebration`, `sparkles`, `spotlight` or `echo`.
-- `textEffect`, an animation on words of the text (iOS 18 or later):
-  `big`, `small`, `shake`, `nod`, `explode`, `ripple`, `bloom` or `jitter`.
-  `words` picks which words; without it, or when the text doesn't say
-  them, the whole text moves.
-
-The effect goes on the first text the agent sends after the call, and on
-no other: words it wrote alongside the call already went out. An effect set
-in a turn that then says nothing is dropped. The tool works only while the
-agent is answering in an iMessage conversation and refuses anywhere else.
-It is `safe`, since it changes only how the agent's own next text there
-looks.
-
-When Photon refuses a text with formatting, an effect or a preview, the
-same text goes out again without them, under the same id, so the person
-gets one copy.
+Photon 2.0 sends iMessage text plain. Markdown bold, italics,
+strikethrough and headings are taken out, and the words go as they read.
+Markers inside a code block stay as written. There are no message effects
+and no link previews, so `imessage.effect` is gone and `linkPreviews` does
+nothing for now.
 
 ## Where it keeps state
 
-The plugin writes `<agentId>.json` in its state directory under the Stratus
-home. The file holds the read position for each of the agent's Photon
-lines. Each write goes to a temporary file that is renamed into place, and
-only you can read it. If the file can't be read, the agent stays off the
-line and the log names the file. Remove it to start reading from now on.
-Texts sent since it was last written won't be answered.
+The plugin writes `<agentId>.v2.json` in its state directory under the
+Stratus home. The file holds how far the agent has read its Photon project,
+and where each person last texted it. Each write goes to a temporary file
+that is renamed into place, and only you can read it. If the file can't be
+read, the agent stays off iMessage and the log names the file. Remove it to
+start reading from now on. Texts sent since it was last written won't be
+answered.
 
 ## Limits
 
-- A line added to the project while the daemon runs is picked up at the
-  next restart.
 - No group chats.
+- Photon's 2.0 iMessage page says tapbacks and message effects are on its
+  Stable platform only for now. Until Photon adds them to 2.0, a tapback
+  on the agent's texts may not reach it, and `imessage.tapback` may be
+  refused, which the tool says.
 - Photon can't send Apple's own sticker packs, Memoji or Genmoji. A
-  sticker the agent places is an image it has. Where on the text a sticker
-  lands (the middle, in Apple's coordinates) hasn't been checked on a
-  phone yet.
-- A file is read whole into memory before it is sent, up to 100 MB, the
-  most the Advanced iMessage SDK sends in one call. What Photon itself
-  takes per file hasn't been checked.
+  sticker the agent places is an image it has.
+- A file is read whole into memory before it is sent, up to 100 MB. What
+  Photon takes per file hasn't been checked.
+- A person counts as a principal only when Photon says the text came over
+  iMessage (`platform: imessage`). How Photon 2.0 marks a text that fell
+  back to SMS hasn't been checked.
 - After a restart the plugin no longer knows a text's earlier words, so an
   edit to a text from before it says only that an earlier text was edited.
-- Whether Photon sends formatting, effects and previews to an SMS or RCS
-  chat hasn't been checked. If it refuses them, the text goes out plain.
-- Photon's default quotas apply: 5,000 sent messages per server a day, and
-  50 new conversations per line a day.
-- If Photon refuses the stored read position, for example because the log
-  no longer reaches back that far, the plugin starts again from the head of
-  the log. It logs a warning that texts sent in between may go unanswered.
+- If Photon won't resume from the stored read position, for example
+  because it no longer keeps events that old, the agent stops reading and
+  the log says why. Remove the state file and restart to read from now on.
+- A project that has had no events at all when the agent first starts
+  can't be resumed from before its first event: a text sent to it while
+  the daemon is down, before any other, may go unanswered.

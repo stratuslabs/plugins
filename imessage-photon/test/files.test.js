@@ -10,13 +10,12 @@ import { createPlugin } from '../index.js';
 import { createPhotonAdapter } from '../lib/adapter.js';
 import { parsePhotonConfig } from '../lib/config.js';
 import { createSendFileTool, SEND_FILE_TOOL } from '../lib/send-file.js';
-import { createFakePhoton, fakeTokenFetch } from './fake-photon.js';
+import { createFakePhoton, PROJECT_ID, spaceOf } from './fake-photon.js';
 
-const PROJECT = '0b5c2a52-7a7e-4c1f-9b3e-2f1d6e8a9c10';
+const PROJECT = PROJECT_ID;
 const APPROVER = '+15551234821';
 const PRINCIPAL = 'ava@example.com';
 const STRANGER = '+15550009999';
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const pause = (ms = 15) => new Promise((resolve) => setTimeout(resolve, ms));
 const waitFor = async (check, ms = 3000) => {
@@ -90,10 +89,9 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
   const logs = [];
   const adapter = createPhotonAdapter({
     config: parsePhotonConfig(config, { withSecrets: ['ava'] }),
-    secrets: { ava: { projectId: PROJECT, projectSecret: 'shh-secret' } },
+    secrets: { ava: { projectId: PROJECT, apiKey: 'pho_sk_test' } },
     stateDirectory: path.join(dir, 'state'),
     connect: async () => photon.client,
-    fetch: fakeTokenFetch().fetch,
     log: (line) => logs.push(line),
     warn: (line) => logs.push(`WARN ${line}`),
     sendRetryMs: [1],
@@ -124,11 +122,12 @@ test('a file a tool made in the turn is uploaded and sent in the chat before the
   photon.receive({ from: APPROVER, text: 'make me a chart' });
   await waitFor(() => photon.sent.length === 2);
   assert.equal(photon.sent[0].fileName, 'chart.png');
-  assert.equal(photon.sent[0].chat, `any;-;${APPROVER}`);
+  assert.equal(photon.sent[0].chat, spaceOf(APPROVER));
   assert.deepEqual([...photon.sent[0].data], [0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
-  assert.match(photon.sent[0].clientMessageId, UUID);
+  // Keyed by the turn and the file's place in it, so a restart sends it once.
+  assert.match(photon.sent[0].key, /^imessage-photon:ava:pho_msg_1:file:\d+:0$/);
   assert.equal(photon.sent[1].text, 'Here it is.');
-  assert.notEqual(photon.sent[0].clientMessageId, photon.sent[1].clientMessageId);
+  assert.notEqual(photon.sent[0].key, photon.sent[1].key);
   assert.deepEqual(photon.uploads.map((entry) => entry.fileName), ['chart.png']);
 });
 
@@ -165,7 +164,7 @@ test('a turn that made a file and said nothing still sends the file', async (t) 
   const { photon, adapter } = await setup(t, { gateway: fakeGateway(() => ({ files: [chart] })) });
   photon.receive({ from: APPROVER, text: 'just the chart' });
   await waitFor(() => photon.sent.length === 1);
-  await waitFor(() => adapter.status().ava[0].cursor === 1);
+  await waitFor(() => adapter.status().ava[0].cursor === 2);
   assert.equal(photon.sent[0].fileName, 'chart.png');
 });
 
@@ -181,7 +180,7 @@ test('an upload Photon refuses is reported in the chat, and the answer still goe
   assert.equal(photon.sent[0].text, 'Here it is.');
   assert.match(photon.sent[1].text, /^I couldn't send chart\.png: Photon refused the upload: test/);
   assert.ok(logs.some((line) => line.startsWith('WARN imessage-photon: ava could not send chart.png: Photon refused the upload: test')));
-  await waitFor(() => adapter.status().ava[0].cursor === 1);
+  await waitFor(() => adapter.status().ava[0].cursor === 2);
   assert.deepEqual(adapter.status().ava[0].kept, []);
 });
 
@@ -214,16 +213,16 @@ test('a restart does not send the file twice: the replay reuses its id and Photo
   photon.receive({ from: APPROVER, text: 'make me a chart' });
   await waitFor(() => first.logs.some((line) => line.includes('could not send its answer')));
   assert.equal(files(photon).length, 1);
-  assert.deepEqual(first.adapter.status().ava[0].kept, [1]);
+  assert.deepEqual(first.adapter.status().ava[0].kept, [2]);
   await first.stop();
 
   photon.failSends(() => false);
   const second = await setup(t, { photon, gateway, directory: dir });
   await waitFor(() => texts(photon).length === 1);
-  await waitFor(() => second.adapter.status().ava[0].cursor === 1);
+  await waitFor(() => second.adapter.status().ava[0].cursor === 2);
   assert.equal(gateway.dispatched.length, 2, 'the second delivery found the finished turn');
   assert.equal(photon.attachmentSends.length, 2);
-  assert.equal(photon.attachmentSends[0].clientMessageId, photon.attachmentSends[1].clientMessageId);
+  assert.equal(photon.attachmentSends[0].key, photon.attachmentSends[1].key);
   assert.equal(files(photon).length, 1, 'Photon dropped the repeat');
   assert.deepEqual(texts(photon).map((entry) => entry.text), ['Here it is.']);
 });
@@ -279,10 +278,10 @@ test('imessage.send_file texts a workspace file to a principal from a turn that 
   writeFileSync(path.join(workspace, 'out', 'draft.png'), 'draft image');
   const result = await tool.execute({ path: 'out/draft.png', to: PRINCIPAL }, callSession(), { callId: 'toolu_1' });
   assert.equal(files(photon).length, 1);
-  assert.equal(photon.sent[0].chat, `any;-;${PRINCIPAL}`);
+  assert.equal(photon.sent[0].chat, spaceOf(PRINCIPAL));
   assert.equal(photon.sent[0].fileName, 'draft.png');
   assert.equal(String(photon.sent[0].data), 'draft image');
-  assert.match(photon.sent[0].clientMessageId, UUID);
+  assert.match(photon.sent[0].key, /^tool:vapi:ava:call-1:toolu_1:/);
   assert.equal(result.sent, true);
   assert.equal(result.name, 'draft.png');
   // The result names no file, or the channel the turn is on would send it again.
@@ -291,7 +290,7 @@ test('imessage.send_file texts a workspace file to a principal from a turn that 
   // The same call run again (a recovery after a restart) reuses the id.
   await tool.execute({ path: 'out/draft.png', to: PRINCIPAL }, callSession(), { callId: 'toolu_1' });
   assert.equal(photon.attachmentSends.length, 2);
-  assert.equal(photon.attachmentSends[0].clientMessageId, photon.attachmentSends[1].clientMessageId);
+  assert.equal(photon.attachmentSends[0].key, photon.attachmentSends[1].key);
   assert.equal(files(photon).length, 1);
 
   // A different call is a different send.
@@ -313,7 +312,7 @@ test('imessage.send_file takes a principal by name', async (t) => {
   const { tool, workspace, photon } = await toolSetup(t, { config: { approvers: [APPROVER], principals: [APPROVER, { name: 'Ava', handle: PRINCIPAL }] } });
   writeFileSync(path.join(workspace, 'out', 'draft.png'), 'draft image');
   await tool.execute({ path: 'out/draft.png', to: 'AVA' }, callSession(), { callId: 'toolu_1' });
-  assert.equal(photon.sent[0].chat, `any;-;${PRINCIPAL}`);
+  assert.equal(photon.sent[0].chat, spaceOf(PRINCIPAL));
   await assert.rejects(tool.execute({ path: 'out/draft.png', to: 'Bob' }, callSession(), { callId: 'toolu_2' }), /is not an iMessage handle or the name of someone ava can text/);
 });
 
@@ -349,7 +348,7 @@ test('imessage.send_file sends to the person the iMessage conversation is with w
   const { tool, workspace, photon } = await toolSetup(t);
   writeFileSync(path.join(workspace, 'out', 'draft.png'), 'draft image');
   await tool.execute({ path: 'out/draft.png' }, callSession({ metadata: { channel: 'imessage-photon', photonTo: PRINCIPAL } }), { callId: 'toolu_1' });
-  assert.equal(photon.sent[0].chat, `any;-;${PRINCIPAL}`);
+  assert.equal(photon.sent[0].chat, spaceOf(PRINCIPAL));
   // Two principals and a phone call: whom to send it to has to be said.
   await assert.rejects(tool.execute({ path: 'out/draft.png' }, callSession({ callId: 'toolu_2' }), { callId: 'toolu_2' }), /Say who to send it to/);
 });
@@ -358,16 +357,16 @@ test('imessage.send_file defaults to the only principal', async (t) => {
   const { tool, workspace, photon } = await toolSetup(t, { config: { approvers: [APPROVER] } });
   writeFileSync(path.join(workspace, 'out', 'draft.png'), 'draft image');
   await tool.execute({ path: 'out/draft.png' }, callSession(), { callId: 'toolu_1' });
-  assert.equal(photon.sent[0].chat, `any;-;${APPROVER}`);
+  assert.equal(photon.sent[0].chat, spaceOf(APPROVER));
 });
 
-test('the plugin registers imessage.send_file, imessage.tapback, imessage.sticker and imessage.effect as the manifest declares them', async (t) => {
+test('the plugin registers imessage.send_file, imessage.tapback and imessage.sticker as the manifest declares them', async (t) => {
   const dir = tempDir(t);
   const tools = [];
-  const plugin = createPlugin({ approvers: [APPROVER] }, { connect: async () => createFakePhoton().client, fetch: fakeTokenFetch().fetch });
+  const plugin = createPlugin({ approvers: [APPROVER] }, { connect: async () => createFakePhoton().client });
   await plugin.setup({
     channels: {
-      transportSecrets: async () => ({ ava: { projectId: PROJECT, projectSecret: 's' } }),
+      transportSecrets: async () => ({ ava: { projectId: PROJECT, apiKey: 'pho_sk_test' } }),
       register: () => {},
     },
     tools: { register: (tool) => tools.push(tool) },
@@ -379,7 +378,6 @@ test('the plugin registers imessage.send_file, imessage.tapback, imessage.sticke
     { name: SEND_FILE_TOOL, risk: 'safe' },
     { name: 'imessage.tapback', risk: 'safe' },
     { name: 'imessage.sticker', risk: 'safe' },
-    { name: 'imessage.effect', risk: 'safe' },
   ]);
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.deepEqual(manifest.stratus.contributes.tools, registered);

@@ -6,10 +6,9 @@ import { test } from 'node:test';
 
 import { createPhotonAdapter } from '../lib/adapter.js';
 import { parsePhotonConfig } from '../lib/config.js';
-import { messageOf } from '../lib/intake.js';
-import { createFakePhoton, fakeTokenFetch, pngBytes } from './fake-photon.js';
+import { createFakePhoton, pngBytes, PROJECT_ID, spaceOf } from './fake-photon.js';
 
-const PROJECT = '0b5c2a52-7a7e-4c1f-9b3e-2f1d6e8a9c10';
+const PROJECT = PROJECT_ID;
 const APPROVER = '+15551234821';
 const PRINCIPAL = 'ava@example.com';
 const OTHER = 'bea@example.com';
@@ -67,10 +66,9 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
   const logs = [];
   const adapter = createPhotonAdapter({
     config: parsePhotonConfig(config, { withSecrets: ['ava'] }),
-    secrets: { ava: { projectId: PROJECT, projectSecret: 'shh-secret' } },
+    secrets: { ava: { projectId: PROJECT, apiKey: 'pho_sk_test' } },
     stateDirectory: path.join(dir, 'state'),
     connect: async () => photon.client,
-    fetch: fakeTokenFetch().fetch,
     log: (line) => logs.push(line),
     warn: (line) => logs.push(`WARN ${line}`),
     sendRetryMs: [1],
@@ -83,7 +81,7 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
   return { adapter, photon, gateway, logs };
 };
 
-const chatOf = (handle) => `any;-;${handle}`;
+const chatOf = (handle) => spaceOf(handle);
 
 const settledAll = async (adapter, photon) => {
   const head = photon.events.at(-1)?.sequence ?? 0;
@@ -92,22 +90,6 @@ const settledAll = async (adapter, photon) => {
 
 // Inbound: a reply to a particular text says which.
 
-test('messageOf: an inline reply names the text it answers, by either of Photon\'s fields, and never itself', () => {
-  const base = {
-    type: 'message.received',
-    sequence: 4,
-    chatGuid: 'any;-;+15551234821',
-    occurredAt: new Date(1000),
-    message: { guid: 'g', chatGuids: ['any;-;+15551234821'], isFromMe: false, content: { text: 'yes', attachments: [] }, sender: { address: '+15551234821', service: 'iMessage' }, dateCreated: new Date(1000) },
-  };
-  assert.equal(messageOf(base, 'l').replyTo, undefined);
-  assert.equal(messageOf({ ...base, message: { ...base.message, replyTargetGuid: 'older' } }, 'l').replyTo, 'older');
-  assert.equal(messageOf({ ...base, message: { ...base.message, threadOriginatorGuid: 'first' } }, 'l').replyTo, 'first');
-  assert.equal(messageOf({ ...base, message: { ...base.message, replyTargetGuid: 'older', threadOriginatorGuid: 'first' } }, 'l').replyTo, 'older');
-  assert.equal(messageOf({ ...base, message: { ...base.message, replyTargetGuid: 'g' } }, 'l').replyTo, undefined);
-  assert.equal(messageOf({ ...base, message: { ...base.message, replyTargetGuid: '' } }, 'l').replyTo, undefined);
-});
-
 test('a reply to one of the agent\'s texts reaches the agent with that text quoted ahead of the words', async (t) => {
   const { photon, gateway } = await setup(t);
   const mine = photon.mine({ chat: chatOf(PRINCIPAL), text: 'Want me to book the 7pm table?' });
@@ -115,18 +97,6 @@ test('a reply to one of the agent\'s texts reaches the agent with that text quot
   await waitFor(() => gateway.dispatched.length === 1);
   assert.equal(gateway.dispatched[0].userMessage, '[Replying to your text: "Want me to book the 7pm table?"]\nyes');
   assert.equal(gateway.dispatched[0].replyOptional, undefined);
-});
-
-test('a reply that Photon marks only by its thread works the same, and a long text is quoted short', async (t) => {
-  const { photon, gateway } = await setup(t);
-  const long = `${'word '.repeat(80)}end`;
-  const mine = photon.mine({ chat: chatOf(PRINCIPAL), text: long });
-  photon.receive({ from: PRINCIPAL, text: 'this one', threadOriginator: mine });
-  await waitFor(() => gateway.dispatched.length === 1);
-  const message = gateway.dispatched[0].userMessage;
-  assert.match(message, /^\[Replying to your text: "word word/);
-  assert.match(message, /…"\]\nthis one$/);
-  assert.ok(message.length < 260, `quoted in full: ${message.length}`);
 });
 
 test('a reply to their own earlier text says so', async (t) => {
@@ -209,7 +179,7 @@ const heldGateway = (answers, options) => {
 test('an answer to a text that a newer one came in behind goes out as a reply to it, its first bubble only', async (t) => {
   const { gateway, release } = heldGateway((input) => (input.userMessage === 'is the venue booked?' ? 'Yes, for 7.\n\nI sent the confirmation to your email.' : 'Noted.'));
   const { adapter, photon } = await setup(t, { gateway });
-  const first = photon.receive({ from: PRINCIPAL, text: 'is the venue booked?' }).message.guid;
+  const first = photon.receive({ from: PRINCIPAL, text: 'is the venue booked?' }).object.id;
   await waitFor(() => gateway.dispatched.length === 1);
   photon.receive({ from: PRINCIPAL, text: 'also bring the slides' });
   await pause(30);
@@ -309,7 +279,7 @@ test('words said before a tool, while a newer text waits, go out as a reply to t
   });
   photon = createFakePhoton();
   const { adapter } = await setup(t, { gateway, photon });
-  const first = photon.receive({ from: PRINCIPAL, text: 'what is the weather in Denver?' }).message.guid;
+  const first = photon.receive({ from: PRINCIPAL, text: 'what is the weather in Denver?' }).object.id;
   await waitFor(() => gateway.dispatched.length === 1);
   photon.receive({ from: PRINCIPAL, text: 'thanks in advance' });
   await waitFor(() => photon.sent.length === 1);
@@ -365,7 +335,7 @@ test('texts that queued behind a turn and were answered together go out unattach
     return turn;
   };
   const { adapter, photon } = await setup(t, { gateway });
-  const first = photon.receive({ from: PRINCIPAL, text: 'book dinner for friday' }).message.guid;
+  const first = photon.receive({ from: PRINCIPAL, text: 'book dinner for friday' }).object.id;
   await waitFor(() => gateway.dispatched.length === 1);
   photon.receive({ from: PRINCIPAL, text: 'and a cab there' });
   photon.receive({ from: PRINCIPAL, text: 'and back' });
@@ -425,7 +395,7 @@ test('words said after a tool step go out unattached, since the newer text may h
 
 test('a reply that Photon refuses goes out as an ordinary text instead, once', async (t) => {
   const photon = createFakePhoton();
-  photon.failSends((chat, text, options) => options.replyTo !== undefined);
+  photon.failSends((chat, text, options) => (options.replyTo !== undefined ? 'refuse' : false));
   const { gateway, release } = heldGateway((input) => (input.userMessage === 'first' ? 'Answer to first.' : 'Answer to second.'));
   const { adapter, logs } = await setup(t, { gateway, photon });
   photon.receive({ from: PRINCIPAL, text: 'first' });
@@ -445,9 +415,9 @@ test('a reply that Photon refuses goes out as an ordinary text instead, once', a
 test('a text over SMS is never answered as a reply: Photon can\'t thread one', async (t) => {
   const { gateway, release } = heldGateway((input) => (input.userMessage === 'first' ? 'Answer to first.' : 'Answer to second.'));
   const { adapter, photon } = await setup(t, { gateway, config: { ...CONFIG, admit: 'anyone' } });
-  photon.receive({ from: '+15550007777', service: 'SMS', text: 'first' });
+  photon.receive({ from: '+15550007777', service: 'sms', text: 'first' });
   await waitFor(() => gateway.dispatched.length === 1);
-  photon.receive({ from: '+15550007777', service: 'SMS', text: 'second' });
+  photon.receive({ from: '+15550007777', service: 'sms', text: 'second' });
   await pause(30);
   release();
   await settledAll(adapter, photon);

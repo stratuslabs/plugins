@@ -1,6 +1,5 @@
-import { CHANNEL, createPhotonAdapter } from './lib/adapter.js';
+import { CHANNEL, createPhotonAdapter, STORE_2_0 } from './lib/adapter.js';
 import { parsePhotonConfig } from './lib/config.js';
-import { createEffectTool, EFFECT_TOOL } from './lib/effects.js';
 import { createSendFileTool, SEND_FILE_TOOL } from './lib/send-file.js';
 import { createStickerTool, createTapbackTool, STICKER_TOOL, TAPBACK_TOOL } from './lib/tapbacks.js';
 
@@ -13,16 +12,15 @@ import { createStickerTool, createTapbackTool, STICKER_TOOL, TAPBACK_TOOL } from
  * texts a file from the agent's workspace to one of its principals, from
  * any conversation, and `imessage.tapback` and `imessage.sticker`
  * (lib/tapbacks.js), which put a tapback or an image on a text of the
- * person an iMessage conversation is with, and `imessage.effect`
- * (lib/effects.js), which sends the agent's next text there with an effect.
+ * person an iMessage conversation is with.
  *
- * Each agent has its own Photon project, stored as the channel's transport
- * secrets: `stratus channel set imessage-photon --agent <id> projectId
- * projectSecret`. The config (lib/config.js) says who it answers and who
+ * Each agent has its own Photon 2.0 project, stored as the channel's
+ * transport secrets: `stratus channel set imessage-photon --agent <id>
+ * projectId apiKey`. The config (lib/config.js) says who it answers and who
  * approves its gated calls.
  *
- * `options.connect` replaces the connection to a Photon line, `fetch` the
- * token request, and the `*RetryMs` lists shorten waits. All for tests.
+ * `options.connect` replaces the Photon client (lib/photon.js), `fetch` its
+ * HTTP, and the `*RetryMs` lists shorten waits. All for tests.
  */
 export const createPlugin = (config = {}, options = {}) => ({
   name: CHANNEL,
@@ -34,7 +32,7 @@ export const createPlugin = (config = {}, options = {}) => ({
       throw new Error('This host gives plugins no state directory, so @stratusagent/plugin-imessage-photon has nowhere to keep how far it has read each line.');
     }
     const secrets = await context.channels.transportSecrets(CHANNEL);
-    const withSecrets = Object.keys(secrets).filter((agentId) => typeof secrets[agentId]?.projectId === 'string' && typeof secrets[agentId]?.projectSecret === 'string');
+    const withSecrets = Object.keys(secrets).filter((agentId) => typeof secrets[agentId]?.projectId === 'string' && typeof secrets[agentId]?.apiKey === 'string');
     const parsed = parsePhotonConfig(config, { withSecrets });
     const log = context.log ?? (() => {});
     const warn = context.warn ?? log;
@@ -42,7 +40,9 @@ export const createPlugin = (config = {}, options = {}) => ({
       warn(`imessage-photon: ${agentId} is not on iMessage: ${reason}.`);
     }
     for (const agentId of parsed.unbound) {
-      warn(`imessage-photon: ${agentId} is configured but has no Photon project stored. Store one with \`stratus channel set imessage-photon --agent ${agentId} projectId projectSecret\`.`);
+      warn(typeof secrets[agentId]?.projectSecret === 'string'
+        ? `imessage-photon: ${agentId} is not on iMessage: ${STORE_2_0.replace('<id>', agentId)}`
+        : `imessage-photon: ${agentId} is configured but has no Photon project stored. Store one with \`stratus channel set imessage-photon --agent ${agentId} projectId apiKey\`.`);
     }
     const adapter = createPhotonAdapter({
       config: parsed,
@@ -62,9 +62,8 @@ export const createPlugin = (config = {}, options = {}) => ({
       context.tools.register(createSendFileTool({ getAdapter: () => adapter, workspaces: context.workspaces }));
       context.tools.register(createTapbackTool({ getAdapter: () => adapter }));
       context.tools.register(createStickerTool({ getAdapter: () => adapter, workspaces: context.workspaces }));
-      context.tools.register(createEffectTool({ getAdapter: () => adapter }));
     } else {
-      warn(`imessage-photon: this host hands plugins no tool registry (PluginContext.tools), so ${SEND_FILE_TOOL}, ${TAPBACK_TOOL}, ${STICKER_TOOL} and ${EFFECT_TOOL} aren't offered.`);
+      warn(`imessage-photon: this host hands plugins no tool registry (PluginContext.tools), so ${SEND_FILE_TOOL}, ${TAPBACK_TOOL} and ${STICKER_TOOL} aren't offered.`);
     }
   },
 });

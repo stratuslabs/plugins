@@ -271,6 +271,24 @@ test('a send Photon took but never confirmed is sent again after the restart und
   assert.deepEqual(photon.sent.map((entry) => entry.text), ['echo: hello']);
 });
 
+test('a text Photon already took under its key, attached another way, counts as sent', async (t) => {
+  const { photon, adapter, logs } = await setup(t);
+  photon.failSends(() => 'reused');
+  photon.receive({ from: APPROVER, text: 'hello' });
+  await waitFor(() => adapter.status().ava[0].cursor === 2);
+  assert.deepEqual(adapter.status().ava[0].kept, []);
+  assert.ok(!logs.some((line) => line.includes('could not send')), logs.join('\n'));
+});
+
+test('a send Photon turns down for good is not retried, and the answer is kept for the next start', async (t) => {
+  const { photon, adapter, logs } = await setup(t);
+  photon.failSends(() => 'refuse');
+  photon.receive({ from: APPROVER, text: 'hello' });
+  await waitFor(() => adapter.status().ava[0].kept.length === 1);
+  assert.ok(logs.some((line) => line.includes('could not send its answer; it will be sent after the next start: Photon: 422 INVALID_CONTENT')));
+  assert.ok(!logs.some((line) => line.includes('retrying')), logs.join('\n'));
+});
+
 test('a text Photon delivers twice is answered once', async (t) => {
   const { photon, gateway } = await setup(t);
   const event = photon.receive({ from: APPROVER, text: 'just as you came back' });

@@ -235,6 +235,10 @@ export const createFakePhoton = ({ history = 1 } = {}) => {
       if (failure === true) {
         throw new Error('Photon could not send: test');
       }
+      if (failure === 'reused') {
+        // Photon has this key from a send with another body: that one went out.
+        throw Object.assign(new Error('Photon: 422 IDEMPOTENCY_KEY_REUSED'), { status: 422, code: 'IDEMPOTENCY_KEY_REUSED' });
+      }
       if (failure === 'refuse') {
         // Turned down for good, as Photon answers a request it won't take.
         throw Object.assign(new Error('Photon: 422 INVALID_CONTENT'), { status: 422, code: 'INVALID_CONTENT' });

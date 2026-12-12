@@ -167,11 +167,12 @@ export const createFakePhoton = ({ history = 1 } = {}) => {
     };
     const delivery = { seq: sequence, event };
     log.push(delivery);
-    events.push(event);
+    const appended = { ...event, sequence, object };
+    events.push(appended);
     for (const stream of live) {
       stream.push(delivery);
     }
-    return { ...event, sequence, object };
+    return appended;
   };
 
   const keyed = (key) => {
@@ -232,7 +233,11 @@ export const createFakePhoton = ({ history = 1 } = {}) => {
       const text = content?.text;
       const failure = failSend(spaceId, text, { replyTo });
       if (failure === true) {
-        throw new Error('Photon refused the send: test');
+        throw new Error('Photon could not send: test');
+      }
+      if (failure === 'refuse') {
+        // Turned down for good, as Photon answers a request it won't take.
+        throw Object.assign(new Error('Photon: 422 INVALID_CONTENT'), { status: 422, code: 'INVALID_CONTENT' });
       }
       const repeat = keyed(key);
       if (!repeat) {
@@ -422,14 +427,14 @@ export const createFakePhoton = ({ history = 1 } = {}) => {
      * Photon sends one: a received message whose content is a `reaction`
      * or `sticker`, naming the message in `parentMessageId`.
      */
-    react({ from, on, reaction = { kind: 'love' }, sticker, chat, service = 'imessage' }) {
+    react({ from, on, reaction = { kind: 'love' }, sticker, chat, service = 'imessage', fromMe = false }) {
       messageCount += 1;
       const content = sticker
         ? { type: 'sticker', attachmentId: sticker.id }
         : reaction.kind === 'emoji'
           ? { type: 'reaction', kind: 'emoji', reaction: reaction.emoji }
           : { type: 'reaction', kind: 'native', reaction: reaction.kind };
-      const object = messageObject({ id: `pho_msg_${messageCount}`, from, space: chat ?? spaceOf(from), content, parent: on, platform: service });
+      const object = messageObject({ id: `pho_msg_${messageCount}`, from, mine: fromMe, space: chat ?? spaceOf(from), content, parent: on, platform: service });
       return append(object);
     },
     /**
@@ -437,7 +442,7 @@ export const createFakePhoton = ({ history = 1 } = {}) => {
      * `on`, as a received `message.update` / `message.delete`. An edit also
      * changes what `message` returns for it.
      */
-    change({ from, on, text, unsent = false, chat, service = 'imessage', at = Date.now() }) {
+    change({ from, on, text, unsent = false, chat, service = 'imessage', at = Date.now(), fromMe = false }) {
       messageCount += 1;
       const content = unsent ? { type: 'message.delete' } : { type: 'message.update', content: { type: 'text', format: 'plain', text } };
       const known = byId.get(on);
@@ -446,7 +451,7 @@ export const createFakePhoton = ({ history = 1 } = {}) => {
           ? { ...known, content: { type: 'text', format: 'plain', text: '' }, deletedAt: iso(at) }
           : { ...known, content: { type: 'text', format: 'plain', text } });
       }
-      const object = messageObject({ id: `pho_msg_${messageCount}`, from, space: chat ?? spaceOf(from), content, parent: on, at, platform: service });
+      const object = messageObject({ id: `pho_msg_${messageCount}`, from, mine: fromMe, space: chat ?? spaceOf(from), content, parent: on, at, platform: service });
       return append(object);
     },
     /** Any other event in the project, such as a space changing. */

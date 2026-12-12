@@ -395,7 +395,7 @@ test('words said after a tool step go out unattached, since the newer text may h
 
 test('a reply that Photon refuses goes out as an ordinary text instead, once', async (t) => {
   const photon = createFakePhoton();
-  photon.failSends((chat, text, options) => options.replyTo !== undefined);
+  photon.failSends((chat, text, options) => (options.replyTo !== undefined ? 'refuse' : false));
   const { gateway, release } = heldGateway((input) => (input.userMessage === 'first' ? 'Answer to first.' : 'Answer to second.'));
   const { adapter, logs } = await setup(t, { gateway, photon });
   photon.receive({ from: PRINCIPAL, text: 'first' });

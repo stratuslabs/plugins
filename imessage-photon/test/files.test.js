@@ -16,7 +16,6 @@ const PROJECT = PROJECT_ID;
 const APPROVER = '+15551234821';
 const PRINCIPAL = 'ava@example.com';
 const STRANGER = '+15550009999';
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const pause = (ms = 15) => new Promise((resolve) => setTimeout(resolve, ms));
 const waitFor = async (check, ms = 3000) => {
@@ -125,7 +124,8 @@ test('a file a tool made in the turn is uploaded and sent in the chat before the
   assert.equal(photon.sent[0].fileName, 'chart.png');
   assert.equal(photon.sent[0].chat, spaceOf(APPROVER));
   assert.deepEqual([...photon.sent[0].data], [0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
-  assert.match(photon.sent[0].key, UUID);
+  // Keyed by the turn and the file's place in it, so a restart sends it once.
+  assert.match(photon.sent[0].key, /^imessage-photon:ava:pho_msg_1:file:\d+:0$/);
   assert.equal(photon.sent[1].text, 'Here it is.');
   assert.notEqual(photon.sent[0].key, photon.sent[1].key);
   assert.deepEqual(photon.uploads.map((entry) => entry.fileName), ['chart.png']);
@@ -281,7 +281,7 @@ test('imessage.send_file texts a workspace file to a principal from a turn that 
   assert.equal(photon.sent[0].chat, spaceOf(PRINCIPAL));
   assert.equal(photon.sent[0].fileName, 'draft.png');
   assert.equal(String(photon.sent[0].data), 'draft image');
-  assert.match(photon.sent[0].key, UUID);
+  assert.match(photon.sent[0].key, /^tool:vapi:ava:call-1:toolu_1:/);
   assert.equal(result.sent, true);
   assert.equal(result.name, 'draft.png');
   // The result names no file, or the channel the turn is on would send it again.
@@ -360,7 +360,7 @@ test('imessage.send_file defaults to the only principal', async (t) => {
   assert.equal(photon.sent[0].chat, spaceOf(APPROVER));
 });
 
-test('the plugin registers imessage.send_file, imessage.tapback, imessage.sticker and imessage.effect as the manifest declares them', async (t) => {
+test('the plugin registers imessage.send_file, imessage.tapback and imessage.sticker as the manifest declares them', async (t) => {
   const dir = tempDir(t);
   const tools = [];
   const plugin = createPlugin({ approvers: [APPROVER] }, { connect: async () => createFakePhoton().client });
@@ -378,7 +378,6 @@ test('the plugin registers imessage.send_file, imessage.tapback, imessage.sticke
     { name: SEND_FILE_TOOL, risk: 'safe' },
     { name: 'imessage.tapback', risk: 'safe' },
     { name: 'imessage.sticker', risk: 'safe' },
-    { name: 'imessage.effect', risk: 'safe' },
   ]);
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.deepEqual(manifest.stratus.contributes.tools, registered);

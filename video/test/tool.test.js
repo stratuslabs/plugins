@@ -228,20 +228,48 @@ test('a frame the host turns away is reported, and the rest are still shown', as
   assert.match(output.notShown[0].reason, /at most 20971520 bytes/);
 });
 
-test('cancelling the turn stops ffmpeg', async () => {
-  const { tool, workspace } = setUp();
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const until = async (check) => {
+  for (let tries = 0; tries < 200; tries += 1) {
+    const value = check();
+    if (value) {
+      return value;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error('gave up waiting');
+};
+
+test('cancelling the turn kills the ffmpeg that is running', async () => {
+  const { fakes, tool, workspace } = setUp();
   writeVideo(path.join(workspace(), 'slow.mp4'), { duration: 30, sleep: 30 });
   const controller = new AbortController();
+  const pending = call(tool, { path: 'slow.mp4' }, ava, { signal: controller.signal });
+  const pid = await until(fakes.sleeping);
+  assert.ok(alive(pid), 'the scene pass is running');
   const started = Date.now();
-  setTimeout(() => controller.abort(new Error('The turn was cancelled.')), 300);
-  await assert.rejects(call(tool, { path: 'slow.mp4' }, ava, { signal: controller.signal }), /The turn was cancelled/);
-  assert.ok(Date.now() - started < 5000, 'it stopped promptly');
+  controller.abort(new Error('The turn was cancelled.'));
+  await assert.rejects(pending, /The turn was cancelled/);
+  assert.ok(Date.now() - started < 3000, 'it stopped promptly');
+  await until(() => !alive(pid));
 });
 
-test('a call over its time limit stops ffmpeg and says so', async () => {
-  const { tool, workspace } = setUp({ timeoutSeconds: 1 });
+test('a call over its time limit kills ffmpeg and says so', async () => {
+  const { fakes, tool, workspace } = setUp({ timeoutSeconds: 4 });
   writeVideo(path.join(workspace(), 'slow.mp4'), { duration: 30, sleep: 30 });
   const started = Date.now();
-  await assert.rejects(call(tool, { path: 'slow.mp4' }), /time limit for this call ran out/);
-  assert.ok(Date.now() - started < 5000);
+  const pending = call(tool, { path: 'slow.mp4' });
+  pending.catch(() => {});
+  const pid = await until(fakes.sleeping);
+  await assert.rejects(pending, /time limit for this call ran out/);
+  assert.ok(Date.now() - started < 8000);
+  await until(() => !alive(pid));
 });

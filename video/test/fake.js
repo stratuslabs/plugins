@@ -51,7 +51,10 @@ const finish = () => {
   }
   process.exit(2);
 };
-if (spec.sleep && args.includes('null')) setTimeout(finish, spec.sleep * 1000);
+if (spec.sleep && args.includes('null')) {
+  fs.writeFileSync(${JSON.stringify(log)} + '.sleeping', String(process.pid));
+  setTimeout(finish, spec.sleep * 1000);
+}
 else finish();
 `;
 
@@ -68,6 +71,14 @@ export const makeFakes = () => {
     ffmpegPath: path.join(dir, 'ffmpeg'),
     ffprobePath: path.join(dir, 'ffprobe'),
     runs: () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)),
+    /** The pid of a scan that is sleeping (`sleep` in the spec), once it has started. */
+    sleeping: () => {
+      try {
+        return Number(readFileSync(`${log}.sleeping`, 'utf8'));
+      } catch {
+        return undefined;
+      }
+    },
   };
 };
 

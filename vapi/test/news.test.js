@@ -102,6 +102,16 @@ test('a result that lands in a pause is said through the control URL once the li
   assert.ok(logs.some((entry) => entry === `vapi: call ${CALL_ID} to blair: said 2 sentences the caller didn't ask for, after a pause.`), logs.join('\n'));
 });
 
+test('the caller can talk over a result said after a pause', async () => {
+  const line = await start({ pauseMs: 20 });
+  const { gateway, fetch } = line;
+  await callerTurn(line, greeted(user('Run the audit.')), 'Started.');
+  await taskResult(gateway, 'The audit is done.');
+  await until(() => controlSays(fetch).length === 1, 'the say after the pause');
+  const [say] = fetch.calls.filter((call) => call.url === CONTROL_URL).map((call) => JSON.parse(call.init.body));
+  assert.deepEqual(say, { type: 'say', content: 'The audit is done.', interruptionsEnabled: true });
+});
+
 test('the pause counts from when the agent\'s last words are done being spoken, not from when they were sent', async () => {
   const line = await start({ pauseMs: 50, speakingMs: (text) => (text === 'This answer takes a while to say.' ? 200 : 0) });
   const { gateway, fetch } = line;

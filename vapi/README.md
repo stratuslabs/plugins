@@ -50,14 +50,16 @@ soul, memory and tools.
   something, there's no filler.
 - After `handOffAfterSeconds` without a word from the agent, the caller
   hears that it's still working, and the turn goes on. What it says after
-  that is spoken through the call's control URL when it ends.
+  that is spoken through the call's control URL when it ends, and the
+  caller can talk over it as over any other answer.
 - When a background task the agent started on the call finishes, its
   result reaches the agent as a turn of its own, and what the agent says
   then never cuts in. It isn't said while the caller is talking or the
   agent still is, and it waits for a pause: about 3 seconds after the
   agent's last words would have been spoken, or 15 when those words asked
   the caller something. Then it goes out through the control URL, results
-  that landed meanwhile in the same breath. If the caller speaks first, it
+  that landed meanwhile in the same breath, and the caller can talk over
+  it. If the caller speaks first, it
   isn't said: the agent is told they haven't heard it, answers them first,
   and adds the update in a sentence if it still matters.
 - With a [voice layer](#a-voice-layer-for-the-wait), the filler and the

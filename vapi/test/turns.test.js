@@ -369,6 +369,7 @@ test('a slow turn gets a filler, then hands off; what it says after that is spok
   assert.equal(say.type, 'say');
   assert.equal(say.content, 'All three are green.');
   assert.notEqual(say.endCallAfterSpoken, true);
+  assert.equal(say.interruptionsEnabled, true, 'the caller can talk over it, as over a streamed answer');
   assert.equal(say.authorization, `Bearer ${SECRETS.publicKey}`);
 });
 

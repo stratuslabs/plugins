@@ -13,7 +13,7 @@ import path from 'node:path';
 import { protectedPathGuard, resolvePluginAgentConfig } from '@stratusagent/plugins';
 import { canonicalRoots, openContained, resolveWithinRoots } from '@stratusagent/tool-fs';
 
-import { frameAt, probe, scan } from './lib/ffmpeg.js';
+import { frameAt, probe, scan, SCAN_FPS } from './lib/ffmpeg.js';
 import { formatTime, pickFrames } from './lib/pick.js';
 import { SNIFF_BYTES, sniffContainer } from './lib/sniff.js';
 
@@ -134,7 +134,18 @@ export const createVideoReadTool = (config = {}, { workspaces, protectedPaths } 
     const stop = to !== undefined && info.duration !== undefined ? Math.min(to, info.duration) : to;
     const scanned = await withOpen(resolved, (handle) =>
       scan({ ...runs, fd: handle.fd, start, ...(stop !== undefined ? { length: stop - start } : {}) }));
-    const end = stop ?? info.duration ?? scanned.lastTime ?? start;
+    if (scanned.lastTime === undefined) {
+      const until = stop ?? info.duration;
+      throw new Error(
+        `${requested} has no video frames ${until !== undefined ? `between ${formatTime(start)} and ${formatTime(until)}` : `after ${formatTime(start)}`}`
+        + (info.duration !== undefined && from !== undefined ? `; its video may end before the file's ${formatTime(info.duration)}.` : '.'),
+      );
+    }
+    // Where the video really ends: the scene pass saw its last frame. A
+    // header can say more (a longer audio track, an overstated length), and
+    // frames picked past the real end would all come back empty.
+    const videoEnd = scanned.lastTime + 1 / SCAN_FPS;
+    const end = Math.min(stop ?? info.duration ?? videoEnd, videoEnd);
     const picked = pickFrames({ start, end, scenes: scanned.scenes, max: MAX_FRAMES });
 
     const frames = [];
@@ -165,7 +176,11 @@ export const createVideoReadTool = (config = {}, { workspaces, protectedPaths } 
 
     return {
       path: path.relative(resolved.root, resolved.path) || path.basename(resolved.path),
-      ...(info.duration !== undefined ? { length: formatTime(info.duration) } : {}),
+      // The video's own length when the whole of it was scanned; the
+      // header's when only a stretch was.
+      ...(from === undefined && to === undefined
+        ? { length: formatTime(info.duration !== undefined ? Math.min(info.duration, videoEnd) : videoEnd) }
+        : info.duration !== undefined ? { length: formatTime(info.duration) } : {}),
       ...(from !== undefined || to !== undefined ? { stretch: { from: formatTime(start), to: formatTime(end) } } : {}),
       ...(info.width !== undefined ? { size: `${info.width}×${info.height}` } : {}),
       frames,

@@ -190,7 +190,7 @@ test('a video whose header gives no length is measured by the scene pass', async
   const { tool, workspace } = setUp();
   writeVideo(path.join(workspace(), 'recorded.webm'), { decoded: 8 }, { container: 'webm' });
   const { output } = await call(tool, { path: 'recorded.webm' });
-  assert.equal(output.length, undefined);
+  assert.equal(output.length, '0:08.0', 'its length is what the scan saw');
   assert.ok(output.frames.at(-1).seconds > 7, `last frame near the 8 s end: ${output.frames.at(-1).seconds}`);
 });
 
@@ -200,6 +200,21 @@ test('a header that overstates the length still ends on the real last frame', as
   const { output } = await call(tool, { path: 'short.mp4' });
   assert.equal(output.notShown, undefined);
   assert.ok(output.frames.at(-1).seconds < 9.5);
+});
+
+test('a video track shorter than the file (longer audio) gets its frames from the video, not past its end', async () => {
+  const { tool, workspace } = setUp();
+  writeVideo(path.join(workspace(), 'talk.mp4'), { duration: 60, decoded: 5, audio: true });
+  const { output, images } = await call(tool, { path: 'talk.mp4' });
+  assert.equal(output.notShown, undefined, JSON.stringify(output.notShown));
+  assert.ok(output.frames.length >= 6, JSON.stringify(output.frames));
+  assert.ok(output.frames.every((frame) => frame.seconds < 5), JSON.stringify(output.frames));
+  assert.ok(output.frames.at(-1).seconds > 4, 'the last video frame is shown');
+  assert.equal(output.length, '0:05.0', 'the length is the video\'s');
+  assert.equal(images.length, output.frames.length);
+
+  // A stretch past the end of the video track says so plainly.
+  await assert.rejects(call(tool, { path: 'talk.mp4', from: 20, to: 30 }), /no video frames between 0:20.0 and 0:30.0/);
 });
 
 test('ffmpeg\'s own error reaches the agent', async () => {

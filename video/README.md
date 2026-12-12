@@ -49,9 +49,10 @@ tools: [video.read, fs.read]
 
 ## Which files it reads
 
-By default, files in the agent's own workspace. That's where Slack saves a
-video someone tags the agent with (`attachments/slack/…`), so the agent can
-pass that path straight to `video.read`.
+By default, files in the agent's own workspace. A Stratus that saves Slack
+videos (newer than 0.15.5) puts one someone tags the agent with there, under
+`attachments/slack/`, and tells the agent the path, so it can pass that path
+straight to `video.read`.
 
 To let it read somewhere else, set `roots`, the same way as tool-fs's.
 `roots` replaces the workspace, so include the workspace if you still want

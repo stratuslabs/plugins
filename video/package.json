@@ -11,6 +11,9 @@
   "scripts": {
     "test": "node --test test/*.test.js"
   },
+  "devDependencies": {
+    "@stratusagent/core": "^0.15.0"
+  },
   "dependencies": {
     "@stratusagent/plugins": "^0.15.0",
     "@stratusagent/tool-fs": "^0.15.0"

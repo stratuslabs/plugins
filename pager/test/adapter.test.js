@@ -1015,3 +1015,17 @@ test('a device that reconnects while the agent thinks is told again what it is d
   await second.next('reply');
   await second.close();
 });
+
+test('a core without the feed (before 0.15.5) sends no words: tool calls alone tell the device nothing, as before', async (t) => {
+  const pager = await startPager({ config: { handOffAfterSeconds: 0 } });
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  const turn = await heldTurn(pager, device);
+  pager.gateway.emit({ type: 'tool.called', sessionId: turn.sessionId, agentId: 'blair', call: { id: 'call-1', toolName: 'memory.recall', input: { query: 'x' } } });
+  await settle();
+  assert.equal(device.of('activity').length, 0);
+  turn.release();
+  await device.next('reply');
+  await device.close();
+});

@@ -76,11 +76,12 @@ A device that reconnects during a turn may send that turn's `listen.start`
 again, with the same `turnId`. That is not a new press, and the audio after
 it is ignored: the turn carries on, and its remaining frames come on the new
 connection. While the agent is thinking, the device gets `state: thinking`
-again at once, or `state: idle` if the turn was already handed off (its
-answer then comes as an `alert`). Speech that began on the old connection
-doesn't continue on the new one: the device gets the `reply` again as text,
-then `state: idle`. If speech is cut off while the device has no connection
-at all, the reply is kept as an `alert` for its next `welcome`.
+again at once, then the last `activity` it was sent, or `state: idle` if the
+turn was already handed off (its answer then comes as an `alert`). Speech
+that began on the old connection doesn't continue on the new one: the device
+gets the `reply` again as text, then `state: idle`. If speech is cut off
+while the device has no connection at all, the reply is kept as an `alert`
+for its next `welcome`.
 
 The device caps an utterance at 30 s. The plugin also stops taking audio for
 a turn at 30 s (960 000 bytes) and treats that as `listen.stop`. A recording
@@ -113,6 +114,7 @@ the way.
 | `roster` | `agents: [Agent]` | The roster changed (a soul edited or removed). Sent after a roster reload. |
 | `transcript` | `turnId`, `text` | What speech-to-text heard, at most 140 characters. Sent before dispatching, so the device can show "You: ...". An empty transcript gets `error` `nothing_heard` and no dispatch. |
 | `state` | `turnId`, `agentId`, `state: "thinking" \| "speaking" \| "idle"` | Progress. A turn always ends with `idle` or an `error`. |
+| `activity` | `turnId`, `agentId`, `activity` | What the agent is doing while the turn is `thinking`, in a few plain words such as `checking notes` or `searching the web`, at most 40 characters. Sent only when the words change: for the turn's own work, and for a background task the turn started. None comes after the turn's `reply` or once it has handed off. A device can show it under the thinking state, and one that doesn't ignores it. It needs Stratus 0.15.5 or later; with an older Stratus, none is sent. |
 | `reply` | `turnId`, `agentId`, `screen` | The reply's screen text, at most 140 characters (empty for a turn that answered with nothing). |
 | `speak.start` | `turnId`, `bytes?` | The reply's speech follows as binary frames of up to 16 000 bytes, sent with the first audio. `bytes` is the total, at most 1 920 000 (60 s), when it is known; streamed speech (ElevenLabs) leaves it out, and the device plays frames as they come until `speak.end`. |
 | `speak.end` | `turnId` | All speech for the turn has been sent. |
@@ -142,6 +144,7 @@ listen.start {turnId, agentId} ───────▶
 listen.stop {turnId} ─────────────────▶ stt ──▶ transcript {text}
                                         state thinking
                                         dispatch(session = (device, agent), idempotencyKey) ──▶
+◀── activity {activity}…                                         (what it is doing, as it changes)
                                                                                  reply text ◀──
 ◀── reply {screen}                      tts
 ◀── state speaking, speak.start {bytes}

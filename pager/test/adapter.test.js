@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { HAND_OFF_SCREEN, MAX_SPEECH_BYTES, MAX_UTTERANCE_BYTES, PAGER_NOTE, SPEECH_CHUNK_BYTES } from '../lib/adapter.js';
+import { ACTIVITY_LIMIT, HAND_OFF_SCREEN, MAX_SPEECH_BYTES, MAX_UTTERANCE_BYTES, PAGER_NOTE, SPEECH_CHUNK_BYTES } from '../lib/adapter.js';
 import { connectDevice, fakeGateway, fakeSpeech, newToken, sha, startPager, until } from './helpers.js';
 
 const TURN = 'turn-0001';
@@ -921,4 +921,133 @@ test('stop closes every device and the server', async () => {
   await pager.adapter.stop();
   await until(() => device.closed !== undefined, 'the device to be closed');
   await assert.rejects(connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']));
+});
+
+// The activity feed (Stratus 0.15.5+): while the agent thinks, the device is
+// told what it is doing in a few plain words, and only when that changes.
+
+/** A turn the test holds open: speak, wait for thinking, and return its session and a release. */
+const heldTurn = async (pager, device, { turnId = TURN, agentId = 'blair', reply = 'Done.' } = {}) => {
+  let release;
+  pager.gateway.reply = () => new Promise((resolve) => {
+    release = () => resolve(reply);
+  });
+  speak(device, { turnId, agentId });
+  await until(() => release !== undefined, 'the turn to start');
+  const thinking = await device.next('state');
+  assert.equal(thinking.state, 'thinking');
+  return { sessionId: pager.gateway.dispatches.at(-1).sessionId, release: () => release() };
+};
+const activity = (gateway, sessionId, words, extra = {}) => gateway.emit({ type: 'session.activity', sessionId, agentId: 'blair', activity: words, toolName: 'some.tool', ...extra });
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+test('while the agent thinks, the device is told what it is doing, once per change, as ASCII of at most 40 characters', async (t) => {
+  const pager = await startPager({ config: { handOffAfterSeconds: 0 } });
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  const turn = await heldTurn(pager, device);
+  activity(pager.gateway, turn.sessionId, 'checking notes');
+  assert.deepEqual(await device.next('activity'), { type: 'activity', turnId: TURN, agentId: 'blair', activity: 'checking notes' });
+  activity(pager.gateway, turn.sessionId, 'checking notes');
+  activity(pager.gateway, turn.sessionId, 'reading the café menu — a very long way past forty characters');
+  const second = await device.next('activity');
+  assert.equal(second.activity, 'reading the cafe menu - a very long...');
+  assert.ok(second.activity.length <= ACTIVITY_LIMIT && /^[\x20-\x7e]*$/.test(second.activity));
+  await settle();
+  assert.equal(device.of('activity').length, 2, 'the same words twice are said once');
+  turn.release();
+  await device.next('reply');
+  await until(() => device.frames.some((frame) => frame.type === 'state' && frame.state === 'idle'), 'idle');
+  activity(pager.gateway, turn.sessionId, 'making a note');
+  await settle();
+  assert.equal(device.of('activity').length, 2, 'nothing once the turn is over');
+  await device.close();
+});
+
+test('a background task the turn started is shown while the turn still thinks; an earlier task and another conversation are not', async (t) => {
+  const pager = await startPager({ config: { handOffAfterSeconds: 0 } });
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  const turn = await heldTurn(pager, device);
+  pager.gateway.emit({ type: 'task.started', sessionId: turn.sessionId, agentId: 'blair', taskId: 'task-1', workerSessionId: 'task:blair:task-1', workerAgentId: 'blair' });
+  activity(pager.gateway, turn.sessionId, 'running a command', { taskId: 'task-0' });
+  activity(pager.gateway, 'slack:blair:T1:C1:1.1', 'reading a file');
+  activity(pager.gateway, turn.sessionId, 'searching the web', { taskId: 'task-1' });
+  assert.equal((await device.next('activity')).activity, 'searching the web');
+  await settle();
+  assert.deepEqual(device.of('activity').map((frame) => frame.activity), ['searching the web']);
+  turn.release();
+  await device.next('reply');
+  await device.close();
+});
+
+test('a handed-off turn tells the device nothing more about what it is doing', async (t) => {
+  const pager = await startPager({ config: { handOffAfterSeconds: 0.2 } });
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  const turn = await heldTurn(pager, device);
+  assert.equal((await device.next('reply')).screen, HAND_OFF_SCREEN);
+  activity(pager.gateway, turn.sessionId, 'checking notes');
+  await settle();
+  assert.equal(device.of('activity').length, 0);
+  turn.release();
+  await device.next('alert');
+  await device.close();
+});
+
+test('a device that reconnects while the agent thinks is told again what it is doing', async (t) => {
+  const pager = await startPager({ config: { handOffAfterSeconds: 0 } });
+  t.after(() => pager.adapter.stop());
+  const first = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await first.next('welcome');
+  const turn = await heldTurn(pager, first);
+  activity(pager.gateway, turn.sessionId, 'checking notes');
+  await first.next('activity');
+  const second = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await second.next('welcome');
+  second.send({ type: 'listen.start', turnId: TURN, agentId: 'blair' });
+  assert.equal((await second.next('state')).state, 'thinking');
+  assert.deepEqual(await second.next('activity'), { type: 'activity', turnId: TURN, agentId: 'blair', activity: 'checking notes' });
+  turn.release();
+  await second.next('reply');
+  await second.close();
+});
+
+test('a core without the feed (before 0.15.5) sends no words: tool calls alone tell the device nothing, as before', async (t) => {
+  const pager = await startPager({ config: { handOffAfterSeconds: 0 } });
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  const turn = await heldTurn(pager, device);
+  pager.gateway.emit({ type: 'tool.called', sessionId: turn.sessionId, agentId: 'blair', call: { id: 'call-1', toolName: 'memory.recall', input: { query: 'x' } } });
+  await settle();
+  assert.equal(device.of('activity').length, 0);
+  turn.release();
+  await device.next('reply');
+  await device.close();
+});
+
+test('a new turn waiting behind one it handed off is not shown that one\'s work or tasks, only its own once it runs', async (t) => {
+  const pager = await startPager({ config: { handOffAfterSeconds: 0 } });
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  const first = await heldTurn(pager, device);
+  // A new push-to-talk hands the first turn off; the session still runs it.
+  const second = await heldTurn(pager, device, { turnId: 'turn-second-01' });
+  activity(pager.gateway, second.sessionId, 'checking notes');
+  pager.gateway.emit({ type: 'task.started', sessionId: second.sessionId, agentId: 'blair', taskId: 'task-old', workerSessionId: 'task:blair:task-old', workerAgentId: 'blair' });
+  activity(pager.gateway, second.sessionId, 'searching the web', { taskId: 'task-old' });
+  await settle();
+  assert.equal(device.of('activity').length, 0, 'the handed-off turn\'s work is not the new turn\'s');
+  first.release();
+  await device.next('alert');
+  activity(pager.gateway, second.sessionId, 'reading a file');
+  assert.deepEqual(await device.next('activity'), { type: 'activity', turnId: 'turn-second-01', agentId: 'blair', activity: 'reading a file' });
+  second.release();
+  await device.next('reply');
+  await device.close();
 });

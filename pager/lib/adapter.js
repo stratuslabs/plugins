@@ -154,8 +154,9 @@ export const createPagerAdapter = ({
   }
   const approvals = new Map(); // requestId -> { devices: Set, frame, shownInFull }
   const rendering = new Map(); // sessionId -> turns this adapter is waiting on
-  // sessionId -> the turn a device is thinking on there: what the device was
-  // last told it is doing, and the background tasks that turn started.
+  // sessionId -> the turn a device is thinking on there: its dispatch key,
+  // what the device was last told it is doing, and the background tasks
+  // that turn started.
   const thinking = new Map();
   const inFlight = new Set();
 
@@ -516,7 +517,7 @@ export const createPagerAdapter = ({
 
     const sessionId = sessionFor(agentId, deviceId);
     rendering.set(sessionId, (rendering.get(sessionId) ?? 0) + 1);
-    const shown = { deviceId, turnId, agentId, activity: undefined, tasks: new Set() };
+    const shown = { deviceId, turnId, agentId, key, activity: undefined, tasks: new Set() };
     thinking.set(sessionId, shown);
     const doneThinking = () => {
       if (thinking.get(sessionId) === shown) thinking.delete(sessionId);
@@ -889,11 +890,18 @@ export const createPagerAdapter = ({
    * doing, only when the words change. Never once the turn has handed off
    * or ended. An older core sends none, and the device shows thinking as
    * before.
+   *
+   * A session runs one turn at a time, and a device's new turn can wait
+   * behind one it handed off, or behind a turn core started there (a task's
+   * result). Words with no task are the running turn's, so they are shown
+   * only while the host's `activeTurnId` names this turn (every core with
+   * the feed has it); a task counts as this turn's only if it started then.
    */
+  const running = (sessionId, shown) => gateway.activeTurnId?.(sessionId) === shown.key;
   const showActivity = (event) => {
     const shown = typeof event.sessionId === 'string' ? thinking.get(event.sessionId) : undefined;
     if (!shown || typeof event.activity !== 'string') return;
-    if (event.taskId !== undefined && !shown.tasks.has(event.taskId)) return;
+    if (event.taskId === undefined ? !running(event.sessionId, shown) : !shown.tasks.has(event.taskId)) return;
     const activity = clip(event.activity, ACTIVITY_LIMIT);
     if (activity.length === 0 || activity === shown.activity) return;
     shown.activity = activity;
@@ -907,7 +915,8 @@ export const createPagerAdapter = ({
       return;
     }
     if (event.type === 'task.started') {
-      thinking.get(event.sessionId)?.tasks.add(event.taskId);
+      const shown = thinking.get(event.sessionId);
+      if (shown && running(event.sessionId, shown)) shown.tasks.add(event.taskId);
       return;
     }
     if (event.type === 'tool.approval-requested') {

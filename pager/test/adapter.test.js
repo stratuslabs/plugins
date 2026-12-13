@@ -1029,3 +1029,25 @@ test('a core without the feed (before 0.15.5) sends no words: tool calls alone t
   await device.next('reply');
   await device.close();
 });
+
+test('a new turn waiting behind one it handed off is not shown that one\'s work or tasks, only its own once it runs', async (t) => {
+  const pager = await startPager({ config: { handOffAfterSeconds: 0 } });
+  t.after(() => pager.adapter.stop());
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1']);
+  await device.next('welcome');
+  const first = await heldTurn(pager, device);
+  // A new push-to-talk hands the first turn off; the session still runs it.
+  const second = await heldTurn(pager, device, { turnId: 'turn-second-01' });
+  activity(pager.gateway, second.sessionId, 'checking notes');
+  pager.gateway.emit({ type: 'task.started', sessionId: second.sessionId, agentId: 'blair', taskId: 'task-old', workerSessionId: 'task:blair:task-old', workerAgentId: 'blair' });
+  activity(pager.gateway, second.sessionId, 'searching the web', { taskId: 'task-old' });
+  await settle();
+  assert.equal(device.of('activity').length, 0, 'the handed-off turn\'s work is not the new turn\'s');
+  first.release();
+  await device.next('alert');
+  activity(pager.gateway, second.sessionId, 'reading a file');
+  assert.deepEqual(await device.next('activity'), { type: 'activity', turnId: 'turn-second-01', agentId: 'blair', activity: 'reading a file' });
+  second.release();
+  await device.next('reply');
+  await device.close();
+});

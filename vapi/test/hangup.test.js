@@ -216,3 +216,9 @@ test('the call note names a caller the allow list names, and says a text channel
   assert.match(gateway.dispatched[0].userMessage, /from Dylan, a caller/);
   assert.ok(!gateway.dispatched[0].userMessage.includes('0100'));
 });
+
+test('the tool says what it is doing in plain words, for a core that shows them (lowercase, short, no ending)', () => {
+  const tool = createHangUpTool(() => undefined);
+  assert.equal(tool.activity, 'ending the call');
+  assert.ok(tool.activity.length <= 40 && tool.activity === tool.activity.toLowerCase() && !/[.!?…]$/.test(tool.activity));
+});

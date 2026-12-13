@@ -142,3 +142,12 @@ test('a key the HTTP client refuses (a line break in it) never shows in the reas
   assert.equal(result.line, undefined);
   assert.ok(!result.why.includes('sk-test-secret') && !result.why.includes('extra'), result.why);
 });
+
+test('askVoice tells the model what background work is still running, and says nothing of it when none is', async () => {
+  const fetch = fakeFetch(() => answer("I'm still searching for flights."));
+  await askVoice({ fetch: fetch.fetch, voice: VOICE, moment: 'opening', turns: [{ who: 'Caller', text: 'How is it going?' }], background: ['searching the web', 'reading a web page'] });
+  await askVoice({ fetch: fetch.fetch, voice: VOICE, moment: 'opening', turns: [{ who: 'Caller', text: 'How is it going?' }] });
+  const [withWork, without] = fetch.calls.map((call) => JSON.parse(call.init.body).messages.at(-1).content);
+  assert.match(withWork, /Still running in the background: searching the web, reading a web page\./);
+  assert.ok(!/background/i.test(without), without);
+});

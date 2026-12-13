@@ -185,3 +185,87 @@ test('without a voice layer nothing is asked of any model, and the fixed lines s
   await call.done;
   assert.deepEqual(voiceCalls(fetch), []);
 });
+
+// On a core with the activity feed (session.activity), the words come from
+// the tools themselves, and a background task the call started is heard too.
+
+/** What a core with the activity feed sends for the call's conversation, before the call's own `tool.called`. */
+const activity = (gateway, toolName, words, extra = {}) => gateway.bus.emit({ type: 'session.activity', sessionId: SESSION, agentId: 'blair', activity: words, toolName, ...extra });
+/** One of the turn's own tool calls on such a core: its words, then the call. */
+const fedCall = async (gateway, toolName, words, input = {}) => {
+  await activity(gateway, toolName, words);
+  await toolCalled(gateway, toolName, input);
+};
+const task = (gateway, type, taskId = 'task-1') => gateway.bus.emit({ type, sessionId: SESSION, agentId: 'blair', taskId, workerSessionId: `task:blair:${taskId}`, workerAgentId: 'blair' });
+const promptOf = (asked) => JSON.parse(asked.init.body).messages.at(-1).content;
+const handoffPrompt = (fetch) => voiceCalls(fetch).map(promptOf).find((prompt) => /taking a while/.test(prompt));
+
+test('on a core with the activity feed, the handoff says what the agent is doing in the tools\' own words, never the plugin\'s name list or a call\'s input', async () => {
+  const lines = (moment) => (moment === 'handoff' ? PROGRESS : OPENING);
+  const { port, gateway, fetch } = await start({ fetch: voiceFetch(lines), timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 0.4 } });
+  const call = openLlm(port, llmRequest(greeted(user('What did we decide about Photon?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  await fedCall(gateway, 'memory.recall', 'checking notes', { query: 'Photon' });
+  await fedCall(gateway, 'fs.read', 'reading a file', { path: '/private/photon-notes.md' });
+  // The feed sends one event for a run of the same words: the second read comes with none.
+  await toolCalled(gateway, 'fs.read', { path: '/private/photon-more.md' });
+  const done = await call.done;
+  assert.equal(spokenText(done.text), `${OPENING} ${PROGRESS} ${HANDOFF_TAIL}`);
+  const handoff = handoffPrompt(fetch);
+  assert.match(handoff, /What you're doing so far: checking notes, reading a file\./);
+  assert.ok(!handoff.includes('fs.read') && !handoff.includes('photon-'), handoff);
+  await gateway.finish(gateway.started[0], 'We picked the free plan.');
+});
+
+test('words the feed held back, because a background task of this call just said the same, still count for the turn', async () => {
+  const lines = (moment) => (moment === 'handoff' ? PROGRESS : OPENING);
+  const { port, gateway, fetch } = await start({ fetch: voiceFetch(lines), timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 0.4 } });
+  const call = openLlm(port, llmRequest(greeted(user('What did we decide about Photon?'))));
+  await until(() => gateway.started.length === 1, 'the dispatch');
+  await activity(gateway, 'fs.read', 'reading a file', { taskId: 'task-1' });
+  await toolCalled(gateway, 'fs.read', { path: '/private/photon-notes.md' });
+  await call.done;
+  assert.match(handoffPrompt(fetch), /What you're doing so far: reading a file\./);
+  await gateway.finish(gateway.started[0], 'We picked the free plan.');
+});
+
+test('a background task the call started: the voice model hears what it is doing as background work, until the task ends', async () => {
+  const { port, gateway, fetch } = await start({ timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 5 } });
+  const asked = user('Find me a flight to Denver.');
+  const promised = { role: 'assistant', content: "I'm on it and I'll tell you when I have one." };
+  const first = openLlm(port, llmRequest(greeted(asked)));
+  await until(() => gateway.started.length === 1, 'the first dispatch');
+  await fedCall(gateway, 'agent.delegate', 'handing off the work', { background: true });
+  await task(gateway, 'task.started');
+  await gateway.finish(gateway.started[0], promised.content);
+  await first.done;
+  // The task's own calls run on its worker's session; the feed tells this call.
+  await activity(gateway, 'web.search', 'searching the web', { taskId: 'task-1' });
+  await activity(gateway, 'web.fetch', 'reading a web page', { taskId: 'task-1' });
+
+  const followUp = user('How is it going?');
+  const second = openLlm(port, llmRequest(greeted(asked, promised, followUp)));
+  await until(() => voiceCalls(fetch).length === 2, 'the second voice request');
+  const during = promptOf(voiceCalls(fetch)[1]);
+  assert.match(during, /Still running in the background: reading a web page\./);
+  assert.ok(!during.includes('searching the web'), 'only what the task is doing now');
+  await gateway.finish(gateway.started[1], 'Still looking.');
+  await second.done;
+
+  await task(gateway, 'task.completed');
+  const third = openLlm(port, llmRequest(greeted(asked, promised, followUp, { role: 'assistant', content: 'Still looking.' }, user('Anything else?'))));
+  await until(() => voiceCalls(fetch).length === 3, 'the third voice request');
+  assert.ok(!/background/i.test(promptOf(voiceCalls(fetch)[2])), promptOf(voiceCalls(fetch)[2]));
+  await gateway.finish(gateway.started[2], 'Nothing else.');
+  await third.done;
+});
+
+test('a background task of another conversation is never heard on this call', async () => {
+  const { port, gateway, fetch } = await start({ timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 5 } });
+  await gateway.bus.emit({ type: 'session.activity', sessionId: 'slack:blair:T1:C1:1.1', agentId: 'blair', activity: 'running a command', toolName: 'shell.run', taskId: 'task-9' });
+  const call = openLlm(port, llmRequest(greeted(user('What is on the board?'))));
+  await until(() => voiceCalls(fetch).length === 1, 'the voice request');
+  assert.ok(!/background|running a command/.test(promptOf(voiceCalls(fetch)[0])));
+  await gateway.finish(gateway.started[0], 'Two cards are open.');
+  await call.done;
+});

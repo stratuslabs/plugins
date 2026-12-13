@@ -64,10 +64,17 @@ import { activityOf, askVoice, recentTurns } from './voice.js';
  * With a voice layer (lib/voice.js), the filler and the handoff line come
  * from a fast model with no tools: the filler is a line it was asked for
  * when the request came in, the handoff line one asked for shortly before
- * the handoff, given the tools the agent started, and followed by the fixed
+ * the handoff, given what the agent is doing, and followed by the fixed
  * promise to report back. A line that isn't back in time, or doesn't come,
  * leaves the fixed one; it never replaces the agent's words, and a request
  * whose answer ends cuts off what it still asked for.
+ *
+ * What the agent is doing comes in the tools' own words from a core with
+ * the activity feed (`session.activity`, Stratus 0.15.5 and later), which
+ * also tells the call what each background task it started is doing now;
+ * the voice model hears that as background work until the task ends. On an
+ * older core, which never sends the feed, the plugin's own words for a
+ * started tool (`activityOf`) stand in, and background work isn't heard.
  *
  * Each request that waits on the agent logs one timing line when its answer
  * ends: when the filler and the first sentence went out and when and how
@@ -217,6 +224,13 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         hangingUp: undefined,
         hangUpSettled: undefined,
         voiceWarned: false,
+        // The words the feed last sent this conversation. The feed's event
+        // for a call comes before the call's `tool.called`, and a run of the
+        // same words comes as one event, so a call that comes with none is
+        // doing what these say. An older core sends none, so this stays unset.
+        words: undefined,
+        // taskId -> what that background task of the call is doing now.
+        background: new Map(),
       };
       calls.set(sessionId, call);
       // Oldest first, never one with an open request or a turn of its own still running: its
@@ -250,7 +264,8 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     const voice = hold.voice;
     const asked = { line: undefined };
     voice[moment] = asked;
-    askVoice({ fetch, voice: call.agent.voiceLayer, moment, turns: voice.turns, activity: [...voice.activity], signal: voice.controller.signal }).then((result) => {
+    const background = [...new Set(call.background.values())];
+    askVoice({ fetch, voice: call.agent.voiceLayer, moment, turns: voice.turns, activity: [...voice.activity], background, signal: voice.controller.signal }).then((result) => {
       if (result.line !== undefined) {
         asked.line = result.line;
         return;
@@ -486,7 +501,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
   const toolStarted = (call, toolCall) => {
     deliver(call, call.speech.flush());
     const hold = call.hold;
-    const doing = toolCall?.toolName === 'call.hangup' ? undefined : activityOf(toolCall);
+    const doing = toolCall?.toolName === 'call.hangup' ? undefined : call.words ?? activityOf(toolCall);
     if (hold?.voice && doing !== undefined && !hold.voice.activity.includes(doing)) hold.voice.activity.push(doing);
     if (!hold?.stream || hold.timing === undefined || hold.reply.spoke || !(call.agent.fillerAfterSeconds > 0) || call.hangingUp !== undefined) return;
     const filler = toolFiller(toolCall);
@@ -659,6 +674,16 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     gateway.resolveApproval({ requestId: event.requestId, answer: 'deny', reason: 'undeliverable' });
   };
 
+  /**
+   * The feed's words for this call's conversation: the turn's own calls,
+   * and, with `taskId`, a background task the call started.
+   */
+  const heardActivity = (call, event) => {
+    if (typeof event.activity !== 'string') return;
+    call.words = event.activity;
+    if (typeof event.taskId === 'string') call.background.set(event.taskId, event.activity);
+  };
+
   const onEvent = (event) => {
     if (stopped || !event) return;
     if (event.type === 'tool.approval-requested') {
@@ -688,6 +713,16 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         return;
       case 'tool.called':
         toolStarted(call, event.call);
+        return;
+      case 'session.activity':
+        heardActivity(call, event);
+        return;
+      // A task that ended is doing nothing.
+      case 'task.completed':
+      case 'task.failed':
+      case 'task.cancelled':
+      case 'task.interrupted':
+        call.background.delete(event.taskId);
         return;
       case 'session.updated':
         if (event.status === 'running') {

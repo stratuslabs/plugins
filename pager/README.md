@@ -9,7 +9,9 @@ Wi-Fi).
 - **Talk.** Hold the button and speak. The plugin transcribes it, sends it
   to the agent the device has selected, and answers with the reply on the
   screen and spoken aloud. Each (device, agent) pair is one ongoing
-  conversation.
+  conversation. While the agent thinks, the device is told what it's doing
+  in a few words ("checking notes", "searching the web"), only when that
+  changes. This needs Stratus 0.15.5 or later and firmware that shows it.
 - **Alerts.** An agent's `message.send` or a schedule's report addressed to
   the pager arrives as an alert, queued while the device is away.
 - **Approvals.** A call an agent needs approved shows on the device, if the

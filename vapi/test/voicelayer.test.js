@@ -269,3 +269,43 @@ test('a background task of another conversation is never heard on this call', as
   await gateway.finish(gateway.started[0], 'Two cards are open.');
   await call.done;
 });
+
+test('two background tasks doing the same thing: the feed says it once, and the work is still heard after the first task ends', async () => {
+  const { port, gateway, fetch } = await start({ timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 5 } });
+  const asked = user('Find me flights to Denver and to Austin.');
+  const promised = { role: 'assistant', content: "I'm on both and I'll tell you when I have them." };
+  const first = openLlm(port, llmRequest(greeted(asked)));
+  await until(() => gateway.started.length === 1, 'the first dispatch');
+  await task(gateway, 'task.started', 'task-a');
+  await task(gateway, 'task.started', 'task-b');
+  await gateway.finish(gateway.started[0], promised.content);
+  await first.done;
+  // Task A searches; task B searches too, and the feed, which already said that, sends nothing for it.
+  await activity(gateway, 'web.search', 'searching the web', { taskId: 'task-a' });
+  await task(gateway, 'task.completed', 'task-a');
+  const second = openLlm(port, llmRequest(greeted(asked, promised, user('How is it going?'))));
+  await until(() => voiceCalls(fetch).length === 2, 'the second voice request');
+  assert.match(promptOf(voiceCalls(fetch)[1]), /Still running in the background: searching the web\./);
+  await gateway.finish(gateway.started[1], 'Still looking.');
+  await second.done;
+});
+
+test("a task that ended takes its words with it: the next task isn't heard as doing them", async () => {
+  const { port, gateway, fetch } = await start({ timing: { fillerAfterSeconds: 0.05, handOffAfterSeconds: 5 } });
+  const asked = user('Find me flights to Denver, then hotels.');
+  const promised = { role: 'assistant', content: "I'm on it and I'll tell you when I have them." };
+  const first = openLlm(port, llmRequest(greeted(asked)));
+  await until(() => gateway.started.length === 1, 'the first dispatch');
+  await task(gateway, 'task.started', 'task-a');
+  await gateway.finish(gateway.started[0], promised.content);
+  await first.done;
+  await activity(gateway, 'web.search', 'searching the web', { taskId: 'task-a' });
+  await task(gateway, 'task.completed', 'task-a');
+  // A new task that hasn't called anything yet.
+  await task(gateway, 'task.started', 'task-b');
+  const second = openLlm(port, llmRequest(greeted(asked, promised, user('How is it going?'))));
+  await until(() => voiceCalls(fetch).length === 2, 'the second voice request');
+  assert.doesNotMatch(promptOf(voiceCalls(fetch)[1]), /Still running in the background/);
+  await gateway.finish(gateway.started[1], 'Still looking.');
+  await second.done;
+});

@@ -71,8 +71,8 @@ import { activityOf, askVoice, recentTurns } from './voice.js';
  *
  * What the agent is doing comes in the tools' own words from a core with
  * the activity feed (`session.activity`, Stratus 0.15.5 and later), which
- * also tells the call what each background task it started is doing now;
- * the voice model hears that as background work until the task ends. On an
+ * also tells the call what its background tasks are doing; the voice model
+ * hears the latest of that as background work until the last task ends. On an
  * older core, which never sends the feed, the plugin's own words for a
  * started tool (`activityOf`) stand in, and background work isn't heard.
  *
@@ -229,8 +229,16 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
         // same words comes as one event, so a call that comes with none is
         // doing what these say. An older core sends none, so this stays unset.
         words: undefined,
-        // taskId -> what that background task of the call is doing now.
-        background: new Map(),
+        // The background tasks the call started that are still running, and
+        // the words the feed last sent for any of them. The feed says the
+        // same words once per conversation, not once per task, so which
+        // task is doing what can't be told apart; whether any still runs
+        // can, from the tasks' own start and end. (When the turn's own call
+        // and a task's next call share words, the feed sends them once,
+        // untagged, and the task's words stay the ones before: a sentence
+        // the voice model may say a little late, never a wrong action.)
+        tasks: new Set(),
+        taskWords: undefined,
       };
       calls.set(sessionId, call);
       // Oldest first, never one with an open request or a turn of its own still running: its
@@ -264,7 +272,7 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
     const voice = hold.voice;
     const asked = { line: undefined };
     voice[moment] = asked;
-    const background = [...new Set(call.background.values())];
+    const background = call.taskWords === undefined ? [] : [call.taskWords];
     askVoice({ fetch, voice: call.agent.voiceLayer, moment, turns: voice.turns, activity: [...voice.activity], background, signal: voice.controller.signal }).then((result) => {
       if (result.line !== undefined) {
         asked.line = result.line;
@@ -676,12 +684,13 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
 
   /**
    * The feed's words for this call's conversation: the turn's own calls,
-   * and, with `taskId`, a background task the call started.
+   * and, with `taskId`, a background task the call started (or one that
+   * task started in turn).
    */
   const heardActivity = (call, event) => {
     if (typeof event.activity !== 'string') return;
     call.words = event.activity;
-    if (typeof event.taskId === 'string') call.background.set(event.taskId, event.activity);
+    if (typeof event.taskId === 'string') call.taskWords = event.activity;
   };
 
   const onEvent = (event) => {
@@ -717,12 +726,15 @@ export const createLine = ({ gateway, fetch, log = () => {}, warn = () => {}, ca
       case 'session.activity':
         heardActivity(call, event);
         return;
-      // A task that ended is doing nothing.
+      case 'task.started':
+        call.tasks.add(event.taskId);
+        return;
       case 'task.completed':
       case 'task.failed':
       case 'task.cancelled':
       case 'task.interrupted':
-        call.background.delete(event.taskId);
+        call.tasks.delete(event.taskId);
+        if (call.tasks.size === 0) call.taskWords = undefined;
         return;
       case 'session.updated':
         if (event.status === 'running') {

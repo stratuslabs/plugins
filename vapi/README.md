@@ -254,7 +254,7 @@ always.
   tools it started ("I'm still going through my notes."). The caller hears
   that, then "I'll tell you when it's done."
 - When the agent has handed work to a background task, the voice model also
-  hears what that task is doing now, until it ends. So when the caller asks
+  hears what that work is doing now, until the last task ends. So when the caller asks
   how it's going, the line can say "I'm still searching the web for that."
   This needs Stratus 0.15.5 or later (see below).
 - The voice model never answers. Every caller turn goes to the agent as

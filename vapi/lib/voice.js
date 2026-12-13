@@ -10,8 +10,9 @@ import { spokenKeys } from './speakable.js';
  * It talks to any OpenAI-compatible chat completions endpoint
  * (`voiceLayer.url` and `.model` in the config, the key stored as the
  * channel secret `voiceKey`). It sees the call's recent turns after the
- * passcode gate and the names of the tools the agent started, never the
- * agent's memory, notes or tool results.
+ * passcode gate, what the agent is doing in plain words ("checking notes")
+ * and what a background task the call started is doing now, never the
+ * agent's memory, notes, tool inputs or results.
  *
  * `askVoice` never throws: a slow, failing or odd answer comes back as
  * `why`, and the caller hears the fixed line instead.
@@ -55,7 +56,12 @@ export const recentTurns = (messages, after = 0, limit = VOICE_TURNS) => (Array.
   .filter((turn) => turn.text.length > 0)
   .slice(-limit);
 
-/** What a started tool (`{ toolName, input }`, as `tool.called` carries it) is doing, in plain words. */
+/**
+ * What a started tool (`{ toolName, input }`, as `tool.called` carries it)
+ * is doing, in plain words. Only for a core without the activity feed
+ * (before Stratus 0.15.5): a newer core says it in the tool's own words,
+ * `session.activity`, and the line uses those.
+ */
 export const activityOf = (call) => {
   const name = call?.toolName;
   if (typeof name !== 'string' || name.length === 0) return undefined;
@@ -101,20 +107,22 @@ const describe = (error, key) => {
 
 /**
  * One line from the voice model for `moment` ('opening' or 'handoff'),
- * given the call's recent `turns` and the agent's `activity` so far.
+ * given the call's recent `turns`, the agent's `activity` so far, and what
+ * the call's running background tasks are doing (`background`).
  * Resolves `{ line }`, or `{ why }` when there is none to say, with
  * `aborted: true` when `signal` cut it off (not a failure to report).
  */
-export const askVoice = async ({ fetch, voice, moment, turns = [], activity = [], signal, timeoutMs = VOICE_TIMEOUT_MS }) => {
+export const askVoice = async ({ fetch, voice, moment, turns = [], activity = [], background = [], signal, timeoutMs = VOICE_TIMEOUT_MS }) => {
   const timeout = AbortSignal.timeout(timeoutMs);
   const signals = signal ? [signal, timeout] : [timeout];
   const transcript = turns.length > 0 ? turns.map(({ who, text }) => `${who}: ${text}`).join('\n') : '(no words yet)';
   const doing = activity.length > 0 ? `\n\nWhat you're doing so far: ${activity.join(', ')}.` : '';
+  const behind = background.length > 0 ? `\n\nStill running in the background: ${background.join(', ')}.` : '';
   const body = {
     model: voice.model,
     messages: [
       { role: 'system', content: SYSTEM },
-      { role: 'user', content: `The call so far:\n${transcript}${doing}\n\n${TASKS[moment] ?? TASKS.opening}` },
+      { role: 'user', content: `The call so far:\n${transcript}${doing}${behind}\n\n${TASKS[moment] ?? TASKS.opening}` },
     ],
     max_completion_tokens: MAX_COMPLETION_TOKENS,
     stream: false,

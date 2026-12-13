@@ -44,6 +44,8 @@ export const createHangUpTool = (getAdapter) => ({
     additionalProperties: false,
   },
   risk: 'safe',
+  // What a core with the activity feed shows while it runs. Older cores ignore it.
+  activity: 'ending the call',
   async execute(input, session) {
     const sessionId = typeof session?.id === 'string' ? session.id : '';
     if (!sessionId.startsWith('vapi:')) {

@@ -253,6 +253,10 @@ always.
   shorter), it asks for a line about what the agent is still doing, from the
   tools it started ("I'm still going through my notes."). The caller hears
   that, then "I'll tell you when it's done."
+- When the agent has handed work to a background task, the voice model also
+  hears what that work is doing now, until the last task ends. So when the caller asks
+  how it's going, the line can say "I'm still searching the web for that."
+  This needs Stratus 0.15.5 or later (see below).
 - The voice model never answers. Every caller turn goes to the agent as
   before, and the agent's own words are the answer. The model is told not
   to state facts or results, and a line over 120 characters isn't said.
@@ -264,11 +268,18 @@ always.
 
 What the voice model sees: the last few turns of the call after the
 passcode (the caller's words and the agent's replies, never the keypad
-code) and the plain names of the tools the agent started ("checking notes",
-"reading Slack", or "using fs.read"). Never the agent's memory, notes, tool
-inputs or results. That's still the call going to one more provider, so
-pick one you'd trust with it. Pick a fast model without long reasoning:
-the line has a second or two to come back.
+code) and what the agent and its background tasks are doing, in a few
+plain words ("checking notes", "reading a file"). Never the agent's memory,
+notes, tool inputs or results. That's still the call going to one more
+provider, so pick one you'd trust with it. Pick a fast model without long
+reasoning: the line has a second or two to come back.
+
+Those words come from the tools themselves, through Stratus's activity
+feed (0.15.5 and later), so a tool from any plugin says what it's doing and
+a tool without words reads "using <tool name>". On an older Stratus, the
+plugin names a few tools itself ("checking notes", "searching the web",
+"reading Slack") and calls the rest "using <tool name>", and background
+tasks aren't heard.
 
 ## Setting up Vapi
 

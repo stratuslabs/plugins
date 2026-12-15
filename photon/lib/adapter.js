@@ -5,6 +5,7 @@ import { filePathsOf, turnFailureFor, turnFilesFor } from '@stratusagent/core';
 
 import { admit, idempotencyKeyFor, sessionIdFor } from './admission.js';
 import { defaultConvertImage, readAttachments, userMessageFor } from './attachments.js';
+import { createFileSaver } from './saved.js';
 import { newCode, outcomeText, parseAnswer, promptText, WRONG_ANSWER_LIMIT } from './approvals.js';
 import { handleFor } from './config.js';
 import { createCursorStore } from './cursor.js';
@@ -249,7 +250,11 @@ export const createPhotonAdapter = ({
   retryMs,
   random,
   convertImage = defaultConvertImage,
+  workspaces,
 }) => {
+  // A principal's texted files are saved to the agent's workspace, when the
+  // host hands plugins one to write in (PluginContext.workspaces).
+  const saveFile = typeof workspaces?.prepare === 'function' ? createFileSaver({ workspaces, now }) : undefined;
   // agentId -> { agent, lines: Map(projectId -> { line, client, intake }), chats: routes (handle -> { line, chatGuid: space id, sender: agent user }), kept across restarts }
   const running = new Map();
   // requestId -> an approval request put to approvers by text, while it is pending.
@@ -1328,12 +1333,14 @@ export const createPhotonAdapter = ({
         // Read only once admitted: nothing is downloaded for a text the
         // agent won't answer. "stop" or the daemon stopping ends it. A
         // photo is decoded on this host (sips, heif-convert) only for a principal: under
-        // `admit: anyone` a stranger's file stays bytes for the model.
+        // `admit: anyone` a stranger's file stays bytes for the model. For
+        // the same reason only a principal's files are saved to the workspace.
         files = await readAttachments(lineEntry?.client, message.attachments, {
           convertImage: verdict.senderTrust === 'user' ? convertImage ?? undefined : undefined,
           convertRefused: verdict.senderTrust !== 'user' && typeof convertImage === 'function',
           signal: AbortSignal.any([stopController.signal, controller.signal]),
           warn,
+          ...(verdict.senderTrust === 'user' && saveFile ? { save: (file) => saveFile(agentId, file) } : {}),
         });
       }
       if (wait?.unsent) {

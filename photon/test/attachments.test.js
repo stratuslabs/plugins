@@ -162,6 +162,92 @@ test('the message for the turn: what they typed, the files read into it, a stick
   assert.equal(userMessageFor('', { images: [{}], texts: [], unread: [], stickers: 0 }), '');
 });
 
+test('with a saver, each photo and text file read for the turn is saved too, but not a sticker or a file it never downloaded', async () => {
+  const photon = createFakePhoton();
+  const png = pngBytes(4, 3);
+  const saves = [];
+  const save = async (file) => {
+    saves.push(file);
+    return `/ws/attachments/photon/${file.name}`;
+  };
+  const result = await read(photon, [
+    photon.file('a', { bytes: png, fileName: 'IMG_1.PNG', mimeType: 'image/png' }),
+    photon.file('b', { bytes: Buffer.from('ship it\n'), fileName: 'notes.md', mimeType: 'text/markdown' }),
+    photon.file('s', { bytes: pngBytes(), fileName: 'sticker.png', mimeType: 'image/png', isSticker: true }),
+    photon.file('c', { bytes: Buffer.from('%PDF'), fileName: 'deck.pdf', mimeType: 'application/pdf' }),
+  ], { save });
+  assert.deepEqual(saves.map((file) => [file.id, file.name, file.bytes.toString('utf8')]), [
+    ['a', 'IMG_1.PNG', png.toString('utf8')],
+    ['b', 'notes.md', 'ship it\n'],
+  ]);
+  assert.deepEqual(result.saved, [
+    { name: 'IMG_1.PNG', path: '/ws/attachments/photon/IMG_1.PNG' },
+    { name: 'notes.md', path: '/ws/attachments/photon/notes.md' },
+  ]);
+  assert.deepEqual(result.unsaved, []);
+  // What the turn sees is unchanged.
+  assert.equal(result.images.length, 2);
+  assert.deepEqual(result.texts, [{ name: 'notes.md', text: 'ship it\n' }]);
+  assert.deepEqual(result.unread, [{ name: 'deck.pdf', reason: 'unsupported' }]);
+});
+
+test('without a saver nothing is saved, and the result says so', async () => {
+  const photon = createFakePhoton();
+  const result = await read(photon, [photon.file('a', { bytes: pngBytes(), fileName: 'IMG_1.PNG', mimeType: 'image/png' })]);
+  assert.deepEqual(result.saved, []);
+  assert.deepEqual(result.unsaved, []);
+});
+
+test('a converted iPhone photo is saved as the JPEG the turn saw, named .jpg', async () => {
+  const photon = createFakePhoton();
+  const jpeg = readFileSync(new URL('./fixtures/tiny.jpg', import.meta.url));
+  const saves = [];
+  const result = await read(photon, [photon.file('h', { bytes: Buffer.from('heic'), fileName: 'IMG_3.HEIC', mimeType: 'image/heic' })], {
+    convertImage: async () => jpeg,
+    save: async (file) => {
+      saves.push(file);
+      return `/ws/${file.name}`;
+    },
+  });
+  assert.deepEqual(saves.map((file) => [file.name, file.bytes.equals(jpeg)]), [['IMG_3.jpg', true]]);
+  assert.deepEqual(result.saved, [{ name: 'IMG_3.HEIC', path: '/ws/IMG_3.jpg' }]);
+});
+
+test('a file that cannot be saved still reaches the turn, and the result says why it has no file', async () => {
+  const photon = createFakePhoton();
+  const warnings = [];
+  const result = await read(photon, [photon.file('a', { bytes: pngBytes(), fileName: 'IMG_1.PNG', mimeType: 'image/png' })], {
+    save: async () => {
+      throw new Error('disk full');
+    },
+    warn: (line) => warnings.push(line),
+  });
+  assert.equal(result.images.length, 1);
+  assert.deepEqual(result.saved, []);
+  assert.deepEqual(result.unsaved, [{ name: 'IMG_1.PNG', reason: 'disk full' }]);
+  assert.ok(warnings.some((line) => line.includes('IMG_1.PNG could not be saved') && line.includes('disk full')));
+});
+
+test('the message names where each file was saved, and which could not be', () => {
+  const none = { texts: [], unread: [], stickers: 0 };
+  assert.equal(
+    userMessageFor('use this', { ...none, saved: [{ name: 'IMG_1.PNG', path: '/ws/attachments/photon/0-a-IMG_1.PNG' }], unsaved: [] }),
+    'use this\n[Saved in your workspace: IMG_1.PNG at /ws/attachments/photon/0-a-IMG_1.PNG. Use that path to send, attach or edit it with your tools.]',
+  );
+  assert.equal(
+    userMessageFor('', { ...none, saved: [{ name: 'a.png', path: '/ws/a' }, { name: 'b.md', path: '/ws/b' }], unsaved: [] }),
+    '[Saved in your workspace: a.png at /ws/a; b.md at /ws/b. Use those paths to send, attach or edit them with your tools.]',
+  );
+  assert.equal(
+    userMessageFor('hi', { ...none, saved: [], unsaved: [{ name: 'IMG_1.PNG', reason: 'disk full' }] }),
+    'hi\n[Not saved as a file: IMG_1.PNG (disk full). You can see it here, but you have no file of it to send or attach.]',
+  );
+  assert.equal(
+    userMessageFor('hi', { ...none, saved: [], unsaved: [{ name: 'a.png', reason: 'x' }, { name: 'b.png', reason: 'y' }] }),
+    'hi\n[Not saved as files: a.png (x); b.png (y). You can see them here, but you have no files of them to send or attach.]',
+  );
+});
+
 test('sipsConvert makes a HEIC a JPEG the model takes, at most 2048 pixels a side and never enlarged', { skip: process.platform !== 'darwin' && 'sips is macOS only' }, async (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'photon-sips-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

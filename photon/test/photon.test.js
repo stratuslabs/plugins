@@ -179,6 +179,30 @@ describe('the Photon 2.0 client', () => {
     assert.equal(requests[0].url.searchParams.get('order'), 'asc');
   });
 
+  it("lists the project's shared-line assignments, every page, as handle and line", async () => {
+    const row = (handle, assignedPhoneNumber, extra = {}) => ({
+      id: `pho_asg_${handle}`, projectId: PROJECT, platform: 'imessage', handle, assignedPhoneNumber,
+      optIn: { state: 'received', receivedAt: '2026-12-15T00:00:00.000Z' }, createdAt: 'x', updatedAt: 'x', ...extra,
+    });
+    const { fetch, requests } = fakeFetch(({ url }) => (url.searchParams.get('pageToken') === 'next'
+      ? { json: { assignments: [row('ava@example.com', '+15551110002')] } }
+      : { json: { assignments: [row('+15551234567', '+15551110001')], nextPageToken: 'next' } }));
+    const photon = await client({ fetch });
+    assert.deepEqual(await photon.assignments(), [
+      { handle: '+15551234567', line: '+15551110001', released: false },
+      { handle: 'ava@example.com', line: '+15551110002', released: false },
+    ]);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].url.pathname, `/v1/projects/${PROJECT}/platforms/imessage/assignments`);
+    assert.equal(requests[1].url.searchParams.get('pageToken'), 'next');
+  });
+
+  it('refuses plainly when the key may not read assignments', async () => {
+    const { fetch } = fakeFetch(() => ({ status: 403, json: { type: 'about:blank', title: 'Forbidden', status: 403, code: 'FORBIDDEN', detail: 'missing platforms:read' } }));
+    const photon = await client({ fetch });
+    await assert.rejects(photon.assignments(), (error) => error instanceof PhotonRefused && error.status === 403);
+  });
+
   it('has no agent user to give when the project has none on iMessage', async () => {
     const { fetch } = fakeFetch(() => ({ json: { items: [user({ id: 'pho_usr_dylan', kind: 'human', handle: '+15551234567' })] } }));
     const photon = await client({ fetch });

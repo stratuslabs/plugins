@@ -145,7 +145,10 @@ last version, 0.2, reads Photon 1.0 (Spectrum) projects: see
 
 1. Create a Photon 2.0 project at [app.photon.codes](https://app.photon.codes)
    and give it an iMessage line. Its id starts with `pho_prj_`. Create an
-   API key for it (it starts with `pho_sk_`).
+   API key for it (it starts with `pho_sk_`). On a shared line, a key that
+   can read the project's platforms (`platforms:read`) also lets the agent
+   know which number each person texts it on (see [Your number in each
+   chat](#your-number-in-each-chat)).
 2. Install and enable the plugin in `~/.stratus/config.json`:
 
    ```jsonc
@@ -274,6 +277,25 @@ with Photon's reason. An agent with a `tools` list needs it on it.
 
 The agent can't place stickers: Photon 2.0 refuses a sticker sent on
 iMessage.
+
+## Your number in each chat
+
+On Photon's shared iMessage line, each person is given their own number
+from the pool, so two people can text the same agent on two different
+numbers. The plugin reads the project's shared-line assignments and starts
+each text with a note saying which one this person uses, such as `[They
+text you at +15551110001: your number in this chat.]`, so a contact card
+or a "text me at" the agent sends carries the right number. Tapbacks and
+edits don't carry the note.
+
+The list is read when the line starts (waiting at most 3 seconds) and
+again after an hour, or, at most once a minute, when someone not on it
+texts. A text never waits for that read: the next one has the answer. An
+hour-old number still serves while the list is read again. No note is
+added for someone with no assignment, on a dedicated line (which has
+none), or when the key can't read assignments. That last case is logged
+once, and the plugin doesn't ask again until the daemon restarts. A failed
+read is logged once and tried again a minute later.
 
 ## Inline replies
 

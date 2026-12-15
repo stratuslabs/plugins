@@ -35,6 +35,22 @@ const sleepFor = (ms, signal) => new Promise((resolve) => {
   }, { once: true });
 });
 
+/** Waits for `promise` to settle, at most `ms`, or until `signal` aborts; never rejects. */
+const waitAtMost = (promise, ms, signal) => new Promise((resolve) => {
+  let timer;
+  const done = () => {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', done);
+    resolve();
+  };
+  timer = setTimeout(done, ms);
+  signal.addEventListener('abort', done, { once: true });
+  if (signal.aborted) {
+    done();
+  }
+  promise.then(done, done);
+});
+
 /**
  * What a turn said, in order: the text of each assistant message from the
  * user message carrying `key` up to the next turn's (core's `carriesKey`
@@ -168,6 +184,25 @@ export const replyNote = (target) => {
 };
 
 /**
+ * How long a line's start waits for its shared-line assignments before it
+ * reads texts without them (the read carries on and serves later texts).
+ * A text itself never waits for them.
+ */
+export const LINE_LOOKUP_MS = 3000;
+/** How long a list of assignments is trusted before it is read again. */
+const LINES_KEPT_MS = 3_600_000;
+/** The least time between two reads of the list for someone it lacks. */
+const LINES_RETRY_MS = 60_000;
+
+/**
+ * What the agent is told ahead of a person's words on a shared line: the
+ * pool number that person texts it on, which differs from person to
+ * person, so a contact card or a "text me at" carries the right one.
+ * `line` is an E.164 number Photon assigned, never text anyone typed.
+ */
+export const lineNote = (line) => `[They text you at ${line}: your number in this chat.]`;
+
+/**
  * What the agent is told when the person edits or unsends a text whose turn
  * already started: the text as it was, when this process heard it (`was`),
  * and an edit's new words on their own line after the note, as an inline
@@ -251,6 +286,7 @@ export const createPhotonAdapter = ({
   random,
   convertImage = defaultConvertImage,
   workspaces,
+  lineLookupMs = LINE_LOOKUP_MS,
 }) => {
   // A principal's texted files are saved to the agent's workspace, when the
   // host hands plugins one to write in (PluginContext.workspaces).
@@ -399,6 +435,70 @@ export const createPhotonAdapter = ({
         throw error;
       }
     }
+  };
+
+  /**
+   * Reads who texts the agent on which shared-line number into
+   * `lineEntry.assigned` (`byHandle`: person -> pool number; `at`, when a
+   * read last worked; `tried`, when one was last made), one read at a time. A key that may not list assignments
+   * (it needs platforms:read) is told once and never asked again; any other
+   * failure is warned of once until a read works. Never rejects.
+   */
+  const readLines = (agentId, lineEntry) => {
+    if (typeof lineEntry.client.assignments !== 'function') {
+      return Promise.resolve();
+    }
+    lineEntry.assigned ??= { byHandle: new Map(), at: undefined, tried: undefined, refused: false, warned: false, reading: undefined };
+    const known = lineEntry.assigned;
+    if (known.refused) {
+      return Promise.resolve();
+    }
+    known.reading ??= Promise.resolve().then(async () => {
+      const byHandle = new Map();
+      for (const row of await lineEntry.client.assignments()) {
+        const person = normalizeHandle(row?.handle);
+        const line = normalizeHandle(row?.line);
+        if (row?.released !== true && person !== null && line !== null && !line.includes('@')) {
+          byHandle.set(person, line);
+        }
+      }
+      known.byHandle = byHandle;
+      known.at = now();
+      known.warned = false;
+    }).catch((error) => {
+      if (error instanceof PhotonRefused) {
+        known.refused = true;
+        warn(`photon: ${agentId} can't tell people which number they text it on: its Photon key may not list the line's assignments (it needs platforms:read).`);
+      } else if (!known.warned) {
+        known.warned = true;
+        warn(`photon: ${agentId} could not list its line's assignments, so it can't tell people which number they text it on: ${error.message}`);
+      }
+    }).finally(() => {
+      known.tried = now();
+      known.reading = undefined;
+    });
+    return known.reading;
+  };
+
+  /**
+   * The shared-line number `handle` texts the agent on, as last read, or
+   * undefined: no assignment (a dedicated line has none), or a key that may
+   * not list them. Never waits: when the last good read is an hour old, or
+   * the list lacks them, it is read again in the background, for the next
+   * text, at most once a minute, so a failed read is tried again soon
+   * rather than leaving an old list trusted.
+   */
+  const lineNumberFor = (agentId, lineEntry, handle) => {
+    if (!lineEntry || handle === null) {
+      return undefined;
+    }
+    const known = lineEntry.assigned;
+    const age = known?.at === undefined ? Infinity : now() - known.at;
+    const sinceTried = known?.tried === undefined ? Infinity : now() - known.tried;
+    if (sinceTried >= LINES_RETRY_MS && (age >= LINES_KEPT_MS || known?.byHandle.has(handle) !== true)) {
+      void readLines(agentId, lineEntry);
+    }
+    return lineEntry.assigned?.byHandle.get(handle);
   };
 
   /**
@@ -1297,6 +1397,9 @@ export const createPhotonAdapter = ({
       markRead(lineEntry.client, where);
       typing(lineEntry.client, where, true);
     }
+    // The shared-line number they text the agent on. Only a text carries
+    // it: a tapback or an edit is a note about one.
+    const line = isText ? lineNumberFor(agentId, lineEntry, verdict.from) : undefined;
     const place = inOrder(sessionId);
     let held = false;
     let ignored = false;
@@ -1352,7 +1455,8 @@ export const createPhotonAdapter = ({
       }
       // An edit that came while it waited: the turn starts with the new words.
       const words = wait?.edited ?? message.text;
-      const userText = replyLine === undefined ? words : words.length > 0 ? `${replyLine}\n${words}` : replyLine;
+      const withReply = replyLine === undefined ? words : words.length > 0 ? `${replyLine}\n${words}` : replyLine;
+      const userText = line === undefined ? withReply : withReply.length > 0 ? `${lineNote(line)}\n${withReply}` : lineNote(line);
       wait?.started();
       if (ignored) {
         // Nothing to start.
@@ -1606,9 +1710,16 @@ export const createPhotonAdapter = ({
     if (stopping()) {
       return;
     }
+    const line = { key: projectId };
+    const lineEntry = { line, client };
+    // Who texts the agent on which shared-line number, read before the
+    // first text is; a slow read carries on and serves later texts.
+    await waitAtMost(readLines(agentId, lineEntry), lineLookupMs, stopController.signal);
+    if (stopping()) {
+      return;
+    }
     const entry = { agent, lines: new Map(), chats: routesFor(agentId, record) };
     running.set(agentId, entry);
-    const line = { key: projectId };
     const intake = createLineIntake({
       client,
       line,
@@ -1621,7 +1732,8 @@ export const createPhotonAdapter = ({
       replayCapMs: agent.replayCapMs,
       ...(retryMs ? { retryMs } : {}),
     });
-    entry.lines.set(line.key, { line, client, intake });
+    lineEntry.intake = intake;
+    entry.lines.set(line.key, lineEntry);
     void intake.start();
     log(`photon: ${agentId} is on iMessage through Photon.`);
   };

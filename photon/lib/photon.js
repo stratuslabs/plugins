@@ -15,6 +15,12 @@ export const API = 'https://api.photon.codes';
 // fields, which are ignored.
 export const API_VERSION = '2026-07-01';
 
+/**
+ * The most pages of shared-line assignments read at once: 2,000 people at
+ * 200 a page, well past what a project's seats allow.
+ */
+export const ASSIGNMENT_PAGES = 10;
+
 /** Photon turned the credentials down: retrying the same ones won't help. */
 export class PhotonRefused extends Error {
   constructor(message, status) {
@@ -238,6 +244,31 @@ export const createPhotonClient = async ({ projectId, apiKey, fetch, io, retry }
       path: { id },
       query: { platform: 'imessage', order: 'asc', pageSize: 100 },
     }))?.items ?? []).find((user) => user?.kind === 'agent')?.id),
+    /**
+     * Who is on which number of a shared line: each assignment's person
+     * (`handle`, as Photon has it) and the pool number they text the agent
+     * on (`line`), released ones included so a caller can leave them out.
+     * Every page, up to `ASSIGNMENT_PAGES` of them. Needs platforms:read: a
+     * key without it is refused (`PhotonRefused`).
+     */
+    assignments: () => call(async () => {
+      const found = [];
+      let pageToken;
+      for (let page = 0; page < ASSIGNMENT_PAGES; page += 1) {
+        const result = await photon.projects.platforms.imessage.assignments.list({
+          path: { projectId: id },
+          query: { pageSize: 200, ...(pageToken === undefined ? {} : { pageToken }) },
+        });
+        for (const row of result?.assignments ?? []) {
+          found.push({ handle: row?.handle, line: row?.assignedPhoneNumber, released: typeof row?.releasedAt === 'string' && row.releasedAt.length > 0 });
+        }
+        pageToken = typeof result?.nextPageToken === 'string' && result.nextPageToken.length > 0 ? result.nextPageToken : undefined;
+        if (pageToken === undefined) {
+          break;
+        }
+      }
+      return found;
+    }),
     userFor: (handle) => call(() => photon.projects.createOrGetUser({ path: { id }, body: { handle, platform: 'imessage' } })),
     spaceWith: (participantIds) => call(() => photon.projects.createOrGetSpace({ path: { id }, body: { participantIds, platform: 'imessage' } })),
     events: ({ startSeq }) => openEvents({ io: connect, projectId: id, apiKey, startSeq }),

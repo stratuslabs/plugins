@@ -284,8 +284,8 @@ export const createPhotonAdapter = ({
   // runs: { agentId, handle, key, speaker, files, said }.
   const outcomes = new Map();
   // sessionId -> what the last such turn there texted ({ at, said: digest ->
-  // how many times it went out, files: paths, failed: its failure went
-  // out, done }), so a text's own delivery that finds the turn finished
+  // how many times it went out, files: paths, failed: its failure (error)
+  // went out, done }), so a text's own delivery that finds the turn finished
   // doesn't text it again (`answerMessage`).
   const reportedAhead = new Map();
   const stopController = new AbortController();
@@ -891,7 +891,7 @@ export const createPhotonAdapter = ({
     if (stopped) {
       runtimeStops.delete(sessionId);
     }
-    const report = { at: now(), said: outcome.said, files: new Set(), failed: false };
+    const report = { at: now(), said: outcome.said, files: new Set(), failed: false, error: event.error };
     report.done = (async () => {
       await outcome.speaker.drain();
       const entry = running.get(outcome.agentId);
@@ -1458,8 +1458,10 @@ export const createPhotonAdapter = ({
       // call has already gone out.
       unsent = await sendTurnFiles(agentId, entry, lineEntry, where, verdict.from, session, idempotencyKey, ahead?.files);
       const failed = turnFailureFor(session, idempotencyKey);
-      if (failed !== undefined && ahead?.failed === true) {
-        // The runtime's failure of this turn was told as it came (`failOutcome`).
+      // The runtime's failure of this turn was told as it came (`failOutcome`):
+      // the same failure, since the event names no turn and another turn's
+      // told just before mustn't stand in for this one.
+      if (failed !== undefined && ahead?.failed === true && ahead.error === failed) {
         await tellUnsent(unsent);
         return 'settled';
       }

@@ -382,6 +382,28 @@ test('a text whose turn the start-up sweep failed is still told, by its repeat, 
   assert.ok(logs.some((line) => line.includes("could not say a turn it didn't start failed")), logs.join('\n'));
 });
 
+test('another runtime turn\'s failure told just before does not stand in for a text\'s own failure', async (t) => {
+  // Codex P2 on 0a522b7: the last failure told in the chat silenced any
+  // failed repeat within ten minutes, whichever turn it was.
+  const { photon, gateway } = await setup(t);
+  await gateway.runtimeTurn(SESSION, { failed: true });
+  await waitFor(() => photon.sent.length === 1);
+  const dispatch = gateway.dispatch;
+  gateway.dispatch = async (input) => {
+    gateway.finished.set(input.idempotencyKey, {
+      id: input.sessionId,
+      status: 'failed',
+      lastError: 'The daemon stopped during this turn.',
+      messages: [{ role: 'user', content: input.userMessage, idempotencyKey: input.idempotencyKey, turnError: 'The daemon stopped during this turn.' }],
+    });
+    return dispatch(input);
+  };
+  photon.receive({ from: PRINCIPAL, text: 'run the export' });
+  await waitFor(() => photon.sent.length === 2);
+  await pause(100);
+  assert.deepEqual(textsOf(photon), ['Something went wrong: provider down', "Something went wrong and I couldn't finish that: The daemon stopped during this turn."]);
+});
+
 test('a text whose turn failed with nothing texted ahead of it is still answered with the failure', async (t) => {
   const { photon, gateway } = await setup(t);
   const dispatch = gateway.dispatch;

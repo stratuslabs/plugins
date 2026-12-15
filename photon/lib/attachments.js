@@ -17,7 +17,7 @@ import {
 /**
  * The files a text carries, read for its turn: images the model takes go
  * as images, an iPhone photo in HEIC is made a JPEG first where the host
- * can (macOS `sips`; elsewhere `heif-convert`, `djpeg` and `cjpeg`), small
+ * can (macOS `sips`; elsewhere libheif's and libjpeg-turbo's tools), small
  * UTF-8 text files are read into the message,
  * and everything else reaches the turn by name, with why. Each file is
  * described by Photon (`attachment`: its name, type and size) and only
@@ -164,24 +164,45 @@ export const sipsConvert = async (bytes, { signal } = {}) => {
 };
 
 /**
+ * The JPEG `heif-convert` wrote of the photo's primary image. Of a file of
+ * several images it writes one each, numbered from 1 in the order
+ * `heif-info` lists them, and `heif-info` marks the primary one.
+ */
+const primaryDecoded = async (tools, input, decoded, options) => {
+  try {
+    return { file: decoded, bytes: await readFile(decoded) };
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      throw error;
+    }
+  }
+  const { stdout } = await run(tools.heifInfo, [input], options);
+  const images = stdout.split('\n').filter((line) => line.startsWith('image: '));
+  const primary = images.findIndex((line) => line.trimEnd().endsWith(', primary'));
+  const file = decoded.replace(/\.jpg$/, `-${primary >= 0 ? primary + 1 : 1}.jpg`);
+  return { file, bytes: await readFile(file) };
+};
+
+/**
  * A HEIC photo as a JPEG on a host without `sips`: libheif's
- * `heif-convert` decodes it to a JPEG, and one longer than
+ * `heif-convert` decodes it to a JPEG (the primary image, when the file
+ * holds several, found with `heif-info`), and one longer than
  * `CONVERTED_MAX_SIDE` is shrunk by libjpeg-turbo's `djpeg`, by the largest
  * eighth that fits (never enlarged), then encoded again by `cjpeg`. `tools`
- * holds the paths of the three. The photo is written to a private
+ * holds the paths of the four. The photo is written to a private
  * temporary directory that is removed afterwards.
  */
 export const heifConvert = (tools) => async (bytes, { signal } = {}) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'photon-'));
   try {
     const input = path.join(dir, 'photo.heic');
-    const decoded = path.join(dir, 'decoded.jpg');
+    const written = path.join(dir, 'decoded.jpg');
     const scaled = path.join(dir, 'scaled.ppm');
     const output = path.join(dir, 'photo.jpg');
     await writeFile(input, bytes, { mode: 0o600 });
     const options = { signal, timeout: CONVERT_TIMEOUT_MS };
-    await run(tools.heifConvert, ['-q', '90', input, decoded], options);
-    const jpeg = await readFile(decoded);
+    await run(tools.heifConvert, ['-q', '90', input, written], options);
+    const { file: decoded, bytes: jpeg } = await primaryDecoded(tools, input, written, options);
     const dimensions = imageDimensions(jpeg, 'image/jpeg');
     if (dimensions === undefined) {
       throw new Error('heif-convert did not write a JPEG');
@@ -220,15 +241,15 @@ export const findOnPath = (name, searchPath = process.env.PATH ?? '') => {
 
 /**
  * How a host makes a HEIC photo a JPEG: `sips` on macOS; elsewhere
- * `heif-convert`, `djpeg` and `cjpeg` when all three are installed
- * (Debian and Ubuntu: libheif-examples and libjpeg-turbo-progs); otherwise
- * nothing, and such a photo is named.
+ * `heif-convert`, `heif-info`, `djpeg` and `cjpeg` when all four are
+ * installed (Debian and Ubuntu: libheif-examples and libjpeg-turbo-progs);
+ * otherwise nothing, and such a photo is named.
  */
 export const converterFor = ({ platform = process.platform, find = findOnPath } = {}) => {
   if (platform === 'darwin') {
     return sipsConvert;
   }
-  const tools = { heifConvert: find('heif-convert'), djpeg: find('djpeg'), cjpeg: find('cjpeg') };
+  const tools = { heifConvert: find('heif-convert'), heifInfo: find('heif-info'), djpeg: find('djpeg'), cjpeg: find('cjpeg') };
   return Object.values(tools).every(Boolean) ? heifConvert(tools) : undefined;
 };
 

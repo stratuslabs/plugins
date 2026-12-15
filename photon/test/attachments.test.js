@@ -179,14 +179,14 @@ test('sipsConvert makes a HEIC a JPEG the model takes, at most 2048 pixels a sid
   await assert.rejects(sipsConvert(Buffer.from('not an image')));
 });
 
-test('a host converts HEIC with sips on macOS, and elsewhere with heif-convert, djpeg and cjpeg only when all three are installed', () => {
+test('a host converts HEIC with sips on macOS, and elsewhere with heif-convert, heif-info, djpeg and cjpeg only when all four are installed', () => {
   const none = () => undefined;
   const all = (name) => `/usr/bin/${name}`;
   assert.equal(converterFor({ platform: 'darwin', find: none }), sipsConvert);
   const linux = converterFor({ platform: 'linux', find: all });
   assert.equal(typeof linux, 'function');
   assert.notEqual(linux, sipsConvert);
-  for (const missing of ['heif-convert', 'djpeg', 'cjpeg']) {
+  for (const missing of ['heif-convert', 'heif-info', 'djpeg', 'cjpeg']) {
     assert.equal(converterFor({ platform: 'linux', find: (name) => (name === missing ? undefined : all(name)) }), undefined, `without ${missing}`);
   }
   assert.equal(converterFor({ platform: 'linux', find: none }), undefined);
@@ -221,19 +221,20 @@ test('findOnPath finds an executable file on the PATH, and skips one that is not
 });
 
 // heifConvert against the real tools, on HEIC files sips wrote (tiled the
-// way an iPhone writes them). Skipped where they aren't installed, unless
+// way an iPhone writes them), and two of two images each that heif-enc
+// wrote, one with its primary image (pitm) set to the second. Skipped where they aren't installed, unless
 // PHOTON_REQUIRE_HEIF=1 (CI sets it on Linux), when a missing one fails.
-const heifTools = { heifConvert: findOnPath('heif-convert'), djpeg: findOnPath('djpeg'), cjpeg: findOnPath('cjpeg') };
+const heifTools = { heifConvert: findOnPath('heif-convert'), heifInfo: findOnPath('heif-info'), djpeg: findOnPath('djpeg'), cjpeg: findOnPath('cjpeg') };
 const heifInstalled = Object.values(heifTools).every(Boolean);
 const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
 
 if (process.env.PHOTON_REQUIRE_HEIF === '1') {
-  test('heif-convert, djpeg and cjpeg are installed', () => {
+  test('heif-convert, heif-info, djpeg and cjpeg are installed', () => {
     assert.ok(heifInstalled, `PHOTON_REQUIRE_HEIF=1, but not on PATH: ${Object.entries(heifTools).filter(([, found]) => !found).map(([name]) => name).join(', ')}`);
   });
 }
 
-test('heifConvert makes a HEIC a JPEG the model takes, at most 2048 pixels a side and never enlarged', { skip: !heifInstalled && 'heif-convert, djpeg or cjpeg is not installed here' }, async () => {
+test('heifConvert makes a HEIC a JPEG the model takes, at most 2048 pixels a side and never enlarged', { skip: !heifInstalled && 'heif-convert, heif-info, djpeg or cjpeg is not installed here' }, async () => {
   const convert = heifConvert(heifTools);
   const small = await convert(fixture('gray-64x48.heic'));
   assert.deepEqual(imageDimensions(small, 'image/jpeg'), { width: 64, height: 48 });
@@ -243,6 +244,12 @@ test('heifConvert makes a HEIC a JPEG the model takes, at most 2048 pixels a sid
   const tall = await convert(fixture('gray-2000x3000.heic'));
   assert.deepEqual(imageDimensions(tall, 'image/jpeg'), { width: 1250, height: 1875 });
   await assert.rejects(convert(Buffer.from('not an image')));
+  // A file of several images (heif-convert writes one each, numbered): the
+  // primary one, wherever it is in the file.
+  const primaryFirst = await convert(fixture('two-images-primary-first.heic'));
+  assert.deepEqual(imageDimensions(primaryFirst, 'image/jpeg'), { width: 64, height: 48 });
+  const primarySecond = await convert(fixture('two-images-primary-second.heic'));
+  assert.deepEqual(imageDimensions(primarySecond, 'image/jpeg'), { width: 48, height: 64 });
 
   // And through the inbound path: a principal's iPhone photo reaches the turn as an image.
   const photon = createFakePhoton();

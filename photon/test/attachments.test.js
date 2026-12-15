@@ -210,6 +210,14 @@ test('findOnPath finds an executable file on the PATH, and skips one that is not
   assert.equal(findOnPath('tool', [first, second].join(path.delimiter)), undefined);
   assert.equal(findOnPath('other', searchPath), undefined);
   assert.equal(findOnPath('tool', ''), undefined);
+  // An empty entry is not the current directory, as a shell would read it.
+  const cwd = process.cwd();
+  process.chdir(third);
+  try {
+    assert.equal(findOnPath('tool', ['', first].join(path.delimiter)), undefined);
+  } finally {
+    process.chdir(cwd);
+  }
 });
 
 // heifConvert against the real tools, on HEIC files sips wrote (tiled the
@@ -232,6 +240,8 @@ test('heifConvert makes a HEIC a JPEG the model takes, at most 2048 pixels a sid
   // Shrunk by the largest eighth that fits: 3000 x 5/8 = 1875.
   const large = await convert(fixture('gray-3000x2000.heic'));
   assert.deepEqual(imageDimensions(large, 'image/jpeg'), { width: 1875, height: 1250 });
+  const tall = await convert(fixture('gray-2000x3000.heic'));
+  assert.deepEqual(imageDimensions(tall, 'image/jpeg'), { width: 1250, height: 1875 });
   await assert.rejects(convert(Buffer.from('not an image')));
 
   // And through the inbound path: a principal's iPhone photo reaches the turn as an image.

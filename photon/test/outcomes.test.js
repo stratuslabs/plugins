@@ -41,8 +41,23 @@ const fakeGateway = ({ turn = async (input) => [{ role: 'assistant', content: `e
   const active = new Map();
   const replies = new Map();
   const finished = new Map();
+  const runtimeRunning = new Set();
   const gateway = {
     dispatched,
+    aborted: [],
+    /**
+     * As core's: aborts the turns running on a session with `reason`, which
+     * each fails with, after this returns, and counts them. Here only an
+     * open runtime turn (`runtimeTurn` with `open`).
+     */
+    abortTurns: (sessionId, reason) => {
+      gateway.aborted.push({ sessionId, reason });
+      if (!runtimeRunning.delete(sessionId)) {
+        return 0;
+      }
+      setTimeout(() => gateway.emit({ type: 'session.failed', sessionId, error: reason }), 5);
+      return 1;
+    },
     replies,
     finished,
     emit: (event) => {
@@ -79,14 +94,19 @@ const fakeGateway = ({ turn = async (input) => [{ role: 'assistant', content: `e
      * A turn nobody here named runs on `sessionId`: it says `before`, makes
      * `file` with a tool, and answers `after`.
      */
-    runtimeTurn: async (sessionId, { before, file, after, failed = false }) => {
+    runtimeTurn: async (sessionId, { before, file, after, failed = false, open = false }) => {
       if (before !== undefined) {
         gateway.emit({ type: 'provider.response', sessionId, parts: [{ type: 'text', text: before }, { type: 'tool-call', call: { id: 'c1', toolName: 'fs.write', input: {} } }] });
       }
       gateway.emit({ type: 'tool.called', sessionId, call: { id: 'c1', toolName: 'fs.write', input: {} } });
+      if (open) {
+        // Still running: `abortTurns` ends it.
+        runtimeRunning.add(sessionId);
+        return;
+      }
       gateway.emit({ type: 'tool.completed', sessionId, result: { callId: 'c1', ok: true, output: file === undefined ? 'ok' : { file } } });
       if (failed) {
-        gateway.emit({ type: 'session.failed', sessionId, error: 'provider down' });
+        gateway.emit({ type: 'session.failed', sessionId, error: 'provider down', ...(typeof failed === 'object' ? failed : {}) });
         return;
       }
       gateway.emit({ type: 'provider.response', sessionId, parts: [{ type: 'text', text: after }] });
@@ -249,22 +269,131 @@ test('a runtime turn while a text waits behind it: the runtime turn is texted, t
   assert.deepEqual(textsOf(photon), ['Task done, writing it up.', 'The flight is booked.', 'echo: any news?']);
 });
 
-test('a failed runtime turn texts only what it said as it went, and the next one starts clean', async (t) => {
+test('a failed runtime turn texts what it said as it went, its files, then one short note why, and the next one starts clean', async (t) => {
   const { photon, gateway, logs, dir } = await setup(t);
   const draft = path.join(dir, 'draft.html');
   writeFileSync(draft, '<p>half</p>');
   await gateway.runtimeTurn(SESSION, { before: 'Writing it up.', file: draft, failed: true });
+  await waitFor(() => photon.sent.length === 3);
   await pause(80);
-  // What it said before its tool went out as it said it; nothing after,
-  // not even the file its tool made.
   const shown = () => photon.sent.map((entry) => entry.text ?? `file:${entry.fileName}`);
-  assert.deepEqual(shown(), ['Writing it up.']);
+  assert.deepEqual(shown(), ['Writing it up.', 'file:draft.html', 'Something went wrong: provider down']);
+  assert.ok(photon.sent.every((entry) => entry.chat === spaceOf(PRINCIPAL)));
   assert.ok(!logs.some((line) => line.startsWith('WARN')), logs.join('\n'));
   // The next runtime turn starts clean: none of the failed one's files.
   await gateway.runtimeTurn(SESSION, { after: 'Second notice.' });
-  await waitFor(() => photon.sent.length === 2);
+  await waitFor(() => photon.sent.length === 4);
   await pause(30);
-  assert.deepEqual(shown(), ['Writing it up.', 'Second notice.']);
+  assert.deepEqual(shown(), ['Writing it up.', 'file:draft.html', 'Something went wrong: provider down', 'Second notice.']);
+});
+
+test('a runtime turn the host refused is told the refusal as it is, and one that failed before saying anything is still told', async (t) => {
+  const { photon, gateway } = await setup(t);
+  await gateway.runtimeTurn(SESSION, { failed: { error: 'Ava is paused, so this was not started.', refused: true } });
+  await waitFor(() => photon.sent.length === 1);
+  // A failure the start-up sweep reports, with no event of the turn before it.
+  gateway.emit({ type: 'session.failed', sessionId: SESSION, error: 'The daemon stopped during this turn.' });
+  await waitFor(() => photon.sent.length === 2);
+  await pause(50);
+  assert.deepEqual(textsOf(photon), ['Ava is paused, so this was not started.', 'Something went wrong: The daemon stopped during this turn.']);
+});
+
+test('a failed turn under a conversation, like a task worker\'s, or on another channel is not texted', async (t) => {
+  const { photon, gateway } = await setup(t);
+  gateway.emit({ type: 'session.failed', sessionId: `${SESSION}:task:t1`, error: 'worker failed' });
+  gateway.emit({ type: 'session.failed', sessionId: `slack:ava:C1`, error: 'slack failed' });
+  gateway.emit({ type: 'session.failed', sessionId: `photon:bob:${PRINCIPAL}`, error: 'not ours' });
+  await pause(80);
+  assert.deepEqual(photon.sent, []);
+});
+
+test('"stop" from an approver ends a runtime turn in their chat and says Stopped. once, also when it ended a text waiting behind it', async (t) => {
+  const own = `photon:ava:${APPROVER}`;
+  const gateway = fakeGateway();
+  // The text queues behind the runtime turn until the stop ends it.
+  gateway.dispatch = (input) => {
+    gateway.dispatched.push(input);
+    return new Promise((_resolve, reject) => {
+      input.signal?.addEventListener('abort', () => reject(input.signal.reason), { once: true });
+    });
+  };
+  const { photon } = await setup(t, { gateway });
+  await gateway.runtimeTurn(own, { before: 'Writing up the results.', open: true });
+  await waitFor(() => photon.sent.length === 1);
+  photon.receive({ from: APPROVER, text: 'and the totals?' });
+  await waitFor(() => gateway.dispatched.length === 1);
+  photon.receive({ from: APPROVER, text: 'stop' });
+  await waitFor(() => photon.sent.length === 2);
+  await pause(120);
+  assert.deepEqual(gateway.aborted.map((entry) => entry.sessionId), [own]);
+  assert.deepEqual(textsOf(photon), ['Writing up the results.', 'Stopped.']);
+
+  // A stop with only the runtime turn running is told too.
+  await gateway.runtimeTurn(own, { before: 'Second write-up.', open: true });
+  await waitFor(() => photon.sent.length === 3);
+  photon.receive({ from: APPROVER, text: 'Stop.' });
+  await waitFor(() => photon.sent.length === 4);
+  await pause(80);
+  assert.deepEqual(textsOf(photon), ['Writing up the results.', 'Stopped.', 'Second write-up.', 'Stopped.']);
+});
+
+test('a text whose turn the start-up sweep failed is told the failure once, not again when its own repeat comes back failed', async (t) => {
+  const { photon, gateway } = await setup(t);
+  const dispatch = gateway.dispatch;
+  gateway.dispatch = async (input) => {
+    // The sweep fails the turn the last daemon was running, with no one
+    // here rendering it; the text's own delivery then finds it finished.
+    gateway.emit({ type: 'session.failed', sessionId: input.sessionId, error: 'The daemon stopped during this turn.' });
+    gateway.finished.set(input.idempotencyKey, {
+      id: input.sessionId,
+      status: 'failed',
+      lastError: 'The daemon stopped during this turn.',
+      messages: [{ role: 'user', content: input.userMessage, idempotencyKey: input.idempotencyKey, turnError: 'The daemon stopped during this turn.' }],
+    });
+    return dispatch(input);
+  };
+  photon.receive({ from: PRINCIPAL, text: 'run the export' });
+  await waitFor(() => photon.sent.length === 1);
+  await pause(150);
+  assert.deepEqual(textsOf(photon), ['Something went wrong: The daemon stopped during this turn.']);
+});
+
+test('a text whose turn failed with nothing texted ahead of it is still answered with the failure', async (t) => {
+  const { photon, gateway } = await setup(t);
+  const dispatch = gateway.dispatch;
+  gateway.dispatch = async (input) => {
+    gateway.finished.set(input.idempotencyKey, {
+      id: input.sessionId,
+      status: 'failed',
+      lastError: 'provider down',
+      messages: [{ role: 'user', content: input.userMessage, idempotencyKey: input.idempotencyKey, turnError: 'provider down' }],
+    });
+    return dispatch(input);
+  };
+  photon.receive({ from: PRINCIPAL, text: 'run the export' });
+  await waitFor(() => photon.sent.length === 1);
+  await pause(100);
+  assert.deepEqual(textsOf(photon), ["Something went wrong and I couldn't finish that: provider down"]);
+});
+
+test('the conversation a session lives in is its person, so the runtime\'s fallback for a task reaches them', async (t) => {
+  const { adapter, photon } = await setup(t);
+  assert.equal(adapter.sessionConversation('ava', SESSION), PRINCIPAL);
+  assert.equal(adapter.sessionConversation('ava', `photon:ava:${APPROVER}`), APPROVER);
+  for (const [agentId, sessionId] of [
+    ['bob', SESSION],
+    ['ava', `${SESSION}:task:t1`],
+    ['ava', `slack:ava:${PRINCIPAL}`],
+    ['ava', 'photon:ava'],
+    ['ava', 'photon:ava:not a handle'],
+    ['bob', `photon:bob:${PRINCIPAL}`],
+  ]) {
+    assert.equal(adapter.sessionConversation(agentId, sessionId), undefined, `${agentId} ${sessionId}`);
+  }
+  // What core's postToOrigin does with it.
+  const to = adapter.sessionConversation('ava', SESSION);
+  await (await adapter.resolveOutbound({ agentId: 'ava', to, speaker: { sessionId: SESSION, trust: 'agent' } })).post('[Background task t1 (ava) finished: The flight is booked.]');
+  assert.deepEqual(photon.sent.map((entry) => [entry.chat, entry.text]), [[spaceOf(PRINCIPAL), '[Background task t1 (ava) finished: The flight is booked.]']]);
 });
 
 test('a text whose turn the runtime finished first (after a restart) is not answered twice when its own repeat comes back finished', async (t) => {

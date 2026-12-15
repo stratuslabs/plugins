@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -183,4 +183,17 @@ test('a file left half-written by a crash is never taken for an earlier save', a
   const at = await save('ava', { id: 'att-9', name: 'IMG_1.PNG', bytes: Buffer.from('whole photo') });
   assert.deepEqual(readFileSync(at), Buffer.from('whole photo'));
   assert.ok(!path.basename(at).startsWith('.'));
+});
+
+test('a file already at the hidden name a save writes first is never written through, so a planted hard link changes nothing', async (t) => {
+  const { workspaces } = workspacesIn(t);
+  const workspace = workspaces.prepare('ava');
+  const dir = path.join(workspace, SAVED_DIR);
+  mkdirSync(dir, { recursive: true });
+  const kept = path.join(workspace, 'notes.txt');
+  writeFileSync(kept, 'my notes');
+  linkSync(kept, path.join(dir, `.${savedName({ id: 'att-9', name: 'IMG_1.PNG' }, 0)}.partial`));
+  const save = createFileSaver({ workspaces, now: () => 0 });
+  await assert.rejects(save('ava', { id: 'att-9', name: 'IMG_1.PNG', bytes: Buffer.from('photo') }), /EEXIST/);
+  assert.equal(readFileSync(kept, 'utf8'), 'my notes');
 });

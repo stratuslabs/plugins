@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -12,7 +12,9 @@ import path from 'node:path';
  * The rules are channel-slack's for the files it saves: the directory is
  * the workspace's own, never reached through a link; a file is created
  * new and never written over; and the directory is bounded, with a save
- * refused rather than older files deleted to make room.
+ * refused rather than older files deleted to make room. A file is written
+ * whole under a hidden `.partial` name first and only then given its own,
+ * so a name the agent is told about never holds half a file.
  */
 
 /** Under the agent's workspace, where texted files are saved. */
@@ -51,7 +53,8 @@ const alreadySaved = async (dir, names, id) => {
     return undefined;
   }
   for (const name of names) {
-    if (name.slice(name.indexOf('-') + 1).startsWith(`${tag}-`)) {
+    // A hidden name is a write that never finished.
+    if (!name.startsWith('.') && name.slice(name.indexOf('-') + 1).startsWith(`${tag}-`)) {
       const at = path.join(dir, name);
       const info = await lstat(at).catch(() => undefined);
       if (info?.isFile()) {
@@ -108,13 +111,16 @@ const savedDirectory = async (workspace) => {
   return dir;
 };
 
+const taken = (target) => Object.assign(new Error(`EEXIST: ${target} is already taken`), { code: 'EEXIST' });
+
 /**
  * Saves one file and answers its absolute path. `workspaces` is the host's
  * seam (PluginContext.workspaces): `prepare` makes the agent's workspace
  * with the host's permissions. Saves into one directory run one at a time,
- * so two at once can't both measure the same room and both write.
+ * so two at once can't both measure the same room and both write. `write`
+ * is for tests.
  */
-export const createFileSaver = ({ workspaces, now = Date.now, maxBytes = SAVED_MAX_BYTES, maxFiles = SAVED_MAX_FILES }) => {
+export const createFileSaver = ({ workspaces, now = Date.now, maxBytes = SAVED_MAX_BYTES, maxFiles = SAVED_MAX_FILES, write = (handle, bytes) => handle.writeFile(bytes) }) => {
   const chains = new Map();
   const serialized = (key, run) => {
     const next = (chains.get(key) ?? Promise.resolve()).catch(() => undefined).then(run);
@@ -137,22 +143,48 @@ export const createFileSaver = ({ workspaces, now = Date.now, maxBytes = SAVED_M
       }
       await ensureRoom(dir, names, bytes.length, { maxBytes, maxFiles });
       const target = path.join(dir, savedName({ id, name }, now()));
+      if (await lstat(target).then(() => true, () => false)) {
+        throw taken(target);
+      }
+      const partial = path.join(dir, `.${path.basename(target)}.partial`);
       // O_EXCL and O_NOFOLLOW guard the last component only, so the open
       // file is checked against its name before a byte is written: a
-      // directory swapped for a link on the way is caught, not followed.
-      const handle = await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+      // directory swapped for a link on the way is caught, not followed,
+      // and the file is left rather than removed through a name that just
+      // proved it can move.
+      const handle = await open(partial, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+      let removable = false;
+      let whole = false;
       try {
         const [canonical, named, held] = await Promise.all([
-          realpath(target).catch(() => undefined),
-          lstat(target).catch(() => undefined),
+          realpath(partial).catch(() => undefined),
+          lstat(partial).catch(() => undefined),
           handle.stat(),
         ]);
-        if (canonical !== target || named === undefined || named.dev !== held.dev || named.ino !== held.ino) {
-          throw new Error(`${target} moved as it was created`);
+        if (canonical !== partial || named === undefined || named.dev !== held.dev || named.ino !== held.ino) {
+          throw new Error(`${partial} moved as it was created`);
         }
-        await handle.writeFile(bytes);
+        removable = true;
+        await write(handle, bytes);
+        await handle.sync();
+        whole = true;
       } finally {
         await handle.close();
+        if (removable && !whole) {
+          await unlink(partial).catch(() => {});
+        }
+      }
+      // Its own name only once it is whole. Checked again just before, in
+      // case something took the name meanwhile: rename would replace it.
+      if (await lstat(target).then(() => true, () => false)) {
+        await unlink(partial).catch(() => {});
+        throw taken(target);
+      }
+      try {
+        await rename(partial, target);
+      } catch (error) {
+        await unlink(partial).catch(() => {});
+        throw error;
       }
       return target;
     });

@@ -150,3 +150,37 @@ test('a workspace that is itself a link, as the daemon makes one from the visibl
   assert.equal(path.dirname(at), path.join(visible, SAVED_DIR));
   assert.deepEqual(readFileSync(path.join(linked, SAVED_DIR, path.basename(at))), Buffer.from('png'));
 });
+
+test('a write that fails partway leaves no file under the saved name, so reading the attachment again saves it whole', async (t) => {
+  const { workspaces } = workspacesIn(t);
+  let clock = 0;
+  let failNext = true;
+  const save = createFileSaver({
+    workspaces,
+    now: () => clock++,
+    write: async (handle, bytes) => {
+      if (failNext) {
+        failNext = false;
+        await handle.write(bytes.subarray(0, 2));
+        throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+      }
+      await handle.writeFile(bytes);
+    },
+  });
+  await assert.rejects(save('ava', { id: 'att-9', name: 'IMG_1.PNG', bytes: Buffer.from('whole photo') }), /ENOSPC/);
+  const dir = path.join(workspaces.forAgent('ava'), SAVED_DIR);
+  assert.deepEqual(readdirSync(dir), [], 'nothing is left behind, under its name or any other');
+  const at = await save('ava', { id: 'att-9', name: 'IMG_1.PNG', bytes: Buffer.from('whole photo') });
+  assert.deepEqual(readFileSync(at), Buffer.from('whole photo'));
+});
+
+test('a file left half-written by a crash is never taken for an earlier save', async (t) => {
+  const { workspaces } = workspacesIn(t);
+  const dir = path.join(workspaces.prepare('ava'), SAVED_DIR);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, `.${savedName({ id: 'att-9', name: 'IMG_1.PNG' }, 0)}.partial`), 'wh');
+  const save = createFileSaver({ workspaces, now: () => 1 });
+  const at = await save('ava', { id: 'att-9', name: 'IMG_1.PNG', bytes: Buffer.from('whole photo') });
+  assert.deepEqual(readFileSync(at), Buffer.from('whole photo'));
+  assert.ok(!path.basename(at).startsWith('.'));
+});

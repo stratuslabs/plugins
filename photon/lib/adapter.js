@@ -439,8 +439,8 @@ export const createPhotonAdapter = ({
 
   /**
    * Reads who texts the agent on which shared-line number into
-   * `lineEntry.assigned` (`byHandle`: person -> pool number, and when it was
-   * read, `at`), one read at a time. A key that may not list assignments
+   * `lineEntry.assigned` (`byHandle`: person -> pool number; `at`, when a
+   * read last worked; `tried`, when one was last made), one read at a time. A key that may not list assignments
    * (it needs platforms:read) is told once and never asked again; any other
    * failure is warned of once until a read works. Never rejects.
    */
@@ -448,7 +448,7 @@ export const createPhotonAdapter = ({
     if (typeof lineEntry.client.assignments !== 'function') {
       return Promise.resolve();
     }
-    lineEntry.assigned ??= { byHandle: new Map(), at: undefined, refused: false, warned: false, reading: undefined };
+    lineEntry.assigned ??= { byHandle: new Map(), at: undefined, tried: undefined, refused: false, warned: false, reading: undefined };
     const known = lineEntry.assigned;
     if (known.refused) {
       return Promise.resolve();
@@ -463,6 +463,7 @@ export const createPhotonAdapter = ({
         }
       }
       known.byHandle = byHandle;
+      known.at = now();
       known.warned = false;
     }).catch((error) => {
       if (error instanceof PhotonRefused) {
@@ -473,7 +474,7 @@ export const createPhotonAdapter = ({
         warn(`photon: ${agentId} could not list its line's assignments, so it can't tell people which number they text it on: ${error.message}`);
       }
     }).finally(() => {
-      known.at = now();
+      known.tried = now();
       known.reading = undefined;
     });
     return known.reading;
@@ -482,9 +483,10 @@ export const createPhotonAdapter = ({
   /**
    * The shared-line number `handle` texts the agent on, as last read, or
    * undefined: no assignment (a dedicated line has none), or a key that may
-   * not list them. Never waits: when the list is an hour old, or lacks
-   * them and wasn't read in the last minute, it is read again in the
-   * background, for the next text.
+   * not list them. Never waits: when the last good read is an hour old, or
+   * the list lacks them, it is read again in the background, for the next
+   * text, at most once a minute, so a failed read is tried again soon
+   * rather than leaving an old list trusted.
    */
   const lineNumberFor = (agentId, lineEntry, handle) => {
     if (!lineEntry || handle === null) {
@@ -492,7 +494,8 @@ export const createPhotonAdapter = ({
     }
     const known = lineEntry.assigned;
     const age = known?.at === undefined ? Infinity : now() - known.at;
-    if (age >= LINES_KEPT_MS || (known?.byHandle.has(handle) !== true && age >= LINES_RETRY_MS)) {
+    const sinceTried = known?.tried === undefined ? Infinity : now() - known.tried;
+    if (sinceTried >= LINES_RETRY_MS && (age >= LINES_KEPT_MS || known?.byHandle.has(handle) !== true)) {
       void readLines(agentId, lineEntry);
     }
     return lineEntry.assigned?.byHandle.get(handle);

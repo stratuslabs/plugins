@@ -1371,3 +1371,32 @@ test('the number goes ahead of an inline reply\'s note, and a tapback is told wi
   await waitFor(() => gateway.dispatched.length === 2);
   assert.ok(!gateway.dispatched[1].userMessage.includes('+15551110001'));
 });
+
+test('a failed refresh of an hour-old list is tried again a minute later, not trusted for another hour', async (t) => {
+  let clock = Date.now();
+  const photon = createFakePhoton();
+  photon.assign(APPROVER, '+15551110001');
+  const { gateway } = await setup(t, { photon, now: () => clock });
+  photon.receive({ from: APPROVER, text: 'one' });
+  await waitFor(() => photon.sent.length === 1);
+  clock += 61 * 60_000;
+  photon.failAssignments(new Error('Photon: 503 UNAVAILABLE'));
+  photon.receive({ from: APPROVER, text: 'two' });
+  await waitFor(() => photon.sent.length === 2);
+  await waitFor(() => photon.assignmentReads() === 2);
+  photon.failAssignments(undefined);
+  photon.release(APPROVER);
+  photon.assign(APPROVER, '+15551110009');
+  clock += 61_000;
+  photon.receive({ from: APPROVER, text: 'three' });
+  await waitFor(() => photon.sent.length === 3);
+  photon.receive({ from: APPROVER, text: 'four' });
+  await waitFor(() => photon.sent.length === 4);
+  assert.deepEqual(gateway.dispatched.map((input) => input.userMessage), [
+    `${lineNote('+15551110001')}\none`,
+    `${lineNote('+15551110001')}\ntwo`,
+    `${lineNote('+15551110001')}\nthree`,
+    `${lineNote('+15551110009')}\nfour`,
+  ]);
+  assert.equal(photon.assignmentReads(), 3);
+});

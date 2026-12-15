@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parseVapiConfig } from '../lib/config.js';
 import { baseConfig, CALLER, PHONE_NUMBER_ID, SECRETS } from './helpers.js';
@@ -97,6 +98,16 @@ test('voice, transcriber and firstMessage are passed through when they have the 
   assert.throws(() => parseVapiConfig(baseConfig({ vapiLogs: 'no' }), secrets()), /vapiLogs/);
 });
 
+test('turn-taking plans must be objects; a top-level plan is the default and an agent entry replaces it whole', () => {
+  assert.throws(() => parseVapiConfig(baseConfig({ startSpeakingPlan: 0.6 }), secrets()), /startSpeakingPlan must be an object/);
+  assert.throws(() => parseVapiConfig(baseConfig({ stopSpeakingPlan: [2] }), secrets()), /stopSpeakingPlan must be an object/);
+  const fromTop = parseVapiConfig(baseConfig({}, { stopSpeakingPlan: { numWords: 2, voiceSeconds: 0.3 } }), secrets()).agents.get('blair');
+  assert.deepEqual(fromTop.stopSpeakingPlan, { numWords: 2, voiceSeconds: 0.3 });
+  assert.equal(fromTop.startSpeakingPlan, undefined);
+  const replaced = parseVapiConfig(baseConfig({ stopSpeakingPlan: { numWords: 1 } }, { stopSpeakingPlan: { numWords: 2, voiceSeconds: 0.3 } }), secrets()).agents.get('blair');
+  assert.deepEqual(replaced.stopSpeakingPlan, { numWords: 1 });
+});
+
 test('an agent missing a required secret is skipped with a reason that names the secret, not its value', () => {
   const parsed = parseVapiConfig(baseConfig(), { blair: { webhookSecret: SECRETS.webhookSecret, publicKey: SECRETS.publicKey } });
   assert.equal(parsed.agents.size, 0);
@@ -149,4 +160,73 @@ test('the filler and the handoff default to 3 and 12 seconds, and must come in t
   assert.throws(() => parseVapiConfig(baseConfig({ handOffAfterSeconds: 25, timeoutSeconds: 0 }), secrets()), /less than timeoutSeconds \(20\)/);
   assert.equal(parseVapiConfig(baseConfig({ handOffAfterSeconds: 25, timeoutSeconds: 40 }), secrets()).agents.get('blair').handOffAfterSeconds, 25);
   assert.throws(() => parseVapiConfig(baseConfig({ handOffAfterSeconds: 0 }), secrets()), /handOffAfterSeconds must be a number from 1 to 300/);
+});
+
+const VOICE_LAYER = { url: 'https://llm.example.com/v1/chat/completions', model: 'fast-1' };
+
+test('voiceLayer is off unless set; set, it carries the url, the model and the stored voiceKey', () => {
+  assert.equal(parseVapiConfig(baseConfig(), secrets({ voiceKey: 'test-voice-key' })).agents.get('blair').voiceLayer, undefined);
+  const parsed = parseVapiConfig(baseConfig({ voiceLayer: VOICE_LAYER }), secrets({ voiceKey: 'test-voice-key' }));
+  assert.deepEqual(parsed.agents.get('blair').voiceLayer, { ...VOICE_LAYER, key: 'test-voice-key' });
+  assert.deepEqual(parsed.notes, []);
+  const top = parseVapiConfig(baseConfig({}, { voiceLayer: VOICE_LAYER }), secrets({ voiceKey: 'test-voice-key' }));
+  assert.deepEqual(top.agents.get('blair').voiceLayer, { ...VOICE_LAYER, key: 'test-voice-key' }, 'a top-level voiceLayer is every agent\'s default');
+});
+
+test('voiceLayer with no stored voiceKey still carries the agent, with the fixed lines and a note on how to store it', () => {
+  const parsed = parseVapiConfig(baseConfig({ voiceLayer: VOICE_LAYER }), secrets());
+  const blair = parsed.agents.get('blair');
+  assert.ok(blair, 'the phone line itself does not depend on the voice layer');
+  assert.equal(blair.voiceLayer, undefined);
+  assert.equal(parsed.notes.length, 1);
+  assert.match(parsed.notes[0].why, /voiceKey/);
+  assert.match(parsed.notes[0].why, /stratus channel set vapi --agent blair voiceKey/);
+  const local = parseVapiConfig(baseConfig({ voiceLayer: { url: 'http://127.0.0.1:8080/v1/chat/completions', model: 'local' } }), secrets());
+  assert.deepEqual(local.agents.get('blair').voiceLayer, { url: 'http://127.0.0.1:8080/v1/chat/completions', model: 'local' }, 'a model server on this machine needs no key');
+  assert.deepEqual(local.notes, []);
+});
+
+test('voiceLayer takes an https url, or http only on this machine, and a model name, and nothing else', () => {
+  const bad = [
+    'fast',
+    { model: 'fast-1' },
+    { url: 'http://llm.example.com/v1/chat/completions', model: 'fast-1' },
+    { url: 'https://user:pw@llm.example.com/v1/chat/completions', model: 'fast-1' },
+    { url: 'not a url', model: 'fast-1' },
+    { url: VOICE_LAYER.url },
+    { url: VOICE_LAYER.url, model: '' },
+    { url: VOICE_LAYER.url, model: 'fast\n1' },
+    { ...VOICE_LAYER, temperature: 0.2 },
+  ];
+  for (const voiceLayer of bad) {
+    assert.throws(() => parseVapiConfig(baseConfig({ voiceLayer }), secrets({ voiceKey: 'k' })), /voiceLayer/, JSON.stringify(voiceLayer));
+  }
+  for (const host of ['127.0.0.1', 'localhost', '[::1]']) {
+    const url = `http://${host}:8080/v1/chat/completions`;
+    assert.equal(parseVapiConfig(baseConfig({ voiceLayer: { url, model: 'm' } }), secrets()).agents.get('blair').voiceLayer.url, url);
+  }
+});
+
+test("allowFrom can name a caller as { name, number }, and a name is one caller's", () => {
+  const blair = parseVapiConfig(baseConfig({ allowFrom: [{ name: ' Dylan ', number: CALLER }, '+15555550142'] }), secrets()).agents.get('blair');
+  assert.deepEqual([...blair.allowFrom], [CALLER, '+15555550142']);
+  assert.deepEqual([...blair.callerNames], [[CALLER, 'Dylan']]);
+  assert.equal(parseVapiConfig(baseConfig(), secrets()).agents.get('blair').callerNames.size, 0);
+  const fails = (allowFrom, pattern) => assert.throws(() => parseVapiConfig(baseConfig({ allowFrom }), secrets()), pattern);
+  fails([{ name: 'Dylan', number: CALLER }, { name: 'dylan', number: '+15555550142' }], /allowFrom gives the name "dylan" to two callers/);
+  fails([{ name: 'Dylan', number: CALLER }, { name: 'Dee', number: CALLER }], /allowFrom names the number ending 0100 both "Dylan" and "Dee"/);
+  for (const name of ['', '   ', '+15555550142', 'me@example.com', '5550142', 'x'.repeat(41), 'Dylan\nsays hi', 7]) {
+    fails([{ name, number: CALLER }], /which is not a name/);
+  }
+  fails([{ name: 'Dylan', number: '555-0100' }], /E\.164/);
+  fails([{ name: 'Dylan' }], /E\.164/);
+  fails([{ name: 'Dylan', number: CALLER, handle: CALLER }], /only a "name" and a "number"/);
+});
+
+test("the manifest's schema lets the host accept a named caller, so the parser gets to check it", () => {
+  const items = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).stratus.config.properties.allowFrom.items;
+  assert.deepEqual(items.type, ['string', 'object']);
+  assert.deepEqual(Object.keys(items.properties), ['name', 'number']);
+  assert.deepEqual(items.required, ['name', 'number']);
+  assert.equal(items.additionalProperties, false);
 });

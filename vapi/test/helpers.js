@@ -72,12 +72,18 @@ export const postLlm = (port, body, options = {}) => {
   return post(port, '/vapi/llm/chat/completions', body, key === undefined ? {} : { authorization: `Bearer ${key}` });
 };
 
-/** The text an SSE chat-completions answer streamed, joined. */
-export const spokenText = (sse) => sse
+/** Each piece of text an SSE chat-completions answer streamed, in order. */
+export const pieces = (sse) => sse
   .split('\n')
   .filter((line) => line.startsWith('data: ') && line !== 'data: [DONE]')
   .map((line) => JSON.parse(line.slice('data: '.length)).choices?.[0]?.delta?.content ?? '')
-  .join('');
+  .filter((piece) => piece.length > 0);
+
+/** Vapi's pattern for its flush token, which it acts on and never speaks. */
+const FLUSH_TOKEN = /<\s*flush\s*\/?>|<\s*\/\s*flush\s*>/gi;
+
+/** The text an SSE chat-completions answer streamed, joined, as Vapi speaks it: without flush tokens. */
+export const spokenText = (sse) => pieces(sse).join('').replace(FLUSH_TOKEN, '');
 
 /** Waits for pending timers and I/O to run. */
 export const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -93,9 +99,13 @@ export const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms
  * `merge`, a dispatch that opts into merged turns while one runs on its
  * session joins it the way core steers one in: its key goes on the turn's
  * message (`absorbedKeys`), and it settles with the turn, before the
- * turn's own caller.
+ * turn's own caller. `activeTurnId` names the `turnId` of the turn running
+ * on a session (the first one started there and not settled), as the host
+ * does, unless `activeTurnIds` is false (a host without it). `notice`
+ * starts a turn nobody on the line asked for, the way core dispatches a
+ * background task's result: no `turnId`, announced as running.
  */
-export const scriptedGateway = ({ autoReply, merge = false } = {}) => {
+export const scriptedGateway = ({ autoReply, merge = false, activeTurnIds = true } = {}) => {
   const handlers = new Set();
   const turns = new Map();
   const sessions = new Map();
@@ -160,6 +170,20 @@ export const scriptedGateway = ({ autoReply, merge = false } = {}) => {
       }
       return turn.promise;
     },
+    /** Starts a background task's result turn on the session, with no `turnId`; the test finishes it. */
+    notice(sessionId, text = '[A background task finished.]') {
+      const turn = { input: { sessionId, agentId: 'blair', userMessage: text, idempotencyKey: `task:${gateway.started.length}:outcome` }, settled: false, steered: [] };
+      turn.promise = new Promise((resolve, reject) => {
+        turn.resolve = resolve;
+        turn.reject = reject;
+      });
+      gateway.started.push(turn);
+      const session = sessions.get(sessionId) ?? { id: sessionId, status: 'running', messages: [] };
+      sessions.set(sessionId, session);
+      session.messages.push({ role: 'user', content: text, idempotencyKey: turn.input.idempotencyKey });
+      session.status = 'running';
+      return gateway.bus.emit({ type: 'session.updated', sessionId, status: 'running' }).then(() => turn);
+    },
     session: (sessionId) => sessions.get(sessionId),
     /** Where a session came from, or undefined when it doesn't exist, like the host's. */
     sessionRouting: async (sessionId) => (sessions.has(sessionId) ? { agentId: 'blair', metadata: { channel: 'vapi' } } : undefined),
@@ -205,6 +229,9 @@ export const scriptedGateway = ({ autoReply, merge = false } = {}) => {
       return true;
     },
   };
+  if (activeTurnIds) {
+    gateway.activeTurnId = (sessionId) => gateway.started.find((turn) => turn.input.sessionId === sessionId && !turn.settled)?.input.turnId;
+  }
   return gateway;
 };
 
@@ -242,20 +269,25 @@ export const openLlm = (port, body, { key = SECRETS.llmKey } = {}) => {
   };
 };
 
-/** A plugin context that hands out the given transport secrets and records what registers. */
+/** A plugin context that hands out the given transport secrets and records what registers: channels, then tools. */
 export const fakeContext = (secrets = { blair: { ...SECRETS } }) => {
   const logs = [];
   const warnings = [];
   const registered = [];
+  const tools = [];
   return {
     logs,
     warnings,
     registered,
+    registeredTools: tools,
     log: (line) => logs.push(line),
     warn: (line) => warnings.push(line),
     channels: {
       transportSecrets: async (kind) => (kind === 'vapi' ? secrets : {}),
       register: (contribution) => registered.push(contribution),
+    },
+    tools: {
+      register: (tool) => tools.push(tool),
     },
   };
 };

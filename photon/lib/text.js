@@ -1,0 +1,248 @@
+/**
+ * Turning an agent's markdown into text messages. iMessage shows no
+ * markdown, so emphasis markers are dropped, a link keeps its URL beside
+ * its words, headings become plain lines, and a fenced code block is
+ * indented instead of fenced. `formattedTextsOf` keeps the emphasis as
+ * iMessage formatting instead: bold, italic and strikethrough ranges over
+ * the same plain text.
+ */
+
+const FENCE = /^\s*(```|~~~)/;
+
+/**
+ * While emphasis is kept, each run of it is marked in the text by a pair of
+ * private-use characters, taken out again by `unmark`. Text that already
+ * holds one goes out plain.
+ */
+const MARKS = {
+  bold: ['\ue000', '\ue001'],
+  italic: ['\ue002', '\ue003'],
+  strikethrough: ['\ue004', '\ue005'],
+};
+const MARK = /[\ue000-\ue005]/;
+const NO_MARKS = { bold: ['', ''], italic: ['', ''], strikethrough: ['', ''] };
+
+// The italic rules look at the characters around a marker. A mark left by
+// bold before them is looked through, so marking never changes the text.
+const inline = (line, marks = NO_MARKS) => line
+  // [words](url) -> words (url); a bare autolink keeps its URL.
+  .replace(/!?\[([^\]]*)\]\((\S+?)(?:\s+"[^"]*")?\)/g, (_m, words, url) => (words && words !== url ? `${words} (${url})` : url))
+  .replace(/<(https?:\/\/[^>\s]+)>/g, '$1')
+  // Bold and italics, either marker; never inside a word for _.
+  .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, (_m, _marker, words) => `${marks.bold[0]}${words}${marks.bold[1]}`)
+  .replace(/(?<![\w*][\ue000-\ue005]*)\*(?=\S)([^*\n]*?\S)\*(?![\ue000-\ue005]*\w)/g, (_m, words) => `${marks.italic[0]}${words}${marks.italic[1]}`)
+  .replace(/(?<!\w[\ue000-\ue005]*)_(?=\S)([^_\n]*?\S)_(?![\ue000-\ue005]*\w)/g, (_m, words) => `${marks.italic[0]}${words}${marks.italic[1]}`)
+  .replace(/~~(?=\S)([\s\S]*?\S)~~/g, (_m, words) => `${marks.strikethrough[0]}${words}${marks.strikethrough[1]}`)
+  .replace(/`([^`\n]+)`/g, '$1');
+
+/**
+ * Markdown as plain text. With `marks`, emphasis stays marked (`MARKS`) and
+ * a heading, which has no size in a text, is marked bold.
+ */
+export const toPlainText = (markdown, { marks = false } = {}) => {
+  const out = [];
+  let inCode = false;
+  for (const line of String(markdown ?? '').replace(/\r\n?/g, '\n').split('\n')) {
+    if (FENCE.test(line)) {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) {
+      out.push(line.length > 0 ? `    ${line}` : '');
+      continue;
+    }
+    const heading = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+    if (heading) {
+      const words = inline(heading[1], marks ? MARKS : NO_MARKS);
+      // Never a mark around nothing: an empty heading stays an empty line.
+      out.push(marks && /[^\s\ue000-\ue005]/.test(words) ? `${MARKS.bold[0]}${words}${MARKS.bold[1]}` : words);
+      continue;
+    }
+    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      out.push('');
+      continue;
+    }
+    out.push(inline(line.replace(/^(\s*)[*+]\s+/, '$1- '), marks ? MARKS : NO_MARKS));
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+};
+
+/** Longest single message; a longer reply goes as several, split at paragraphs, then lines, then words. */
+export const MESSAGE_LIMIT = 4000;
+
+export const splitMessages = (text, limit = MESSAGE_LIMIT) => {
+  const pieces = [];
+  let rest = String(text ?? '').trim();
+  while (rest.length > limit) {
+    const window = rest.slice(0, limit + 1);
+    let cut = window.lastIndexOf('\n\n');
+    if (cut < limit / 2) {
+      cut = window.lastIndexOf('\n');
+    }
+    if (cut < limit / 2) {
+      cut = window.lastIndexOf(' ');
+    }
+    if (cut < limit / 2) {
+      cut = limit;
+      // Never split a surrogate pair.
+      const code = rest.charCodeAt(cut - 1);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        cut -= 1;
+      }
+    }
+    pieces.push(rest.slice(0, cut).trimEnd());
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest.length > 0) {
+    pieces.push(rest);
+  }
+  return pieces;
+};
+
+/** The most texts one thing the agent says goes out as; past it, the rest joins the last one. */
+export const BUBBLE_LIMIT = 6;
+
+const LIST_ITEM = /^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s+/;
+const HEADING_ONLY = /^\s{0,3}#{1,6}\s+[^\n]*$/;
+
+/** Markdown cut at blank lines, except inside a fenced code block. */
+const blocksOf = (markdown) => {
+  const blocks = [];
+  let current = [];
+  let inCode = false;
+  for (const line of String(markdown ?? '').replace(/\r\n?/g, '\n').split('\n')) {
+    if (FENCE.test(line)) {
+      inCode = !inCode;
+    } else if (!inCode && line.trim().length === 0) {
+      if (current.length > 0) {
+        blocks.push(current.join('\n'));
+        current = [];
+      }
+      continue;
+    }
+    current.push(line);
+  }
+  if (current.length > 0) {
+    blocks.push(current.join('\n'));
+  }
+  return blocks;
+};
+
+/**
+ * One thing the agent said, as the texts it goes out as: a text per
+ * paragraph, the way people text. A list (its items and their indented
+ * lines), a code block and a table stay in one text, and a heading or a
+ * paragraph ending in a colon goes in the same text as what it introduces.
+ * Past `limit` texts, the rest joins the last one, so a long answer
+ * doesn't arrive as twenty. Each text is plain (`toPlainText`) and at most
+ * `length` long (`splitMessages`); one with nothing left once formatted is
+ * dropped.
+ */
+export const bubblesOf = (markdown, { limit = BUBBLE_LIMIT, length = MESSAGE_LIMIT } = {}) => (
+  paragraphTextsOf(markdown, { limit }).flatMap((text) => splitMessages(text, length))
+);
+
+/** `bubblesOf` before any text is cut to length; with `marks`, emphasis marked. */
+const paragraphTextsOf = (markdown, { limit = BUBBLE_LIMIT, marks = false } = {}) => {
+  const groups = [];
+  let previous;
+  for (const block of blocksOf(markdown)) {
+    const list = LIST_ITEM.test(block);
+    const joins = previous !== undefined
+      && (previous.opens || (list && previous.list) || (previous.list && /^\s/.test(block)));
+    if (joins) {
+      previous.blocks.push(block);
+      previous.list = list || previous.list;
+    } else {
+      previous = { blocks: [block], list };
+      groups.push(previous);
+    }
+    previous.opens = HEADING_ONLY.test(block) || block.trimEnd().endsWith(':');
+  }
+  const texts = groups.map((group) => toPlainText(group.blocks.join('\n\n'), { marks }))
+    .filter((text) => (marks ? text.replace(/[\ue000-\ue005]/g, '') : text).length > 0);
+  return texts.length > limit ? [...texts.slice(0, limit - 1), texts.slice(limit - 1).join('\n\n')] : texts;
+};
+
+/**
+ * Marked text (`MARKS`) as its plain text and the formatting ranges the
+ * marks made, in UTF-16 code units, sorted by where they start. A run of a
+ * kind inside another of the same kind (bold words in a heading) is part of
+ * the outer one, which ends at its own closing mark. A closing mark with no
+ * run open is dropped.
+ */
+const unmark = (marked) => {
+  const kinds = Object.entries(MARKS);
+  // type -> { start, depth } of the outermost run of that type now open.
+  const open = new Map();
+  const ranges = [];
+  let text = '';
+  for (const char of marked) {
+    const kind = kinds.find(([, pair]) => pair.includes(char));
+    if (!kind) {
+      text += char;
+      continue;
+    }
+    const [type, [opener]] = kind;
+    const run = open.get(type);
+    if (char === opener) {
+      if (run) {
+        run.depth += 1;
+      } else {
+        open.set(type, { start: text.length, depth: 1 });
+      }
+    } else if (run) {
+      run.depth -= 1;
+      if (run.depth === 0) {
+        open.delete(type);
+        if (text.length > run.start) {
+          ranges.push({ type, start: run.start, length: text.length - run.start });
+        }
+      }
+    }
+  }
+  return { text, ranges: ranges.sort((a, b) => a.start - b.start) };
+};
+
+/**
+ * What the agent wrote, as the texts it goes out as, each with the emphasis
+ * it had as Photon's `formatting`: bold, italic and strikethrough ranges, in
+ * UTF-16 code units into that text, the way Photon counts them. The texts
+ * are exactly what `bubblesOf` (with `bubbles`) or `toPlainText` and
+ * `splitMessages` make; a run cut across two texts is formatted in each.
+ * Phones before iOS 18 show the text without it.
+ */
+export const formattedTextsOf = (markdown, { bubbles = false, limit = BUBBLE_LIMIT, length = MESSAGE_LIMIT } = {}) => {
+  const source = String(markdown ?? '');
+  const marks = !MARK.test(source);
+  const sources = bubbles ? paragraphTextsOf(source, { limit, marks }) : [toPlainText(source, { marks })];
+  return sources.flatMap((marked) => {
+    const { text, ranges } = marks ? unmark(marked) : { text: marked, ranges: [] };
+    let from = 0;
+    return splitMessages(text, length).map((piece) => {
+      // Each piece is the plain text's next words; only spaces between them were dropped.
+      const start = text.indexOf(piece, from);
+      const end = start + piece.length;
+      from = end;
+      const formatting = ranges
+        .filter((range) => range.start < end && range.start + range.length > start)
+        .map((range) => {
+          const first = Math.max(range.start, start);
+          return { type: range.type, start: first - start, length: Math.min(range.start + range.length, end) - first };
+        });
+      return { text: piece, formatting };
+    });
+  });
+};
+
+/** Whether `text` holds a web link, for Messages to preview. */
+export const hasLink = (text) => /\bhttps?:\/\/[^\s/$.?#][^\s]*/i.test(String(text ?? ''));
+
+/** Whether `value` is one emoji, as one character a person sees, keycaps (1️⃣, #️⃣) included. */
+export const isOneEmoji = (value) => {
+  if (typeof value !== 'string' || value.length === 0) {
+    return false;
+  }
+  const graphemes = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value)];
+  return graphemes.length === 1 && /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u.test(value);
+};

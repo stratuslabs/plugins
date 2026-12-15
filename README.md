@@ -13,7 +13,11 @@ agent's core any bigger.
 | [`plugin-peer`](./peer) | `peer.delegate`: hand a task to an agent on another Stratus daemon and get its answer | Signed HTTP, a secret per pair of agents, and one hop budget (`maxDepth`, default 3) shared by every daemon in a chain |
 | [`plugin-a2ui`](./a2ui) | `ui.render`, `ui.catalog`: an agent shows a native screen as A2UI v1.0, validated against your catalogs | Comes with the `a2ui-screens` skill |
 | [`plugin-json-render`](./json-render) | `chat.card`: an agent posts a native Slack card (fields, a table, charts, link buttons) from a json-render spec, checked before it goes out | Comes with the `json-render-cards` skill. Needs a daemon with tool posts (agent#626) |
+| [`plugin-discord`](./discord) | A `discord` channel: each agent answers as its own Discord bot in DMs and the guild channels you allowlist, and asks for approvals with buttons only its approvers can press | One Discord application per agent, with Message Content Intent on. Its bot token is the channel's secret (`stratus channel set discord`). Needs Stratus 0.14 or later |
+| [`plugin-vapi`](./vapi) | A `vapi` channel: a phone line to an agent through [Vapi](https://vapi.ai). Numbers you allow call in, the agent answers with its own soul, memory and tools, and with `summaryTo` it posts a summary of the call where you say. The agent can hang up with `call.hangup` | Early: used on real calls through a Cloudflare Tunnel. Needs a Vapi account, a number per agent, and a public HTTPS address for its loopback listener (its README has a Cloudflare Tunnel setup) |
+| [`plugin-photon`](./photon) | A `photon` channel: text an agent over iMessage on a line [Photon](https://photon.codes) hosts, with approvals by text and files both ways | Needs a Photon 2.0 project (`pho_prj_…`) and its API key. Replaces `plugin-imessage-photon`, whose 0.2 reads Photon 1.0 projects |
 | [`plugin-pager`](./pager) | A `pager` channel: a handheld device on your network talks to agents by push-to-talk, shows their replies and alerts, and answers approvals | Experimental. Device protocol in [PROTOCOL.md](./pager/PROTOCOL.md); local speech needs a Mac |
+| [`plugin-video`](./video) | `video.read`: an agent looks at a video file (MP4, MOV, WebM, MKV) as up to 12 frames taken where the scene changes, each with its timestamp | Needs ffmpeg on the host. Reads the agent's workspace by default, where Slack saves videos. Frames only, no audio |
 | [`plugin-sandbox`](./sandbox) | A `sandbox` executor: every agent command runs under `sandbox-exec` and can write only the agent's workspace | macOS. Turn it on with `"executor": "sandbox"` |
 | [`plugin-backup`](./backup) | `stratus-backup`: a nightly, model-free copy of a Stratus home in a private git repo, with age encryption you choose per kind of file | A command, not an agent tool |
 | [`plugin-dreams`](./dreams) | Overnight experiment dreams: in a nightly window, run [overnight-experimenter](https://github.com/dylanfeltus/overnight-experimenter) at most once per experiment, and `dreams.report` in the morning | macOS. Runs host code under `sandbox-exec`; read its README first |
@@ -24,6 +28,8 @@ agent's core any bigger.
 
 Each is released to npm as `@stratusagent/plugin-<name>` from the directory
 of the same name, on its own version (see [Releasing a plugin](#releasing-a-plugin)).
+Most haven't had their first release yet, so check
+`npm view @stratusagent/plugin-<name>` before you install one.
 A package that moved here from the agent repository keeps its npm name, so
 `provider-openai` is still `@stratusagent/provider-openai` and `memory-sqlite`
 is still `@stratusagent/memory-sqlite`.

@@ -72,6 +72,8 @@ export const STATUS_LIMIT = 8;
 
 /** What the screen says when a long turn lets the device go. */
 export const HAND_OFF_SCREEN = 'Still working on it. The answer will come as an alert.';
+/** The most an `activity` frame says: the core's own limit for a tool's words. */
+export const ACTIVITY_LIMIT = 40;
 const TRANSCRIPT_LIMIT = 140;
 const NAME_LIMIT = 32;
 const MAX_AVATAR_SIZES = 4;
@@ -152,6 +154,10 @@ export const createPagerAdapter = ({
   }
   const approvals = new Map(); // requestId -> { devices: Set, frame, shownInFull }
   const rendering = new Map(); // sessionId -> turns this adapter is waiting on
+  // sessionId -> the turn a device is thinking on there: its dispatch key,
+  // what the device was last told it is doing, and the background tasks
+  // that turn started.
+  const thinking = new Map();
   const inFlight = new Set();
 
   const track = (promise) => {
@@ -353,15 +359,26 @@ export const createPagerAdapter = ({
 
   // --- voice turns --------------------------------------------------------
 
-  const deliverReply = async (runtime, agentId, turnId, reply, timing) => {
+  /**
+   * A reply the device can't get now is kept as an alert, except a
+   * greeting's: a greeting never becomes an alert, so it is dropped.
+   */
+  const deliverReply = async (runtime, agentId, turnId, reply, timing, { greeting = false } = {}) => {
     const deviceId = runtime.config.id;
+    const keepForLater = async (why) => {
+      if (greeting) {
+        log(`pager: ${deviceId} turn ${turnId}: the device left ${why}, so the greeting is dropped`);
+        return;
+      }
+      if (reply.trim().length > 0) await queueAlert(deviceId, agentId, reply);
+    };
     // The device can take over a speaking turn by starting another one.
     const turn = runtime.turn?.turnId === turnId ? runtime.turn : undefined;
     if (turn) turn.phase = 'speaking';
     if (!live(runtime)) {
       // Gone (or back but not yet welcomed) before the answer was ready:
       // kept for it as an alert, sent after its next welcome.
-      if (reply.trim().length > 0) await queueAlert(deviceId, agentId, reply);
+      await keepForLater('before the reply was ready');
       return;
     }
     sendTo(deviceId, { type: 'reply', turnId, agentId, screen: screenText(reply) });
@@ -388,6 +405,9 @@ export const createPagerAdapter = ({
     const shape = createSpeakerShaper(config.speech?.speaker ?? {});
     let sent = 0;
     let speaking = false;
+    // Speech belongs to the connection its speak.start went to. A device
+    // back on a new connection can't place frames without that start.
+    let speakingOn;
     let firstAt;
     try {
       while (sent < MAX_SPEECH_BYTES && !turn?.superseded) {
@@ -403,10 +423,12 @@ export const createPagerAdapter = ({
         if (sent + chunk.length > MAX_SPEECH_BYTES) chunk = chunk.subarray(0, MAX_SPEECH_BYTES - sent);
         if (chunk.length === 0) continue;
         const conn = live(runtime);
-        if (!conn) return;
         if (turn?.superseded) break;
+        // Gone, or back on another connection: what's left isn't said.
+        if (!conn || (speaking && conn !== speakingOn)) break;
         if (!speaking) {
           speaking = true;
+          speakingOn = conn;
           if (turn) turn.speaking = true;
           firstAt = Date.now();
           conn.send({ type: 'state', turnId, agentId, state: 'speaking' });
@@ -427,13 +449,27 @@ export const createPagerAdapter = ({
       log(`pager: ${deviceId} turn ${turnId}: a new turn took over, so the rest of this reply isn't spoken`);
       return;
     }
+    const conn = live(runtime);
+    if (!conn) {
+      // The device left before this reply was all said, and isn't back
+      // yet: like a reply ready while it was away, it's kept as an alert.
+      if (!greeting) log(`pager: ${deviceId} turn ${turnId}: the device left before the reply was said, so it's kept as an alert`);
+      await keepForLater('before the reply was said');
+      return;
+    }
+    if (speaking && conn !== speakingOn) {
+      // Back on a new connection partway through: the rest isn't spoken
+      // there, but the reply is shown again as text and the turn ends.
+      log(`pager: ${deviceId} turn ${turnId}: the device came back on a new connection while this reply was spoken, so it gets the reply as text`);
+      conn.send({ type: 'reply', turnId, agentId, screen: screenText(reply) });
+      conn.send({ type: 'state', turnId, agentId, state: 'idle' });
+      return;
+    }
     if (!speaking) {
       fail(deviceId, 'tts_failed', 'The reply could not be spoken.', turnId);
       sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
       return;
     }
-    const conn = live(runtime);
-    if (!conn) return;
     conn.send({ type: 'speak.end', turnId });
     conn.send({ type: 'state', turnId, agentId, state: 'idle' });
     // One line per spoken turn, timings only: where the wait went, without
@@ -481,6 +517,11 @@ export const createPagerAdapter = ({
 
     const sessionId = sessionFor(agentId, deviceId);
     rendering.set(sessionId, (rendering.get(sessionId) ?? 0) + 1);
+    const shown = { deviceId, turnId, agentId, key, activity: undefined, tasks: new Set() };
+    thinking.set(sessionId, shown);
+    const doneThinking = () => {
+      if (thinking.get(sessionId) === shown) thinking.delete(sessionId);
+    };
     let session;
     let repeat;
     const asked = Date.now();
@@ -492,9 +533,13 @@ export const createPagerAdapter = ({
     // quietly, since the device has already moved on.
     let handedOff = false;
     let handOffTimer;
+    const turnState = runtime.turn?.turnId === turnId ? runtime.turn : undefined;
+    if (turnState) turnState.shown = shown;
     const handOffNow = ({ quiet = false } = {}) => {
       if (handedOff) return;
       handedOff = true;
+      doneThinking();
+      if (turnState) turnState.handedOff = true;
       clearTimeout(handOffTimer);
       if (!quiet) {
         if (!greeting) sendTo(deviceId, { type: 'reply', turnId, agentId, screen: HAND_OFF_SCREEN });
@@ -543,6 +588,7 @@ export const createPagerAdapter = ({
       return;
     } finally {
       clearTimeout(handOffTimer);
+      doneThinking();
       const left = (rendering.get(sessionId) ?? 1) - 1;
       if (left > 0) rendering.set(sessionId, left);
       else rendering.delete(sessionId);
@@ -572,7 +618,7 @@ export const createPagerAdapter = ({
       sendTo(deviceId, { type: 'state', turnId, agentId, state: 'idle' });
       return;
     }
-    await deliverReply(runtime, agentId, turnId, turnReplyFor(session, key) ?? '', { heardMs, agentMs: Date.now() - asked });
+    await deliverReply(runtime, agentId, turnId, turnReplyFor(session, key) ?? '', { heardMs, agentMs: Date.now() - asked }, { greeting });
   };
 
   const finishListening = (runtime) => {
@@ -661,6 +707,22 @@ export const createPagerAdapter = ({
     }
     if (!admitsSender(config.senderPolicy, deviceId)) {
       fail(deviceId, 'agent_not_allowed', 'This device may not start conversations: it is not one of the principals.', turnId);
+      return;
+    }
+    const inFlight = runtime.turn;
+    if (inFlight?.turnId === turnId) {
+      // The device lost its connection during this turn and asks after it
+      // again on the new one. It is the same turn, not a new press: it
+      // carries on and answers here, and the audio sent with this
+      // `listen.start` is not recorded. A thinking turn says so now; a
+      // handed-off one is over for the device (its answer comes as an
+      // alert); one being heard or spoken has its next frame on the way.
+      log(`pager: ${deviceId} turn ${turnId}: sent again over a new connection, so the turn carries on there`);
+      if (inFlight.phase === 'thinking') {
+        sendTo(deviceId, { type: 'state', turnId, agentId, state: inFlight.handedOff ? 'idle' : 'thinking' });
+        const doing = inFlight.handedOff ? undefined : inFlight.shown?.activity;
+        if (doing !== undefined) sendTo(deviceId, { type: 'activity', turnId, agentId, activity: doing });
+      }
       return;
     }
     if (runtime.listen) {
@@ -821,8 +883,42 @@ export const createPagerAdapter = ({
     await queueAlert(metadata.pagerDevice, routing.agentId, routing.reply);
   };
 
+  /**
+   * The core's activity feed (`session.activity`, Stratus 0.15.5 and later):
+   * a device thinking on a turn is told what the agent is doing in the
+   * tool's own words, and what a background task that turn started is
+   * doing, only when the words change. Never once the turn has handed off
+   * or ended. An older core sends none, and the device shows thinking as
+   * before.
+   *
+   * A session runs one turn at a time, and a device's new turn can wait
+   * behind one it handed off, or behind a turn core started there (a task's
+   * result). Words with no task are the running turn's, so they are shown
+   * only while the host's `activeTurnId` names this turn (every core with
+   * the feed has it); a task counts as this turn's only if it started then.
+   */
+  const running = (sessionId, shown) => gateway.activeTurnId?.(sessionId) === shown.key;
+  const showActivity = (event) => {
+    const shown = typeof event.sessionId === 'string' ? thinking.get(event.sessionId) : undefined;
+    if (!shown || typeof event.activity !== 'string') return;
+    if (event.taskId === undefined ? !running(event.sessionId, shown) : !shown.tasks.has(event.taskId)) return;
+    const activity = clip(event.activity, ACTIVITY_LIMIT);
+    if (activity.length === 0 || activity === shown.activity) return;
+    shown.activity = activity;
+    sendTo(shown.deviceId, { type: 'activity', turnId: shown.turnId, agentId: shown.agentId, activity });
+  };
+
   const onBusEvent = (event) => {
     if (stopping || !event) return;
+    if (event.type === 'session.activity') {
+      showActivity(event);
+      return;
+    }
+    if (event.type === 'task.started') {
+      const shown = thinking.get(event.sessionId);
+      if (shown && running(event.sessionId, shown)) shown.tasks.add(event.taskId);
+      return;
+    }
     if (event.type === 'tool.approval-requested') {
       onApprovalRequested(event);
       return;

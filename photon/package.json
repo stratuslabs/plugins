@@ -1,0 +1,116 @@
+{
+  "name": "@stratusagent/plugin-photon",
+  "version": "0.1.0",
+  "description": "iMessage channel for Stratus on a line Photon hosts: text an agent from your phone with no Mac or Apple ID of your own.",
+  "type": "module",
+  "exports": "./index.js",
+  "files": [
+    "index.js",
+    "lib",
+    "README.md",
+    "NOTICE"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stratuslabs/plugins.git",
+    "directory": "photon"
+  },
+  "engines": {
+    "node": ">=22.16 <23 || >=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@photon-ai/api": "0.12.0",
+    "@stratusagent/core": "^0.14.0 || ^0.15.0",
+    "socket.io-client": "^4.8.4"
+  },
+  "stratus": {
+    "pluginVersion": 1,
+    "contributes": {
+      "channels": [
+        {
+          "name": "photon"
+        }
+      ],
+      "tools": [
+        {
+          "name": "imessage.send_file",
+          "risk": "safe"
+        },
+        {
+          "name": "imessage.tapback",
+          "risk": "safe"
+        }
+      ]
+    },
+    "config": {
+      "type": "object",
+      "properties": {
+        "approvers": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "object"
+            ],
+            "minLength": 3,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "handle": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "handle"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "principals": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "object"
+            ],
+            "minLength": 3,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "handle": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "handle"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "admit": {
+          "type": "string",
+          "enum": [
+            "principals",
+            "anyone"
+          ]
+        },
+        "replayCapHours": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "linkPreviews": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

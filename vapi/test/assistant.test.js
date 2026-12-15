@@ -60,6 +60,17 @@ test('voice and transcriber come from config as given', () => {
   assert.deepEqual(assistant.transcriber, transcriber);
 });
 
+test("turn-taking plans come from config as given, and stay Vapi's when unset", () => {
+  const startSpeakingPlan = { waitSeconds: 0.6, smartEndpointingPlan: { provider: 'livekit' } };
+  const stopSpeakingPlan = { numWords: 2, voiceSeconds: 0.3, backoffSeconds: 1 };
+  const assistant = assistantFor(agentWith({ startSpeakingPlan, stopSpeakingPlan }), { publicUrl: PUBLIC_URL });
+  assert.deepEqual(assistant.startSpeakingPlan, startSpeakingPlan);
+  assert.deepEqual(assistant.stopSpeakingPlan, stopSpeakingPlan);
+  const plain = assistantFor(agentWith(), { publicUrl: PUBLIC_URL });
+  assert.equal('startSpeakingPlan' in plain, false);
+  assert.equal('stopSpeakingPlan' in plain, false);
+});
+
 test('with a Cloudflare Access token the model requests carry its two headers', () => {
   const assistant = assistantFor(agentWith({}, { accessClientId: 'id.access', accessClientSecret: 'access-secret' }), { publicUrl: PUBLIC_URL });
   assert.deepEqual(assistant.model.headers, { 'CF-Access-Client-Id': 'id.access', 'CF-Access-Client-Secret': 'access-secret' });

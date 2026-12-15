@@ -1,0 +1,37 @@
+{
+  "name": "@stratusagent/plugin-video",
+  "version": "0.1.0",
+  "description": "video.read: an agent looks at a video's frames, taken where the scene changes, each with its timestamp. Needs ffmpeg.",
+  "type": "module",
+  "exports": "./index.js",
+  "files": ["index.js", "lib/", "README.md", "LICENSE", "NOTICE"],
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/stratuslabs/plugins.git", "directory": "video" },
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "@stratusagent/core": "^0.15.0"
+  },
+  "dependencies": {
+    "@stratusagent/plugins": "^0.15.0",
+    "@stratusagent/tool-fs": "^0.15.0"
+  },
+  "stratus": {
+    "pluginVersion": 1,
+    "contributes": {
+      "tools": [{ "name": "video.read", "risk": "safe" }]
+    },
+    "config": {
+      "type": "object",
+      "properties": {
+        "roots": { "type": "array", "items": { "type": "string" } },
+        "ffmpegPath": { "type": "string" },
+        "ffprobePath": { "type": "string" },
+        "timeoutSeconds": { "type": "integer", "minimum": 5, "maximum": 1800 }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -63,6 +63,31 @@ jobs:
         with:
           node-version: 22
 
+      # video's tests run the real ffmpeg on clips they generate.
+      - name: Install ffmpeg
+        if: matrix.package == 'video'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            brew install ffmpeg
+          else
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends ffmpeg
+          fi
+          ffmpeg -hide_banner -version | head -1
+          echo "VIDEO_REQUIRE_FFMPEG=1" >> "$GITHUB_ENV"
+
+      # photon's tests convert iPhone (HEIC) photos with the host's own tools:
+      # sips on macOS, and on Linux heif-convert, djpeg and cjpeg.
+      - name: Install the HEIC tools
+        if: matrix.package == 'photon' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libheif-examples libheif-plugin-libde265 libjpeg-turbo-progs
+          echo "PHOTON_REQUIRE_HEIF=1" >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: |
           if [ -f package-lock.json ]; then

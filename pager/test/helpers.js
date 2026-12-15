@@ -34,6 +34,9 @@ export const fakeGateway = ({ agents = [{ id: 'blair', name: 'Blair' }, { id: 's
   const listeners = new Set();
   const sessions = new Map();
   const live = new Map();
+  // sessionId -> the turnIds dispatched there and not yet finished, oldest
+  // first: a session runs one turn at a time, so the oldest is the one running.
+  const open = new Map();
   const gateway = {
     dispatches: [],
     resolutions: [],
@@ -51,6 +54,7 @@ export const fakeGateway = ({ agents = [{ id: 'blair', name: 'Blair' }, { id: 's
       for (const fn of listeners) fn(event);
     },
     agents: () => gateway.roster,
+    activeTurnId: (sessionId) => open.get(sessionId)?.[0],
     async dispatch(input) {
       gateway.dispatches.push(input);
       const session = sessions.get(input.sessionId) ?? { id: input.sessionId, status: 'completed', messages: [] };
@@ -81,10 +85,15 @@ export const fakeGateway = ({ agents = [{ id: 'blair', name: 'Blair' }, { id: 's
         return session;
       })();
       live.set(input.idempotencyKey, run);
+      const turns = open.get(input.sessionId) ?? [];
+      turns.push(input.turnId);
+      open.set(input.sessionId, turns);
       try {
         return await run;
       } finally {
         live.delete(input.idempotencyKey);
+        turns.splice(turns.indexOf(input.turnId), 1);
+        if (turns.length === 0) open.delete(input.sessionId);
       }
     },
     resolveApproval(input) {

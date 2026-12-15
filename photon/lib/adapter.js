@@ -259,6 +259,10 @@ export const createPhotonAdapter = ({
   // sessionId -> the speakers of turns this adapter dispatched there, oldest first.
   const speaking = new Map();
   const toldStopped = new WeakSet();
+  // sessionId -> the stop an approver's "stop" there last sent the turns
+  // the runtime runs on it (`abortTurns`), which fail with its reason: told
+  // as "Stopped.", once with the turns of texts the same stop ended.
+  const runtimeStops = new Map();
   // sessionId -> the newest text there still to reach the gateway: a text
   // waits for the one before it, so turns start in the order texts came in
   // even while one's files are downloading.
@@ -280,9 +284,9 @@ export const createPhotonAdapter = ({
   // runs: { agentId, handle, key, speaker, files, said }.
   const outcomes = new Map();
   // sessionId -> what the last such turn there texted ({ at, said: digest ->
-  // how many times it went out, files: paths, done }), so a text's own
-  // delivery that finds the turn finished doesn't text it again
-  // (`answerMessage`).
+  // how many times it went out, files: paths, failed: its failure (error)
+  // went out, done }), so a text's own delivery that finds the turn finished
+  // doesn't text it again (`answerMessage`).
   const reportedAhead = new Map();
   const stopController = new AbortController();
   const starting = new Set();
@@ -608,7 +612,12 @@ export const createPhotonAdapter = ({
     for (const controller of mine) {
       controller.abort(stop);
     }
+    // Set before the call: a turn it aborts may fail before it returns.
+    runtimeStops.set(sessionId, stop);
     const onSession = host.abortTurns?.(sessionId, reason) ?? 0;
+    if (onSession === 0 && runtimeStops.get(sessionId) === stop) {
+      runtimeStops.delete(sessionId);
+    }
     if (mine.size === 0 && onSession === 0) {
       return false;
     }
@@ -851,11 +860,7 @@ export const createPhotonAdapter = ({
       if (!entry) {
         return;
       }
-      // Each path once, at its last mention, as `turnFiles` keeps them.
-      const files = outcome.files
-        .filter((file, index) => !outcome.files.slice(index + 1).some((later) => later.path === file.path))
-        .map((file, index) => ({ ...file, key: `${outcome.key}:file:${index}` }));
-      const trouble = await sendFiles(outcome.agentId, entry, undefined, undefined, outcome.handle, files, (file) => report.files.add(file.path));
+      const trouble = await sendOutcomeFiles(entry, outcome, report);
       const texts = outcome.texts.length > 0 ? outcome.texts : reply !== undefined && reply.trim().length > 0 ? [reply] : [];
       if (texts.length > 0) {
         try {
@@ -864,14 +869,84 @@ export const createPhotonAdapter = ({
           warn(`photon: ${outcome.agentId} could not send the answer of a turn it didn't start: ${error.message}`);
         }
       }
-      if (trouble.length > 0) {
-        try {
-          await deliverTo(outcome.agentId, outcome.handle, `I couldn't send ${trouble.join('; ')}.`, { markdown: false, key: `${outcome.key}:files` });
-        } catch (error) {
-          warn(`photon: ${outcome.agentId} could not say which files didn't go out: ${error.message}`);
-        }
-      }
+      await tellOutcomeUnsent(outcome, trouble);
     })().catch((error) => warn(`photon: ${outcome.agentId} could not send a turn it didn't start: ${error.message}`));
+    keepReport(sessionId, report);
+  };
+
+  /**
+   * The end of a turn no text here started that failed, on a conversation
+   * here: what it said as it went has gone out; then its files and one
+   * short note why, the way a text's own failed turn is answered. A stop
+   * an approver texted there (`stopRequest`) is told as "Stopped.", once
+   * for every turn that stop ended, and its files stay put, as for a
+   * text's stopped turn. Kept in `reportedAhead`, marked `failed` once the
+   * note went out, so a text's own delivery that finds this turn failed
+   * (the start-up sweep failing the turn the last daemon was running)
+   * doesn't tell it again, and does when the note couldn't be sent.
+   */
+  const failOutcome = (sessionId, outcome, event) => {
+    const stop = runtimeStops.get(sessionId);
+    const stopped = stop !== undefined && event.error === stop.message;
+    if (stopped) {
+      runtimeStops.delete(sessionId);
+    }
+    const report = { at: now(), said: outcome.said, files: new Set(), failed: false, error: event.error };
+    report.done = (async () => {
+      await outcome.speaker.drain();
+      const entry = running.get(outcome.agentId);
+      if (!entry) {
+        return;
+      }
+      if (stopped) {
+        if (toldStopped.has(stop)) {
+          // A text's turn the same stop ended said it.
+          report.failed = true;
+          return;
+        }
+        toldStopped.add(stop);
+        try {
+          await deliverTo(outcome.agentId, outcome.handle, 'Stopped.', { markdown: false });
+          report.failed = true;
+        } catch (error) {
+          warn(`photon: ${outcome.agentId} could not send a note to ${maskHandle(outcome.handle)}: ${error.message}`);
+        }
+        return;
+      }
+      const trouble = await sendOutcomeFiles(entry, outcome, report);
+      // A refusal is a sentence for the person; anything else is a malfunction.
+      const note = event.refused === true ? event.error : `Something went wrong: ${event.error}`;
+      try {
+        await deliverTo(outcome.agentId, outcome.handle, note, { markdown: false, key: `${outcome.key}:failed` });
+        report.failed = true;
+      } catch (error) {
+        warn(`photon: ${outcome.agentId} could not say a turn it didn't start failed: ${error.message}`);
+      }
+      await tellOutcomeUnsent(outcome, trouble);
+    })().catch((error) => warn(`photon: ${outcome.agentId} could not send a failed turn it didn't start: ${error.message}`));
+    keepReport(sessionId, report);
+  };
+
+  /** The files a runtime turn's tools made, each path once at its last mention, as `turnFiles` keeps them. */
+  const sendOutcomeFiles = (entry, outcome, report) => {
+    const files = outcome.files
+      .filter((file, index) => !outcome.files.slice(index + 1).some((later) => later.path === file.path))
+      .map((file, index) => ({ ...file, key: `${outcome.key}:file:${index}` }));
+    return sendFiles(outcome.agentId, entry, undefined, undefined, outcome.handle, files, (file) => report.files.add(file.path));
+  };
+
+  const tellOutcomeUnsent = async (outcome, trouble) => {
+    if (trouble.length === 0) {
+      return;
+    }
+    try {
+      await deliverTo(outcome.agentId, outcome.handle, `I couldn't send ${trouble.join('; ')}.`, { markdown: false, key: `${outcome.key}:files` });
+    } catch (error) {
+      warn(`photon: ${outcome.agentId} could not say which files didn't go out: ${error.message}`);
+    }
+  };
+
+  const keepReport = (sessionId, report) => {
     for (const [other, earlier] of reportedAhead) {
       if (now() - earlier.at > AHEAD_KEPT_MS) {
         reportedAhead.delete(other);
@@ -893,10 +968,14 @@ export const createPhotonAdapter = ({
       return;
     }
     if (type === 'session.failed') {
-      // Ends with what it said as it went, as before this read runtime
-      // turns at all. Saying why it failed waits on telling a stop, a
-      // start-up sweep's failure and a text's repeat of it apart.
+      // With no event of the turn before it too: the start-up sweep fails
+      // the turn the last daemon was running.
+      const started = outcomes.get(sessionId);
       outcomes.delete(sessionId);
+      const conversation = started === undefined ? conversationOf(sessionId) : undefined;
+      if (started !== undefined || conversation !== undefined) {
+        failOutcome(sessionId, started ?? startOutcome(conversation), event);
+      }
       return;
     }
     const turnEvent = type === 'provider.delta' || type === 'provider.response' || type === 'tool.called' || type === 'tool.completed';
@@ -1379,6 +1458,13 @@ export const createPhotonAdapter = ({
       // call has already gone out.
       unsent = await sendTurnFiles(agentId, entry, lineEntry, where, verdict.from, session, idempotencyKey, ahead?.files);
       const failed = turnFailureFor(session, idempotencyKey);
+      // The runtime's failure of this turn was told as it came (`failOutcome`):
+      // the same failure, since the event names no turn and another turn's
+      // told just before mustn't stand in for this one.
+      if (failed !== undefined && ahead?.failed === true && ahead.error === failed) {
+        await tellUnsent(unsent);
+        return 'settled';
+      }
       if (failed === undefined) {
         // Each time the runtime turn sent words covers one time the turn said them.
         const left = new Map(ahead?.said ?? []);
@@ -1594,6 +1680,23 @@ export const createPhotonAdapter = ({
           return { channel: handle, ts: String(now()) };
         },
       };
+    },
+    /**
+     * The conversation a session lives in (`ChannelAdapter.sessionConversation`):
+     * the person of a direct conversation's session of this agent here, by
+     * its id alone (`conversationOf`), else undefined. Core asks it to post
+     * a background task's fallback notice where the task was asked for,
+     * when the turn writing the result up fails or says nothing; that post
+     * goes through `resolveOutbound`, so only principals and approvers get
+     * it. This plugin reads no conversation for message.read and archives
+     * none, the other uses core has for it.
+     */
+    sessionConversation(agentId, sessionId) {
+      if (typeof sessionId !== 'string') {
+        return undefined;
+      }
+      const conversation = conversationOf(sessionId);
+      return conversation?.agentId === agentId ? conversation.handle : undefined;
     },
     /**
      * For imessage.send_file: whom a file goes to. `to` when it is one of

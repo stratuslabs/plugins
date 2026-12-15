@@ -140,6 +140,30 @@ test('a turn the runtime starts on a conversation here is texted there: its word
   assert.equal(new Set(photon.sent.map((entry) => entry.key)).size, 4);
 });
 
+test('a runtime turn that says the same words before a tool and after it texts them twice; words only before a tool, once', async (t) => {
+  const { photon, gateway } = await setup(t);
+  await gateway.runtimeTurn(SESSION, { before: 'Done.', after: 'Done.' });
+  await waitFor(() => photon.sent.length === 2);
+  // The last response said nothing: the turn's reply is the words before its tool.
+  gateway.emit({ type: 'provider.response', sessionId: SESSION, parts: [{ type: 'text', text: 'Saved.' }, { type: 'tool-call', call: { id: 'c2', toolName: 'fs.write', input: {} } }] });
+  gateway.emit({ type: 'tool.called', sessionId: SESSION, call: { id: 'c2', toolName: 'fs.write', input: {} } });
+  gateway.emit({ type: 'tool.completed', sessionId: SESSION, result: { callId: 'c2', ok: true, output: 'ok' } });
+  gateway.emit({ type: 'provider.response', sessionId: SESSION, parts: [] });
+  gateway.replies.set(SESSION, 'Saved.');
+  gateway.emit({ type: 'session.completed', sessionId: SESSION });
+  await waitFor(() => photon.sent.length === 3);
+  await pause(80);
+  assert.deepEqual(textsOf(photon), ['Done.', 'Done.', 'Saved.']);
+});
+
+test('a runtime turn whose provider reports no responses is answered with the session\'s reply', async (t) => {
+  const { photon, gateway } = await setup(t);
+  gateway.replies.set(SESSION, 'Your report is ready.');
+  gateway.emit({ type: 'session.completed', sessionId: SESSION });
+  await waitFor(() => photon.sent.length === 1);
+  assert.equal(photon.sent[0].text, 'Your report is ready.');
+});
+
 test('a runtime turn with no route yet still reaches the person, in a chat Photon opens', async (t) => {
   const { photon, gateway } = await setup(t);
   await gateway.runtimeTurn(SESSION, { after: 'Done: the report is in your inbox.' });

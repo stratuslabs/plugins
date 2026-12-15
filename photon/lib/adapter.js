@@ -821,14 +821,17 @@ export const createPhotonAdapter = ({
       },
       typingOn: () => {},
     });
-    return { agentId, handle, key, speaker, files: [], said };
+    return { agentId, handle, key, speaker, files: [], texts: [], said };
   };
 
   /**
    * The end of a turn no text here started, on a conversation here: the
-   * files its tools made, then its answer, the same reply channel-slack
-   * posts for a turn it didn't start (`sessionRouting`). What it said
-   * before a tool has gone out already. A turn that ends in silence says
+   * files its tools made, then what it said that hasn't gone out yet. That
+   * is every text its responses carried, in order (`saidIn` reads the same
+   * from a session), so words said again after a tool go out again, and
+   * the words before a tool aren't repeated. A provider that reports no
+   * responses is answered with the reply channel-slack posts for a turn it
+   * didn't start (`sessionRouting`). A turn that ends in silence says
    * nothing more.
    */
   const finishOutcome = (sessionId, outcome) => {
@@ -851,9 +854,10 @@ export const createPhotonAdapter = ({
         .filter((file, index) => !outcome.files.slice(index + 1).some((later) => later.path === file.path))
         .map((file, index) => ({ ...file, key: `${outcome.key}:file:${index}` }));
       const trouble = await sendFiles(outcome.agentId, entry, undefined, undefined, outcome.handle, files, (file) => report.files.add(file.path));
-      if (reply !== undefined && reply.trim().length > 0) {
+      const texts = outcome.texts.length > 0 ? outcome.texts : reply !== undefined && reply.trim().length > 0 ? [reply] : [];
+      if (texts.length > 0) {
         try {
-          await outcome.speaker.finish([reply]);
+          await outcome.speaker.finish(texts);
         } catch (error) {
           warn(`photon: ${outcome.agentId} could not send the answer of a turn it didn't start: ${error.message}`);
         }
@@ -914,6 +918,14 @@ export const createPhotonAdapter = ({
     if (type === 'tool.completed' && event.result) {
       for (const filePath of filePathsOf(event.result)) {
         outcome.files.push({ path: filePath, producedAt: now() });
+      }
+    }
+    if (type === 'provider.response') {
+      // Each text of a response, as core's loop records it.
+      for (const part of event.parts ?? []) {
+        if (part?.type === 'text' && typeof part.text === 'string' && part.text.trim().length > 0) {
+          outcome.texts.push(part.text);
+        }
       }
     }
     outcome.speaker.onEvent(event);

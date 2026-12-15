@@ -52,6 +52,14 @@ last version, 0.2, reads Photon 1.0 (Spectrum) projects: see
   reply cut off by a restart is finished at the next start from the
   session: the texts that went out aren't repeated, and the rest are sent. Catch-up
   skips texts older than `replayCapHours` (default 24) and logs them.
+- **Work that finishes later.** A turn the runtime starts in someone's
+  chat, with no text behind it, is texted to them too: the write-up of a
+  background task's result, which an agent with a `front:` uses to answer
+  right away and report back when the work is done. Its words before a
+  tool go out as it says them, then the files its tools made, then its
+  answer. A task's own steps stay in its session and are never texted. It
+  needs a daemon that says which turn is running on a session
+  (`activeTurnId`); without one, only turns a text started are texted.
 - **`message.send` and schedules.** The agent can text its principals and
   approvers first, and nobody else. It texts from its project's line, in
   the conversation the person last texted it in, which is remembered across
@@ -310,6 +318,11 @@ answered.
 - If Photon won't resume from the stored read position, for example
   because it no longer keeps events that old, the agent stops reading and
   the log says why. Remove the state file and restart to read from now on.
+- A turn the runtime starts in a chat that fails ends silently there,
+  after what it said as it went. A background task whose write-up fails
+  doesn't reach the chat either: the runtime's fallback notice needs a
+  channel that names a session's conversation, which this one doesn't yet.
+  The result stays in the session, so asking the agent about it works.
 - A project that has had no events at all when the agent first starts
   can't be resumed from before its first event: a text sent to it while
   the daemon is down, before any other, may go unanswered.

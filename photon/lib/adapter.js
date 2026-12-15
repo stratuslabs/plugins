@@ -391,7 +391,7 @@ export const createPhotonAdapter = ({
     if (!first) {
       throw new Error('it has no Photon project connected');
     }
-    entry.agentUser ??= entry.chats.anySender() ?? await first.client.agentUser();
+    entry.agentUser ??= entry.chats.senderOn(first.line.key) ?? await first.client.agentUser();
     const sender = entry.agentUser;
     if (typeof sender !== 'string') {
       throw new Error('its Photon project has no iMessage line yet');
@@ -1247,8 +1247,12 @@ export const createPhotonAdapter = ({
     const chats = new Map(Object.entries(record.chats ?? {}));
     return {
       get: (handle) => chats.get(handle),
-      /** The agent user of any route: who the agent texts as when it starts a conversation. */
-      anySender: () => [...chats.values()].find((route) => typeof route.sender === 'string')?.sender,
+      /**
+       * The agent user of a route on `lineKey`: who the agent texts as when it
+       * starts a conversation there. A route kept from an earlier project names
+       * a user of that project, so it doesn't count.
+       */
+      senderOn: (lineKey) => [...chats.values()].find((route) => route.line === lineKey && typeof route.sender === 'string')?.sender,
       set: (handle, route) => {
         const known = chats.get(handle);
         if (known?.line === route.line && known?.chatGuid === route.chatGuid && known?.sender === route.sender) {

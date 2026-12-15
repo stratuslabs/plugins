@@ -1075,7 +1075,7 @@ export const createPhotonAdapter = ({
         }
         // Read only once admitted: nothing is downloaded for a text the
         // agent won't answer. "stop" or the daemon stopping ends it. A
-        // photo is decoded on this host (sips) only for a principal: under
+        // photo is decoded on this host (sips, heif-convert) only for a principal: under
         // `admit: anyone` a stranger's file stays bytes for the model.
         files = await readAttachments(lineEntry?.client, message.attachments, {
           convertImage: verdict.senderTrust === 'user' ? convertImage ?? undefined : undefined,

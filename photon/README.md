@@ -68,8 +68,11 @@ last version, 0.2, reads Photon 1.0 (Spectrum) projects: see
   text is admitted. A JPEG, PNG, GIF or WebP photo reaches the turn as an
   image, and so does a sticker sent on its own, which the agent is told is
   a sticker. An iPhone photo in HEIC is made a JPEG first, at most 2048
-  pixels a side, with macOS `sips`. On another host it can't be converted,
-  so the agent gets its name and says it can't see it. Under
+  pixels a side: with `sips` on macOS, and on Linux with libheif's and
+  libjpeg-turbo's tools (see
+  [HEIC photos on Linux](#heic-photos-on-linux)). On a host without them
+  it can't be converted, so the agent gets its name and says it can't see
+  it. Under
   `admit: "anyone"`, a stranger's HEIC photo isn't decoded on the host at
   all; only principals' photos are. A small UTF-8 text
   file (Markdown, CSV, JSON and the like, up to 100 KB each and 200 KB a
@@ -146,6 +149,21 @@ last version, 0.2, reads Photon 1.0 (Spectrum) projects: see
 
 Each agent has its own Photon project. The texts sent to it before the
 agent's first start are history and get no answer.
+
+### HEIC photos on Linux
+
+An iPhone sends camera photos as HEIC, which the model can't read. On
+Linux the plugin converts them with four tools it looks for on the
+daemon's `PATH` when it loads: `heif-convert` and `heif-info` from
+libheif, and `djpeg` and `cjpeg` from libjpeg-turbo. On Debian or Ubuntu:
+
+```sh
+sudo apt-get install libheif-examples libjpeg-turbo-progs
+```
+
+Ubuntu 24.04 also needs `libheif-plugin-libde265`, the HEIC decoder,
+which it doesn't install with the rest. Restart the daemon afterwards. A
+screenshot is a PNG and needs none of this.
 
 ## Moving from plugin-imessage-photon
 

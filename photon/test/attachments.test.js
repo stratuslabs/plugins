@@ -1,13 +1,22 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
 import { IMAGE_ATTACHMENT_MAX_BYTES, imageDimensions } from '@stratusagent/core';
 
-import { readAttachments, sipsConvert, TEXT_ATTACHMENT_MAX_BYTES, unreadNote, userMessageFor } from '../lib/attachments.js';
+import {
+  converterFor,
+  findOnPath,
+  heifConvert,
+  readAttachments,
+  sipsConvert,
+  TEXT_ATTACHMENT_MAX_BYTES,
+  unreadNote,
+  userMessageFor,
+} from '../lib/attachments.js';
 import { createFakePhoton, pngBytes } from './fake-photon.js';
 
 const read = (photon, attachments, options = {}) => readAttachments(photon.client, attachments, options);
@@ -168,4 +177,85 @@ test('sipsConvert makes a HEIC a JPEG the model takes, at most 2048 pixels a sid
   const large = await sipsConvert(heicOf(3000, 2000));
   assert.deepEqual(imageDimensions(large, 'image/jpeg'), { width: 2048, height: 1365 });
   await assert.rejects(sipsConvert(Buffer.from('not an image')));
+});
+
+test('a host converts HEIC with sips on macOS, and elsewhere with heif-convert, heif-info, djpeg and cjpeg only when all four are installed', () => {
+  const none = () => undefined;
+  const all = (name) => `/usr/bin/${name}`;
+  assert.equal(converterFor({ platform: 'darwin', find: none }), sipsConvert);
+  const linux = converterFor({ platform: 'linux', find: all });
+  assert.equal(typeof linux, 'function');
+  assert.notEqual(linux, sipsConvert);
+  for (const missing of ['heif-convert', 'heif-info', 'djpeg', 'cjpeg']) {
+    assert.equal(converterFor({ platform: 'linux', find: (name) => (name === missing ? undefined : all(name)) }), undefined, `without ${missing}`);
+  }
+  assert.equal(converterFor({ platform: 'linux', find: none }), undefined);
+});
+
+test('findOnPath finds an executable file on the PATH, and skips one that is not executable, a directory, and empty entries', { skip: process.platform === 'win32' && 'POSIX modes' }, (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'photon-path-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [first, second, third] = ['a', 'b', 'c'].map((name) => {
+    const entry = path.join(dir, name);
+    mkdirSync(entry);
+    return entry;
+  });
+  writeFileSync(path.join(first, 'tool'), '#!/bin/sh\n');
+  chmodSync(path.join(first, 'tool'), 0o644);
+  mkdirSync(path.join(second, 'tool'));
+  writeFileSync(path.join(third, 'tool'), '#!/bin/sh\n');
+  chmodSync(path.join(third, 'tool'), 0o755);
+  const searchPath = ['', first, second, third].join(path.delimiter);
+  assert.equal(findOnPath('tool', searchPath), path.join(third, 'tool'));
+  assert.equal(findOnPath('tool', [first, second].join(path.delimiter)), undefined);
+  assert.equal(findOnPath('other', searchPath), undefined);
+  assert.equal(findOnPath('tool', ''), undefined);
+  // An empty entry is not the current directory, as a shell would read it.
+  const cwd = process.cwd();
+  process.chdir(third);
+  try {
+    assert.equal(findOnPath('tool', ['', first].join(path.delimiter)), undefined);
+  } finally {
+    process.chdir(cwd);
+  }
+});
+
+// heifConvert against the real tools, on HEIC files sips wrote (tiled the
+// way an iPhone writes them), and two of two images each that heif-enc
+// wrote, one with its primary image (pitm) set to the second. Skipped where they aren't installed, unless
+// PHOTON_REQUIRE_HEIF=1 (CI sets it on Linux), when a missing one fails.
+const heifTools = { heifConvert: findOnPath('heif-convert'), heifInfo: findOnPath('heif-info'), djpeg: findOnPath('djpeg'), cjpeg: findOnPath('cjpeg') };
+const heifInstalled = Object.values(heifTools).every(Boolean);
+const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
+
+if (process.env.PHOTON_REQUIRE_HEIF === '1') {
+  test('heif-convert, heif-info, djpeg and cjpeg are installed', () => {
+    assert.ok(heifInstalled, `PHOTON_REQUIRE_HEIF=1, but not on PATH: ${Object.entries(heifTools).filter(([, found]) => !found).map(([name]) => name).join(', ')}`);
+  });
+}
+
+test('heifConvert makes a HEIC a JPEG the model takes, at most 2048 pixels a side and never enlarged', { skip: !heifInstalled && 'heif-convert, heif-info, djpeg or cjpeg is not installed here' }, async () => {
+  const convert = heifConvert(heifTools);
+  const small = await convert(fixture('gray-64x48.heic'));
+  assert.deepEqual(imageDimensions(small, 'image/jpeg'), { width: 64, height: 48 });
+  // Shrunk by the largest eighth that fits: 3000 x 5/8 = 1875.
+  const large = await convert(fixture('gray-3000x2000.heic'));
+  assert.deepEqual(imageDimensions(large, 'image/jpeg'), { width: 1875, height: 1250 });
+  const tall = await convert(fixture('gray-2000x3000.heic'));
+  assert.deepEqual(imageDimensions(tall, 'image/jpeg'), { width: 1250, height: 1875 });
+  await assert.rejects(convert(Buffer.from('not an image')));
+  // A file of several images (heif-convert writes one each, numbered): the
+  // primary one, wherever it is in the file.
+  const primaryFirst = await convert(fixture('two-images-primary-first.heic'));
+  assert.deepEqual(imageDimensions(primaryFirst, 'image/jpeg'), { width: 64, height: 48 });
+  const primarySecond = await convert(fixture('two-images-primary-second.heic'));
+  assert.deepEqual(imageDimensions(primarySecond, 'image/jpeg'), { width: 48, height: 64 });
+
+  // And through the inbound path: a principal's iPhone photo reaches the turn as an image.
+  const photon = createFakePhoton();
+  const result = await read(photon, [photon.file('a', { bytes: fixture('gray-3000x2000.heic'), fileName: 'IMG_7.HEIC', mimeType: 'image/heic' })], { convertImage: convert });
+  assert.equal(result.images.length, 1);
+  assert.equal(result.images[0].mediaType, 'image/jpeg');
+  assert.deepEqual(imageDimensions(Buffer.from(result.images[0].data, 'base64'), 'image/jpeg'), { width: 1875, height: 1250 });
+  assert.deepEqual(result.unread, []);
 });

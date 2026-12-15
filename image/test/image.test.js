@@ -360,8 +360,16 @@ test('OpenAI taking longer than timeoutSeconds is named as a timeout', async () 
   const tool = createImageGenerateTool({ timeoutSeconds: 10 }, {
     workspaces: workspacesUnder(base),
     credentials: credentialsOf({ ava: KEY }),
+    // A real request holds a socket open while it waits. This stand-in
+    // holds a timer instead, since AbortSignal.timeout's own timer doesn't
+    // keep Node running, and Node 22's test runner cancels a test whose
+    // event loop empties.
     fetch: (_url, init) => new Promise((_resolve, reject) => {
-      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+      const open = setTimeout(() => {}, 10_000);
+      init.signal.addEventListener('abort', () => {
+        clearTimeout(open);
+        reject(init.signal.reason);
+      }, { once: true });
     }),
     timeoutMs: 20,
   });

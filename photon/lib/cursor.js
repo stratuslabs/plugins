@@ -2,12 +2,12 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, wr
 import path from 'node:path';
 
 /**
- * How far each agent has read each of its Photon lines, kept across
+ * How far each agent has read its Photon project's events, kept across
  * restarts so that texts sent while the daemon was down are caught up and
  * none is answered twice.
  *
- * Photon numbers every event on a line (`sequence`, increasing). Per line
- * the record keeps:
+ * Photon numbers every event in a project (`seq`, increasing). Per
+ * project id the record keeps:
  *
  * - `cursor`: every event at or before it that this channel took has been
  *   settled (answered, refused, or not for the agent). Catch-up resumes
@@ -15,16 +15,17 @@ import path from 'node:path';
  * - `settled`: events after the cursor that are already settled, because
  *   an earlier one is still open. A catch-up skips them.
  *
- * The record also keeps `chats`: for each person, the line and chat they
- * last texted the agent from, so the agent can still text them first after
- * a restart. Older versions ignore it.
+ * The record also keeps `chats`: for each person, the project, space and
+ * agent user (`sender`) they last texted, so the agent can still text them
+ * first after a restart.
  *
- * One file per agent, `<agentId>.json`, written whole to a temporary file
+ * One file per agent, `<agentId>.v2.json`, written whole to a temporary file
  * that is synced and renamed over the old one, so a crash leaves either
- * the old record or the new one. Owner-only.
+ * the old record or the new one. Owner-only. Versions before Photon 2.0
+ * kept `<agentId>.json`, which this one leaves alone.
  */
 
-const VERSION = 1;
+const VERSION = 2;
 
 const validLine = (line) => line !== null && typeof line === 'object'
   && Number.isSafeInteger(line.cursor) && line.cursor >= 0
@@ -32,7 +33,7 @@ const validLine = (line) => line !== null && typeof line === 'object'
 
 export const createCursorStore = ({ directory }) => {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const fileFor = (agentId) => path.join(directory, `${agentId}.json`);
+  const fileFor = (agentId) => path.join(directory, `${agentId}.v2.json`);
   return {
     file: fileFor,
     /**
@@ -65,8 +66,8 @@ export const createCursorStore = ({ directory }) => {
       const chats = {};
       if (record.chats !== null && typeof record.chats === 'object') {
         for (const [handle, route] of Object.entries(record.chats)) {
-          if (typeof route?.line === 'string' && typeof route?.chatGuid === 'string') {
-            chats[handle] = { line: route.line, chatGuid: route.chatGuid };
+          if (typeof route?.line === 'string' && typeof route?.chatGuid === 'string' && typeof route?.sender === 'string') {
+            chats[handle] = { line: route.line, chatGuid: route.chatGuid, sender: route.sender };
           }
         }
       }

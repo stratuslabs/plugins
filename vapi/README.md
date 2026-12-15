@@ -391,7 +391,7 @@ The agent hears who's calling as the last four digits of the number. If
 the caller is named in `allowFrom` (`{ "name": "Dylan", "number":
 "+14155550123" }`), it hears the name instead, and that `message.send`
 takes the name as `to` on a text channel that lists them by the same name,
-such as plugin-imessage-photon with the same person named there. Then
+such as plugin-photon with the same person named there. Then
 "text me after the call" works without the number ever reaching the
 agent. A name is up to 40 letters, digits, spaces, dots, apostrophes or
 hyphens, with a letter in it, and is one caller's.

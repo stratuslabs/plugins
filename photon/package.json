@@ -1,6 +1,6 @@
 {
-  "name": "@stratusagent/plugin-imessage-photon",
-  "version": "0.2.0",
+  "name": "@stratusagent/plugin-photon",
+  "version": "0.1.0",
   "description": "iMessage channel for Stratus on a line Photon hosts: text an agent from your phone with no Mac or Apple ID of your own.",
   "type": "module",
   "exports": "./index.js",
@@ -14,7 +14,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/stratuslabs/plugins.git",
-    "directory": "imessage-photon"
+    "directory": "photon"
   },
   "engines": {
     "node": ">=22.16 <23 || >=24"
@@ -23,18 +23,16 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
-    "@grpc/grpc-js": "^1.14.7",
-    "@photon-ai/advanced-imessage": "2.5.0",
+    "@photon-ai/api": "0.12.0",
     "@stratusagent/core": "^0.14.0 || ^0.15.0",
-    "nice-grpc": "^2.1.18",
-    "nice-grpc-common": "^2.0.4"
+    "socket.io-client": "^4.8.4"
   },
   "stratus": {
     "pluginVersion": 1,
     "contributes": {
       "channels": [
         {
-          "name": "imessage-photon"
+          "name": "photon"
         }
       ],
       "tools": [
@@ -44,14 +42,6 @@
         },
         {
           "name": "imessage.tapback",
-          "risk": "safe"
-        },
-        {
-          "name": "imessage.sticker",
-          "risk": "safe"
-        },
-        {
-          "name": "imessage.effect",
           "risk": "safe"
         }
       ]

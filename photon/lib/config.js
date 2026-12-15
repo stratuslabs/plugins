@@ -22,7 +22,7 @@ import { maskHandle, normalizeHandle } from './handles.js';
  * reach its prompt, memory or another channel.
  *
  * What binds an agent to the channel is its Photon project, stored as the
- * channel's transport secrets (`stratus channel set imessage-photon
+ * channel's transport secrets (`stratus channel set photon
  * --agent <id> projectId projectSecret`). An agent with secrets but no
  * approvers is refused, with the reason: nobody could answer its approvals.
  */
@@ -44,16 +44,16 @@ export const nameKey = (name) => name.trim().replace(/\s+/g, ' ').toLowerCase();
 const nameHandle = (naming, handle, raw, where) => {
   const name = typeof raw === 'string' ? raw.trim().replace(/ {2,}/g, ' ') : '';
   if (!NAME.test(name) || !/\p{L}/u.test(name)) {
-    throw new Error(`plugin-imessage-photon: ${where} has the name ${JSON.stringify(raw)}, which is not a name: up to 40 letters, digits, spaces, dots, apostrophes or hyphens, with at least one letter, and never an email or a phone number.`);
+    throw new Error(`plugin-photon: ${where} has the name ${JSON.stringify(raw)}, which is not a name: up to 40 letters, digits, spaces, dots, apostrophes or hyphens, with at least one letter, and never an email or a phone number.`);
   }
   const key = nameKey(name);
   const had = naming.names.get(handle);
   if (had !== undefined && nameKey(had) !== key) {
-    throw new Error(`plugin-imessage-photon: ${where} names ${maskHandle(handle)} both ${JSON.stringify(had)} and ${JSON.stringify(name)}.`);
+    throw new Error(`plugin-photon: ${where} names ${maskHandle(handle)} both ${JSON.stringify(had)} and ${JSON.stringify(name)}.`);
   }
   const owner = naming.byName.get(key);
   if (owner !== undefined && owner !== handle) {
-    throw new Error(`plugin-imessage-photon: ${where} gives the name ${JSON.stringify(name)} to two people; a name is one person's.`);
+    throw new Error(`plugin-photon: ${where} gives the name ${JSON.stringify(name)} to two people; a name is one person's.`);
   }
   if (had === undefined) {
     naming.names.set(handle, name);
@@ -66,17 +66,17 @@ const handles = (value, where, naming) => {
     return undefined;
   }
   if (!Array.isArray(value)) {
-    throw new Error(`plugin-imessage-photon: ${where} must be a list of Apple IDs (emails) or phone numbers.`);
+    throw new Error(`plugin-photon: ${where} must be a list of Apple IDs (emails) or phone numbers.`);
   }
   const out = new Set();
   for (const raw of value) {
     const named = raw !== null && typeof raw === 'object' && !Array.isArray(raw);
     if (named && Object.keys(raw).some((key) => key !== 'name' && key !== 'handle')) {
-      throw new Error(`plugin-imessage-photon: ${where} has an entry with ${Object.keys(raw).map((key) => JSON.stringify(key)).join(', ')}; a named person has only a "name" and a "handle".`);
+      throw new Error(`plugin-photon: ${where} has an entry with ${Object.keys(raw).map((key) => JSON.stringify(key)).join(', ')}; a named person has only a "name" and a "handle".`);
     }
     const handle = normalizeHandle(named ? raw.handle : raw);
     if (handle === null) {
-      throw new Error(`plugin-imessage-photon: ${where} has ${JSON.stringify(named ? raw.handle ?? null : raw)}, which is not an email or a phone number in E.164 form (like +15551234567).`);
+      throw new Error(`plugin-photon: ${where} has ${JSON.stringify(named ? raw.handle ?? null : raw)}, which is not an email or a phone number in E.164 form (like +15551234567).`);
     }
     out.add(handle);
     if (named) {
@@ -105,7 +105,7 @@ export const handleFor = (agent, to) => {
 const settingsFor = (agentId, where, values) => {
   for (const key of Object.keys(values)) {
     if (!KNOWN.has(key)) {
-      throw new Error(`plugin-imessage-photon: ${where} has an unknown setting ${JSON.stringify(key)}.`);
+      throw new Error(`plugin-photon: ${where} has an unknown setting ${JSON.stringify(key)}.`);
     }
   }
   const naming = { names: new Map(), byName: new Map() };
@@ -113,15 +113,15 @@ const settingsFor = (agentId, where, values) => {
   const principals = handles(values.principals, `${where}.principals`, naming) ?? new Set(approvers);
   const admit = values.admit ?? 'principals';
   if (admit !== 'principals' && admit !== 'anyone') {
-    throw new Error(`plugin-imessage-photon: ${where}.admit must be "principals" or "anyone".`);
+    throw new Error(`plugin-photon: ${where}.admit must be "principals" or "anyone".`);
   }
   const replayCapHours = values.replayCapHours ?? 24;
   if (typeof replayCapHours !== 'number' || !Number.isFinite(replayCapHours) || replayCapHours <= 0) {
-    throw new Error(`plugin-imessage-photon: ${where}.replayCapHours must be a number of hours above 0.`);
+    throw new Error(`plugin-photon: ${where}.replayCapHours must be a number of hours above 0.`);
   }
   const linkPreviews = values.linkPreviews ?? true;
   if (typeof linkPreviews !== 'boolean') {
-    throw new Error(`plugin-imessage-photon: ${where}.linkPreviews must be true or false.`);
+    throw new Error(`plugin-photon: ${where}.linkPreviews must be true or false.`);
   }
   if (approvers.size === 0) {
     return { refused: `no approvers, so nobody could answer its approvals by text. List at least one Apple ID or phone number in approvers, at the top of the plugin block or under agents.${agentId}` };
@@ -137,19 +137,19 @@ const settingsFor = (agentId, where, values) => {
  */
 export const parsePhotonConfig = (config = {}, { withSecrets = [] } = {}) => {
   if (config === null || typeof config !== 'object' || Array.isArray(config)) {
-    throw new Error('plugin-imessage-photon: the plugin config must be an object.');
+    throw new Error('plugin-photon: the plugin config must be an object.');
   }
   const { agents: overrides = {}, ...defaults } = config;
   if (overrides === null || typeof overrides !== 'object' || Array.isArray(overrides)) {
-    throw new Error('plugin-imessage-photon: agents must map agent ids to their settings.');
+    throw new Error('plugin-photon: agents must map agent ids to their settings.');
   }
   for (const agentId of Object.keys(overrides)) {
     if (!AGENT_ID.test(agentId)) {
-      throw new Error(`plugin-imessage-photon: ${JSON.stringify(agentId)} is not an agent id.`);
+      throw new Error(`plugin-photon: ${JSON.stringify(agentId)} is not an agent id.`);
     }
     const entry = overrides[agentId] ?? {};
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
-      throw new Error(`plugin-imessage-photon: agents.${agentId} must be an object.`);
+      throw new Error(`plugin-photon: agents.${agentId} must be an object.`);
     }
   }
   // Every setting is checked, even for an agent with no project yet, so a

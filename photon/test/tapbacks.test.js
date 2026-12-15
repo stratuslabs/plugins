@@ -1,19 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
 import { createPhotonAdapter } from '../lib/adapter.js';
 import { parsePhotonConfig } from '../lib/config.js';
-import { createStickerTool, createTapbackTool, STICKER_TOOL, TAPBACK_TOOL } from '../lib/tapbacks.js';
-import { createFakePhoton, fakeTokenFetch, pngBytes } from './fake-photon.js';
+import { createTapbackTool, TAPBACK_TOOL } from '../lib/tapbacks.js';
+import { createFakePhoton, pngBytes, PROJECT_ID, spaceOf } from './fake-photon.js';
 
-const PROJECT = '0b5c2a52-7a7e-4c1f-9b3e-2f1d6e8a9c10';
+const PROJECT = PROJECT_ID;
 const APPROVER = '+15551234821';
 const PRINCIPAL = 'ava@example.com';
 const STRANGER = '+15550009999';
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const pause = (ms = 15) => new Promise((resolve) => setTimeout(resolve, ms));
 const waitFor = async (check, ms = 3000) => {
@@ -28,7 +27,7 @@ const waitFor = async (check, ms = 3000) => {
 };
 
 const tempDir = (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'imessage-photon-tapbacks-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'photon-tapbacks-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
@@ -69,10 +68,9 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
   const logs = [];
   const adapter = createPhotonAdapter({
     config: parsePhotonConfig(config, { withSecrets: ['ava'] }),
-    secrets: { ava: { projectId: PROJECT, projectSecret: 'shh-secret' } },
+    secrets: { ava: { projectId: PROJECT, apiKey: 'pho_sk_test' } },
     stateDirectory: path.join(dir, 'state'),
     connect: async () => photon.client,
-    fetch: fakeTokenFetch().fetch,
     log: (line) => logs.push(line),
     warn: (line) => logs.push(`WARN ${line}`),
     sendRetryMs: [1],
@@ -85,7 +83,7 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
   return { adapter, photon, gateway, logs, dir };
 };
 
-const chatOf = (handle) => `any;-;${handle}`;
+const chatOf = (handle) => spaceOf(handle);
 
 /** Lets every event on the line be read: the newest handed over and settled. */
 const settledAll = async (adapter, photon) => {
@@ -101,13 +99,13 @@ test('a ❤️ on the agent\'s text reaches the agent as a note quoting that tex
   photon.react({ from: PRINCIPAL, on: mine, reaction: { kind: 'love' } });
   await waitFor(() => gateway.dispatched.length === 1);
   const [input] = gateway.dispatched;
-  assert.equal(input.sessionId, `imessage-photon:ava:${PRINCIPAL}`);
+  assert.equal(input.sessionId, `photon:ava:${PRINCIPAL}`);
   assert.equal(input.userMessage, '[They reacted ❤️ (love) to your text: "See you at 5."]');
   assert.equal(input.replyOptional, true);
-  assert.equal(input.metadata.channel, 'imessage-photon');
+  assert.equal(input.metadata.channel, 'photon');
   assert.equal(input.metadata.photonTo, PRINCIPAL);
   assert.equal(input.metadata.senderTrust, 'user');
-  assert.match(input.idempotencyKey, /^imessage-photon:ava:/);
+  assert.match(input.idempotencyKey, /^photon:ava:/);
   await settledAll(adapter, photon);
   // It stayed quiet: nothing is texted, and no typing shows for it.
   assert.deepEqual(photon.sent, []);
@@ -208,15 +206,13 @@ test('a tapback turn that says something before a tool leaves no typing indicato
   assert.equal(photon.typing.at(-1)[1], false, `typing left on: ${JSON.stringify(photon.typing)}`);
 });
 
-test('no turn starts for a tapback on their own text, the agent\'s own, one taken off, or a stranger\'s', async (t) => {
+test('no turn starts for a tapback on their own text, the agent\'s own, or a stranger\'s', async (t) => {
   const { adapter, photon, gateway, logs } = await setup(t);
   const mine = photon.mine({ chat: chatOf(PRINCIPAL), text: 'See you at 5.' });
-  const theirs = photon.receive({ from: PRINCIPAL, text: 'ok' }).message.guid;
+  const theirs = photon.receive({ from: PRINCIPAL, text: 'ok' }).object.id;
   await waitFor(() => gateway.dispatched.length === 1);
   photon.react({ from: PRINCIPAL, on: theirs, reaction: { kind: 'emphasize' } });
   photon.react({ from: PRINCIPAL, on: mine, reaction: { kind: 'love' }, fromMe: true });
-  photon.react({ from: PRINCIPAL, on: mine, reaction: { kind: 'love' }, removed: true });
-  photon.react({ from: PRINCIPAL, on: mine, reaction: { kind: 'love' }, removed: true, asRow: true });
   const strangerChat = chatOf(STRANGER);
   const toStranger = photon.mine({ chat: strangerChat, text: 'Who is this?' });
   photon.react({ from: STRANGER, on: toStranger, reaction: { kind: 'laugh' } });
@@ -229,7 +225,7 @@ test('no turn starts for a tapback on their own text, the agent\'s own, one take
 
 test('a tapback on an approval text approves nothing', async (t) => {
   const { adapter, photon, gateway } = await setup(t);
-  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run', input: { command: 'ls' } }, risk: 'gated', metadata: { channel: 'imessage-photon', photonTo: PRINCIPAL } });
+  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run', input: { command: 'ls' } }, risk: 'gated', metadata: { channel: 'photon', photonTo: PRINCIPAL } });
   await waitFor(() => photon.sent.length === 1);
   const prompt = photon.sent[0];
   assert.equal(prompt.chat, chatOf(APPROVER));
@@ -251,13 +247,13 @@ test('a tapback still reaches the agent when Photon can\'t say which text it was
   assert.ok(logs.some((line) => line.includes('could not look up the text a tapback was on')));
 });
 
-// Outbound: the agent's own tapbacks and stickers.
+// Outbound: the agent's own tapbacks.
 
 /** A session for a tool call: on iMessage with `with`, or on another channel. */
 const callSession = ({ withHandle = PRINCIPAL, metadata, callId = 'toolu_1' } = {}) => ({
-  id: `imessage-photon:ava:${withHandle}`,
+  id: `photon:ava:${withHandle}`,
   agent: { id: 'ava' },
-  metadata: metadata ?? { channel: 'imessage-photon', photonTo: withHandle, senderTrust: 'user' },
+  metadata: metadata ?? { channel: 'photon', photonTo: withHandle, senderTrust: 'user' },
   messages: [
     { role: 'user', content: 'see you then' },
     { role: 'assistant', content: '', toolCalls: [{ id: callId, toolName: TAPBACK_TOOL, input: {} }] },
@@ -266,18 +262,14 @@ const callSession = ({ withHandle = PRINCIPAL, metadata, callId = 'toolu_1' } = 
 
 const toolSetup = async (t, options = {}) => {
   const env = await setup(t, options);
-  const workspace = path.join(env.dir, 'workspaces', 'ava');
-  mkdirSync(workspace, { recursive: true });
-  const workspaces = { forAgent: (agentId) => path.join(env.dir, 'workspaces', agentId) };
   const tapback = createTapbackTool({ getAdapter: () => env.adapter });
-  const sticker = createStickerTool({ getAdapter: () => env.adapter, workspaces });
-  return { ...env, tapback, sticker, workspace };
+  return { ...env, tapback };
 };
 
 /** The person texts twice, so the chat is known and there is more than one text to choose from. */
 const twoTexts = async (photon, gateway) => {
-  const first = photon.receive({ from: PRINCIPAL, text: 'Dinner at 7 works', at: Date.now() - 2000 }).message.guid;
-  const second = photon.receive({ from: PRINCIPAL, text: 'see you then', at: Date.now() - 1000 }).message.guid;
+  const first = photon.receive({ from: PRINCIPAL, text: 'Dinner at 7 works', at: Date.now() - 2000 }).object.id;
+  const second = photon.receive({ from: PRINCIPAL, text: 'see you then', at: Date.now() - 1000 }).object.id;
   await waitFor(() => gateway.dispatched.length === 2);
   return { first, second };
 };
@@ -290,9 +282,9 @@ test('imessage.tapback puts a 👍 on the person\'s latest text in this chat, on
   const [placed] = photon.reactions;
   assert.equal(placed.chat, chatOf(PRINCIPAL));
   assert.equal(placed.message, second);
-  assert.deepEqual(placed.reaction, { kind: 'like' });
-  assert.equal(placed.isSet, true);
-  assert.match(placed.clientMessageId, UUID);
+  assert.equal(placed.reaction, 'like');
+  assert.equal(placed.kind, 'native');
+  assert.match(placed.key, /toolu_1/);
   assert.deepEqual(result, { reacted: 'like', on: 'see you then' });
   // The same call run again (recovery after a restart) is the same tapback.
   await tapback.execute({ reaction: 'like' }, callSession(), { callId: 'toolu_1' });
@@ -304,14 +296,16 @@ test('imessage.tapback can go on an earlier text named by its words, or with any
   const { first } = await twoTexts(photon, gateway);
   await tapback.execute({ reaction: '🍝', text: 'dinner AT 7' }, callSession({ callId: 'toolu_2' }), { callId: 'toolu_2' });
   assert.equal(photon.reactions[0].message, first);
-  assert.deepEqual(photon.reactions[0].reaction, { kind: 'emoji', emoji: '🍝' });
+  assert.equal(photon.reactions[0].reaction, '🍝');
+  assert.equal(photon.reactions[0].kind, 'emoji');
   await assert.rejects(
     tapback.execute({ reaction: 'love', text: 'lunch' }, callSession({ callId: 'toolu_3' }), { callId: 'toolu_3' }),
     /None of their recent texts here says "lunch"/,
   );
   // A keycap is one emoji too.
   await tapback.execute({ reaction: '1️⃣' }, callSession({ callId: 'toolu_5' }), { callId: 'toolu_5' });
-  assert.deepEqual(photon.reactions.at(-1).reaction, { kind: 'emoji', emoji: '1️⃣' });
+  assert.equal(photon.reactions.at(-1).reaction, '1️⃣');
+  assert.equal(photon.reactions.at(-1).kind, 'emoji');
   await assert.rejects(
     tapback.execute({ reaction: 'thumbs up please' }, callSession({ callId: 'toolu_4' }), { callId: 'toolu_4' }),
     /love, like, dislike, laugh, emphasize, question, or one emoji/,
@@ -319,13 +313,11 @@ test('imessage.tapback can go on an earlier text named by its words, or with any
   assert.equal(photon.reactions.length, 2);
 });
 
-test('imessage.tapback and imessage.sticker are refused outside an iMessage conversation, saying why', async (t) => {
-  const { tapback, sticker, photon, gateway, workspace } = await toolSetup(t);
+test('imessage.tapback is refused outside an iMessage conversation, saying why', async (t) => {
+  const { tapback, photon, gateway } = await toolSetup(t);
   await twoTexts(photon, gateway);
-  writeFileSync(path.join(workspace, 'star.png'), pngBytes());
   const onACall = callSession({ metadata: { channel: 'vapi' } });
   await assert.rejects(tapback.execute({ reaction: 'like' }, onACall, { callId: 'toolu_1' }), /only in an iMessage conversation/);
-  await assert.rejects(sticker.execute({ path: 'star.png' }, onACall, { callId: 'toolu_1' }), /only in an iMessage conversation/);
   await assert.rejects(tapback.execute({ reaction: 'like' }, { ...onACall, metadata: undefined }, { callId: 'toolu_1' }), /only in an iMessage conversation/);
   // A handle carried over into another channel's conversation is still not this chat.
   const elsewhere = callSession({ metadata: { channel: 'slack', photonTo: PRINCIPAL } });
@@ -364,59 +356,7 @@ test('imessage.tapback with nothing of theirs in the chat yet says so', async (t
   await assert.rejects(tapback.execute({ reaction: 'love' }, callSession(), { callId: 'toolu_1' }), /hasn't texted you here yet|no text of theirs/);
 });
 
-test('imessage.sticker uploads a workspace image and places it on their latest text', async (t) => {
-  const { sticker, photon, gateway, workspace } = await toolSetup(t);
-  const { second } = await twoTexts(photon, gateway);
-  writeFileSync(path.join(workspace, 'star.png'), pngBytes());
-  const result = await sticker.execute({ path: 'star.png' }, callSession(), { callId: 'toolu_1' });
-  assert.equal(photon.uploads.length, 1);
-  const [placed] = photon.reactions;
-  assert.equal(placed.chat, chatOf(PRINCIPAL));
-  assert.equal(placed.message, second);
-  assert.equal(placed.sticker, 'star.png');
-  assert.deepEqual(placed.placement, { x: 0.5, y: 0.5 });
-  assert.match(placed.clientMessageId, UUID);
-  assert.deepEqual(result, { placed: 'star.png', on: 'see you then' });
-  // Nothing was texted: a sticker on a text is not a text.
-  assert.deepEqual(photon.attachmentSends, []);
-});
-
-test('imessage.sticker refuses a file that isn\'t an image, or one outside the workspace, before uploading', async (t) => {
-  const { sticker, photon, gateway, workspace, dir } = await toolSetup(t);
-  await twoTexts(photon, gateway);
-  writeFileSync(path.join(workspace, 'notes.txt'), 'hello');
-  writeFileSync(path.join(dir, 'secret.png'), pngBytes());
-  symlinkSync(path.join(dir, 'secret.png'), path.join(workspace, 'link.png'));
-  await assert.rejects(sticker.execute({ path: 'notes.txt' }, callSession(), { callId: 'toolu_1' }), /isn't an image/);
-  await assert.rejects(sticker.execute({ path: '../../secret.png' }, callSession(), { callId: 'toolu_2' }), /outside this agent's workspace/);
-  await assert.rejects(sticker.execute({ path: 'link.png' }, callSession(), { callId: 'toolu_3' }), /outside this agent's workspace/);
-  assert.deepEqual(photon.uploads, []);
-});
-
-test('imessage.sticker puts nothing on a stranger\'s text under admit anyone, while a tapback still goes on', async (t) => {
-  const { tapback, sticker, photon, gateway, workspace } = await toolSetup(t, { config: { ...CONFIG, admit: 'anyone' } });
-  photon.receive({ from: STRANGER, text: 'hi who is this' });
-  await waitFor(() => gateway.dispatched.length === 1);
-  writeFileSync(path.join(workspace, 'star.png'), pngBytes());
-  const withStranger = callSession({ withHandle: STRANGER });
-  await assert.rejects(sticker.execute({ path: 'star.png' }, withStranger, { callId: 'toolu_1' }), /Stickers go only to your principals/);
-  assert.deepEqual(photon.uploads, []);
-  await tapback.execute({ reaction: 'like' }, withStranger, { callId: 'toolu_2' });
-  assert.equal(photon.reactions.length, 1);
-  assert.equal(photon.reactions[0].chat, chatOf(STRANGER));
-});
-
-test('imessage.sticker says so when Photon refuses to place it', async (t) => {
-  const { sticker, photon, gateway, workspace } = await toolSetup(t);
-  await twoTexts(photon, gateway);
-  writeFileSync(path.join(workspace, 'star.png'), pngBytes());
-  photon.failReactions((what) => what === 'sticker');
-  await assert.rejects(sticker.execute({ path: 'star.png' }, callSession(), { callId: 'toolu_1' }), /star\.png didn't go on: Photon refused the sticker: test/);
-});
-
-test('both tools are safe, as the manifest declares', () => {
+test('the tapback tool is safe, as the manifest declares', () => {
   assert.equal(createTapbackTool({ getAdapter: () => undefined }).name, TAPBACK_TOOL);
   assert.equal(createTapbackTool({ getAdapter: () => undefined }).risk, 'safe');
-  assert.equal(createStickerTool({ getAdapter: () => undefined }).name, STICKER_TOOL);
-  assert.equal(createStickerTool({ getAdapter: () => undefined }).risk, 'safe');
 });

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { accessSync, constants, statSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,7 +17,8 @@ import {
 /**
  * The files a text carries, read for its turn: images the model takes go
  * as images, an iPhone photo in HEIC is made a JPEG first where the host
- * can (macOS `sips`), small UTF-8 text files are read into the message,
+ * can (macOS `sips`; elsewhere `heif-convert`, `djpeg` and `cjpeg`), small
+ * UTF-8 text files are read into the message,
  * and everything else reaches the turn by name, with why. Each file is
  * described by Photon (`attachment`: its name, type and size) and only
  * then downloaded (`download`), one at a time, under one deadline for the
@@ -161,8 +163,77 @@ export const sipsConvert = async (bytes, { signal } = {}) => {
   }
 };
 
-/** How this host makes a HEIC photo a JPEG: `sips` on macOS, nothing elsewhere. */
-export const defaultConvertImage = process.platform === 'darwin' ? sipsConvert : undefined;
+/**
+ * A HEIC photo as a JPEG on a host without `sips`: libheif's
+ * `heif-convert` decodes it to a JPEG, and one longer than
+ * `CONVERTED_MAX_SIDE` is shrunk by libjpeg-turbo's `djpeg`, by the largest
+ * eighth that fits (never enlarged), then encoded again by `cjpeg`. `tools`
+ * holds the paths of the three. The photo is written to a private
+ * temporary directory that is removed afterwards.
+ */
+export const heifConvert = (tools) => async (bytes, { signal } = {}) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'photon-'));
+  try {
+    const input = path.join(dir, 'photo.heic');
+    const decoded = path.join(dir, 'decoded.jpg');
+    const scaled = path.join(dir, 'scaled.ppm');
+    const output = path.join(dir, 'photo.jpg');
+    await writeFile(input, bytes, { mode: 0o600 });
+    const options = { signal, timeout: CONVERT_TIMEOUT_MS };
+    await run(tools.heifConvert, ['-q', '90', input, decoded], options);
+    const jpeg = await readFile(decoded);
+    const dimensions = imageDimensions(jpeg, 'image/jpeg');
+    if (dimensions === undefined) {
+      throw new Error('heif-convert did not write a JPEG');
+    }
+    const longest = Math.max(dimensions.width, dimensions.height);
+    if (longest <= CONVERTED_MAX_SIDE) {
+      return jpeg;
+    }
+    const eighths = Math.max(1, Math.floor((8 * CONVERTED_MAX_SIDE) / longest));
+    await run(tools.djpeg, ['-scale', `${eighths}/8`, '-outfile', scaled, decoded], options);
+    await run(tools.cjpeg, ['-quality', '85', '-outfile', output, scaled], options);
+    return await readFile(output);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+};
+
+/** The path of the executable file `name` on `searchPath` (the PATH), or undefined. */
+export const findOnPath = (name, searchPath = process.env.PATH ?? '') => {
+  for (const dir of searchPath.split(path.delimiter)) {
+    if (dir.length === 0) {
+      continue;
+    }
+    const candidate = path.join(dir, name);
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // Not here.
+    }
+  }
+  return undefined;
+};
+
+/**
+ * How a host makes a HEIC photo a JPEG: `sips` on macOS; elsewhere
+ * `heif-convert`, `djpeg` and `cjpeg` when all three are installed
+ * (Debian and Ubuntu: libheif-examples and libjpeg-turbo-progs); otherwise
+ * nothing, and such a photo is named.
+ */
+export const converterFor = ({ platform = process.platform, find = findOnPath } = {}) => {
+  if (platform === 'darwin') {
+    return sipsConvert;
+  }
+  const tools = { heifConvert: find('heif-convert'), djpeg: find('djpeg'), cjpeg: find('cjpeg') };
+  return Object.values(tools).every(Boolean) ? heifConvert(tools) : undefined;
+};
+
+/** How this host makes a HEIC photo a JPEG, found once when the plugin loads. */
+export const defaultConvertImage = converterFor();
 
 /**
  * A text's files, read for its turn. `convertImage(bytes, { signal })`

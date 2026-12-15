@@ -360,7 +360,7 @@ test('imessage.send_file defaults to the only principal', async (t) => {
   assert.equal(photon.sent[0].chat, spaceOf(APPROVER));
 });
 
-test('the plugin registers imessage.send_file, imessage.tapback and imessage.sticker as the manifest declares them', async (t) => {
+test('the plugin registers imessage.send_file and imessage.tapback as the manifest declares them', async (t) => {
   const dir = tempDir(t);
   const tools = [];
   const plugin = createPlugin({ approvers: [APPROVER] }, { connect: async () => createFakePhoton().client });
@@ -377,7 +377,6 @@ test('the plugin registers imessage.send_file, imessage.tapback and imessage.sti
   assert.deepEqual(registered, [
     { name: SEND_FILE_TOOL, risk: 'safe' },
     { name: 'imessage.tapback', risk: 'safe' },
-    { name: 'imessage.sticker', risk: 'safe' },
   ]);
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.deepEqual(manifest.stratus.contributes.tools, registered);

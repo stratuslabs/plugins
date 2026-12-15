@@ -91,13 +91,13 @@ last version, 0.2, reads Photon 1.0 (Spectrum) projects: see
 - **`imessage.send_file`.** A tool that texts a file from the agent's
   workspace to one of its principals, from any conversation, so a turn on
   a phone call can send an image. See [Sending a file](#sending-a-file).
-- **Tapbacks and stickers, both ways.** A tapback or sticker the person
-  puts on one of the agent's texts reaches the agent as a short note that
-  says which text and what was put on it, with a sticker shown as an
-  image. The agent may leave it unanswered. A tapback answers no approval
-  request, whatever text it is on. The agent can put a tapback or an image
-  of its own on the person's texts with `imessage.tapback` and
-  `imessage.sticker`. See [Tapbacks and stickers](#tapbacks-and-stickers).
+- **Tapbacks, both ways.** A tapback or sticker the person puts on one of
+  the agent's texts reaches the agent as a short note that says which text
+  and what was put on it, with a sticker shown as an image. The agent may
+  leave it unanswered. A tapback answers no approval request, whatever
+  text it is on. The agent can put a tapback of its own on the person's
+  texts with `imessage.tapback`. See
+  [Tapbacks and stickers](#tapbacks-and-stickers).
 - **Inline replies, both ways.** When the person uses Reply on an earlier
   text, the agent sees which text it was. When the agent answers a text
   the person has already texted again behind, the answer is attached to
@@ -219,25 +219,20 @@ with its image. The turn may end without a reply, and the plugin shows no
 typing indicator for it. Nothing happens for a tapback on the person's own
 text, or one from someone the agent doesn't answer.
 
-The agent has two tools for the conversation it is in:
+`imessage.tapback` takes `reaction` (`love`, `like`, `dislike`, `laugh`,
+`emphasize`, `question`, or one emoji) and puts it on the person's latest
+text, or with `text`, on their newest text that says those words.
 
-- `imessage.tapback` takes `reaction` (`love`, `like`, `dislike`, `laugh`,
-  `emphasize`, `question`, or one emoji) and puts it on the person's latest
-  text, or with `text`, on their newest text that says those words.
-- `imessage.sticker` takes `path`, a PNG, JPEG, GIF, HEIC or WebP image in
-  the agent's workspace (checked through links, like `imessage.send_file`),
-  and places it on the same text. Like `imessage.send_file`,
-  it works only with the agent's principals: under `admit: "anyone"`, a
-  stranger gets tapbacks but no images.
+It works only in an iMessage conversation, on the texts of the person it
+is with. From anywhere else, a phone call included, it refuses and says
+why. It is `safe`, since a tapback in the chat the agent is already
+answering in is less than a reply. To be asked first anyway, raise it in
+the plugin block, as for `imessage.send_file`. A call that runs again after
+a restart puts its tapback on once. When Photon refuses one, the tool fails
+with Photon's reason. An agent with a `tools` list needs it on it.
 
-Both work only in an iMessage conversation, on the texts of the person it
-is with. From anywhere else, a phone call included, they refuse and say
-why. They are `safe`, since a tapback or an image in the chat the agent is
-already answering in is less than a reply. To be asked first anyway, raise
-them in the plugin block, as for `imessage.send_file`. A call that runs
-again after a restart puts its tapback or sticker on once. When Photon
-refuses one, the tool fails with Photon's reason. An agent with a `tools`
-list needs them on it.
+The agent can't place stickers: Photon 2.0 refuses a sticker sent on
+iMessage.
 
 ## Inline replies
 
@@ -282,12 +277,11 @@ answered.
 ## Limits
 
 - No group chats.
-- Photon's 2.0 iMessage page says tapbacks and message effects are on its
-  Stable platform only for now. Until Photon adds them to 2.0, a tapback
-  on the agent's texts may not reach it, and `imessage.tapback` may be
-  refused, which the tool says.
-- Photon can't send Apple's own sticker packs, Memoji or Genmoji. A
-  sticker the agent places is an image it has.
+- No outgoing stickers or message effects: Photon 2.0 refuses a sticker
+  sent on iMessage (422 `UNSUPPORTED_CONTENT`). Tapbacks work both ways.
+  A sticker the person places has not been checked on 2.0.
+- On a shared Photon line the person sees the line's number, with no name
+  or picture for the agent. They can save it as a contact.
 - A file is read whole into memory before it is sent, up to 100 MB. What
   Photon takes per file hasn't been checked.
 - A person counts as a principal only when Photon says the text came over

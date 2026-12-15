@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
 import { createPhotonAdapter } from '../lib/adapter.js';
 import { parsePhotonConfig } from '../lib/config.js';
-import { createStickerTool, createTapbackTool, STICKER_TOOL, TAPBACK_TOOL } from '../lib/tapbacks.js';
+import { createTapbackTool, TAPBACK_TOOL } from '../lib/tapbacks.js';
 import { createFakePhoton, pngBytes, PROJECT_ID, spaceOf } from './fake-photon.js';
 
 const PROJECT = PROJECT_ID;
@@ -247,7 +247,7 @@ test('a tapback still reaches the agent when Photon can\'t say which text it was
   assert.ok(logs.some((line) => line.includes('could not look up the text a tapback was on')));
 });
 
-// Outbound: the agent's own tapbacks and stickers.
+// Outbound: the agent's own tapbacks.
 
 /** A session for a tool call: on iMessage with `with`, or on another channel. */
 const callSession = ({ withHandle = PRINCIPAL, metadata, callId = 'toolu_1' } = {}) => ({
@@ -262,12 +262,8 @@ const callSession = ({ withHandle = PRINCIPAL, metadata, callId = 'toolu_1' } = 
 
 const toolSetup = async (t, options = {}) => {
   const env = await setup(t, options);
-  const workspace = path.join(env.dir, 'workspaces', 'ava');
-  mkdirSync(workspace, { recursive: true });
-  const workspaces = { forAgent: (agentId) => path.join(env.dir, 'workspaces', agentId) };
   const tapback = createTapbackTool({ getAdapter: () => env.adapter });
-  const sticker = createStickerTool({ getAdapter: () => env.adapter, workspaces });
-  return { ...env, tapback, sticker, workspace };
+  return { ...env, tapback };
 };
 
 /** The person texts twice, so the chat is known and there is more than one text to choose from. */
@@ -317,13 +313,11 @@ test('imessage.tapback can go on an earlier text named by its words, or with any
   assert.equal(photon.reactions.length, 2);
 });
 
-test('imessage.tapback and imessage.sticker are refused outside an iMessage conversation, saying why', async (t) => {
-  const { tapback, sticker, photon, gateway, workspace } = await toolSetup(t);
+test('imessage.tapback is refused outside an iMessage conversation, saying why', async (t) => {
+  const { tapback, photon, gateway } = await toolSetup(t);
   await twoTexts(photon, gateway);
-  writeFileSync(path.join(workspace, 'star.png'), pngBytes());
   const onACall = callSession({ metadata: { channel: 'vapi' } });
   await assert.rejects(tapback.execute({ reaction: 'like' }, onACall, { callId: 'toolu_1' }), /only in an iMessage conversation/);
-  await assert.rejects(sticker.execute({ path: 'star.png' }, onACall, { callId: 'toolu_1' }), /only in an iMessage conversation/);
   await assert.rejects(tapback.execute({ reaction: 'like' }, { ...onACall, metadata: undefined }, { callId: 'toolu_1' }), /only in an iMessage conversation/);
   // A handle carried over into another channel's conversation is still not this chat.
   const elsewhere = callSession({ metadata: { channel: 'slack', photonTo: PRINCIPAL } });
@@ -362,58 +356,7 @@ test('imessage.tapback with nothing of theirs in the chat yet says so', async (t
   await assert.rejects(tapback.execute({ reaction: 'love' }, callSession(), { callId: 'toolu_1' }), /hasn't texted you here yet|no text of theirs/);
 });
 
-test('imessage.sticker uploads a workspace image and places it on their latest text', async (t) => {
-  const { sticker, photon, gateway, workspace } = await toolSetup(t);
-  const { second } = await twoTexts(photon, gateway);
-  writeFileSync(path.join(workspace, 'star.png'), pngBytes());
-  const result = await sticker.execute({ path: 'star.png' }, callSession(), { callId: 'toolu_1' });
-  assert.equal(photon.uploads.length, 1);
-  const [placed] = photon.reactions;
-  assert.equal(placed.chat, chatOf(PRINCIPAL));
-  assert.equal(placed.message, second);
-  assert.equal(placed.sticker, 'star.png');
-  assert.match(placed.key, /toolu_1/);
-  assert.deepEqual(result, { placed: 'star.png', on: 'see you then' });
-  // Nothing was texted: a sticker on a text is not a text.
-  assert.deepEqual(photon.attachmentSends, []);
-});
-
-test('imessage.sticker refuses a file that isn\'t an image, or one outside the workspace, before uploading', async (t) => {
-  const { sticker, photon, gateway, workspace, dir } = await toolSetup(t);
-  await twoTexts(photon, gateway);
-  writeFileSync(path.join(workspace, 'notes.txt'), 'hello');
-  writeFileSync(path.join(dir, 'secret.png'), pngBytes());
-  symlinkSync(path.join(dir, 'secret.png'), path.join(workspace, 'link.png'));
-  await assert.rejects(sticker.execute({ path: 'notes.txt' }, callSession(), { callId: 'toolu_1' }), /isn't an image/);
-  await assert.rejects(sticker.execute({ path: '../../secret.png' }, callSession(), { callId: 'toolu_2' }), /outside this agent's workspace/);
-  await assert.rejects(sticker.execute({ path: 'link.png' }, callSession(), { callId: 'toolu_3' }), /outside this agent's workspace/);
-  assert.deepEqual(photon.uploads, []);
-});
-
-test('imessage.sticker puts nothing on a stranger\'s text under admit anyone, while a tapback still goes on', async (t) => {
-  const { tapback, sticker, photon, gateway, workspace } = await toolSetup(t, { config: { ...CONFIG, admit: 'anyone' } });
-  photon.receive({ from: STRANGER, text: 'hi who is this' });
-  await waitFor(() => gateway.dispatched.length === 1);
-  writeFileSync(path.join(workspace, 'star.png'), pngBytes());
-  const withStranger = callSession({ withHandle: STRANGER });
-  await assert.rejects(sticker.execute({ path: 'star.png' }, withStranger, { callId: 'toolu_1' }), /Stickers go only to your principals/);
-  assert.deepEqual(photon.uploads, []);
-  await tapback.execute({ reaction: 'like' }, withStranger, { callId: 'toolu_2' });
-  assert.equal(photon.reactions.length, 1);
-  assert.equal(photon.reactions[0].chat, chatOf(STRANGER));
-});
-
-test('imessage.sticker says so when Photon refuses to place it', async (t) => {
-  const { sticker, photon, gateway, workspace } = await toolSetup(t);
-  await twoTexts(photon, gateway);
-  writeFileSync(path.join(workspace, 'star.png'), pngBytes());
-  photon.failReactions((what) => what === 'sticker');
-  await assert.rejects(sticker.execute({ path: 'star.png' }, callSession(), { callId: 'toolu_1' }), /star\.png didn't go on: Photon refused the sticker: test/);
-});
-
-test('both tools are safe, as the manifest declares', () => {
+test('the tapback tool is safe, as the manifest declares', () => {
   assert.equal(createTapbackTool({ getAdapter: () => undefined }).name, TAPBACK_TOOL);
   assert.equal(createTapbackTool({ getAdapter: () => undefined }).risk, 'safe');
-  assert.equal(createStickerTool({ getAdapter: () => undefined }).name, STICKER_TOOL);
-  assert.equal(createStickerTool({ getAdapter: () => undefined }).risk, 'safe');
 });

@@ -43,10 +43,6 @@
         {
           "name": "imessage.tapback",
           "risk": "safe"
-        },
-        {
-          "name": "imessage.sticker",
-          "risk": "safe"
         }
       ]
     },

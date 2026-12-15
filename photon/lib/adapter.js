@@ -1460,7 +1460,7 @@ export const createPhotonAdapter = ({
       await sendAttachment(agentId, client, where, file, key);
     },
     /**
-     * For imessage.tapback and imessage.sticker: a text of the person
+     * For imessage.tapback: a text of the person
      * this iMessage conversation is with, in the chat they text from. The
      * newest, or with `words`, the newest that says them. Only from a
      * conversation on this channel: anywhere else there is no chat of
@@ -1525,21 +1525,6 @@ export const createPhotonAdapter = ({
       } catch (error) {
         if (!sentBefore(error)) {
           throw new Error(`The tapback didn't go on: ${error.message}`);
-        }
-      }
-    },
-    /** `file` ({ name, data }) uploaded and placed as a sticker on `target` (`theirText`), under `key`. */
-    async placeSticker(target, file, key) {
-      try {
-        const uploaded = await target.client.upload({ name: file.name, type: file.type, data: file.data, key: `${key}:upload` });
-        const id = uploaded?.id;
-        if (typeof id !== 'string' || id.length === 0) {
-          throw new Error('Photon took the upload but named no attachment');
-        }
-        await target.client.send({ spaceId: target.where.spaceId, senderId: target.where.sender, content: { type: 'sticker', attachmentId: id }, parentMessageId: target.guid, key });
-      } catch (error) {
-        if (!sentBefore(error)) {
-          throw new Error(`${file.name} didn't go on: ${error.message}`);
         }
       }
     },

@@ -279,9 +279,10 @@ export const createPhotonAdapter = ({
   // started (the runtime's own, like a background task's outcome), while it
   // runs: { agentId, handle, key, speaker, files, said }.
   const outcomes = new Map();
-  // sessionId -> what the last such turn there texted ({ at, said: digests,
-  // files: paths, done }), so a text's own delivery that finds the turn
-  // finished doesn't text it again (`answerMessage`).
+  // sessionId -> what the last such turn there texted ({ at, said: digest ->
+  // how many times it went out, files: paths, done }), so a text's own
+  // delivery that finds the turn finished doesn't text it again
+  // (`answerMessage`).
   const reportedAhead = new Map();
   const stopController = new AbortController();
   const starting = new Set();
@@ -807,7 +808,7 @@ export const createPhotonAdapter = ({
   };
 
   const startOutcome = ({ agentId, handle }) => {
-    const said = new Set();
+    const said = new Map();
     // Unique to this turn: the runtime reports a turn's end once, so its
     // texts go out once; a text's own delivery of the same turn is kept
     // from repeating them by `reportedAhead`.
@@ -817,7 +818,8 @@ export const createPhotonAdapter = ({
       key,
       send: async (text, id) => {
         await deliverTo(agentId, handle, text, { key: id, bubbles: true });
-        said.add(digestOf(text));
+        const digest = digestOf(text);
+        said.set(digest, (said.get(digest) ?? 0) + 1);
       },
       typingOn: () => {},
     });
@@ -1378,7 +1380,14 @@ export const createPhotonAdapter = ({
       unsent = await sendTurnFiles(agentId, entry, lineEntry, where, verdict.from, session, idempotencyKey, ahead?.files);
       const failed = turnFailureFor(session, idempotencyKey);
       if (failed === undefined) {
-        const said = saidIn(session, idempotencyKey).filter((text) => !ahead?.said.has(digestOf(text)));
+        // Each time the runtime turn sent words covers one time the turn said them.
+        const left = new Map(ahead?.said ?? []);
+        const said = saidIn(session, idempotencyKey).filter((text) => {
+          const digest = digestOf(text);
+          const times = left.get(digest) ?? 0;
+          left.set(digest, times - 1);
+          return times <= 0;
+        });
         const answered = await sayAnswer(agentId, speaker, said, carriedIn(session, idempotencyKey));
         if (answered === 'settled') {
           await tellUnsent(unsent);

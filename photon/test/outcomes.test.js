@@ -295,3 +295,35 @@ test('a text whose turn the runtime finished first (after a restart) is not answ
   await pause(120);
   assert.deepEqual(photon.sent.map((entry) => entry.text ?? `file:${entry.fileName}`), ['Approved, running it.', 'file:chart.png', 'All done.']);
 });
+
+test('a text whose turn the runtime finished first still gets the words that runtime turn failed to send', async (t) => {
+  const { photon, gateway, logs } = await setup(t);
+  // The runtime turn says Done. before its tool and Done. again at the end;
+  // the second one can't be sent.
+  let failing = false;
+  let done = 0;
+  photon.failSends((_space, text) => failing && text === 'Done.' && ++done > 1);
+  const dispatch = gateway.dispatch;
+  gateway.dispatch = async (input) => {
+    failing = true;
+    await gateway.runtimeTurn(input.sessionId, { before: 'Done.', after: 'Done.' });
+    await waitFor(() => logs.some((line) => line.includes("could not send the answer of a turn it didn't start")));
+    failing = false;
+    gateway.finished.set(input.idempotencyKey, {
+      id: input.sessionId,
+      status: 'completed',
+      messages: [
+        { role: 'user', content: input.userMessage, idempotencyKey: input.idempotencyKey },
+        { role: 'assistant', content: 'Done.' },
+        { role: 'assistant', content: '', toolCalls: [{ id: 'c1', toolName: 'fs.write', input: {} }] },
+        { role: 'tool', content: 'ok', toolResult: { callId: 'c1', ok: true, output: 'ok' } },
+        { role: 'assistant', content: 'Done.' },
+      ],
+    });
+    return dispatch(input);
+  };
+  photon.receive({ from: PRINCIPAL, text: 'run it' });
+  await waitFor(() => photon.sent.length === 2);
+  await pause(120);
+  assert.deepEqual(textsOf(photon), ['Done.', 'Done.']);
+});

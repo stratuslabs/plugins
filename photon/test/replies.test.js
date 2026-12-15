@@ -26,7 +26,7 @@ const waitFor = async (check, ms = 3000) => {
 };
 
 const tempDir = (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'imessage-photon-replies-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'photon-replies-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 };

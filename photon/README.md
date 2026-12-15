@@ -1,4 +1,4 @@
-# @stratusagent/plugin-imessage-photon
+# @stratusagent/plugin-photon
 
 Text a Stratus agent from your phone over iMessage, on a line
 [Photon](https://photon.codes) hosts. You don't need a Mac, an Apple ID for
@@ -7,8 +7,9 @@ arrive over that connection.
 
 The plugin is built on Photon 2.0. It talks to Photon through Photon's API
 client (`@photon-ai/api`) and reads the project's events over Photon's
-event stream. Version 0.2 was the last for Photon 1.0 (Spectrum) projects:
-see [Moving from 0.2](#moving-from-02).
+event stream. It replaces `@stratusagent/plugin-imessage-photon`, whose
+last version, 0.2, reads Photon 1.0 (Spectrum) projects: see
+[Moving from plugin-imessage-photon](#moving-from-plugin-imessage-photon).
 
 > Every message passes through Photon's servers. Read Photon's terms and
 > privacy policy before you put anything sensitive on this channel.
@@ -124,7 +125,7 @@ see [Moving from 0.2](#moving-from-02).
    ```jsonc
    {
      "plugins": {
-       "@stratusagent/plugin-imessage-photon": {
+       "@stratusagent/plugin-photon": {
          "enabled": true,
          "approvers": [{ "name": "Dylan", "handle": "+15551234567" }],
          "principals": ["+15551234567", "you@icloud.com"]
@@ -137,7 +138,7 @@ see [Moving from 0.2](#moving-from-02).
    line. The command asks for each value and doesn't echo it:
 
    ```sh
-   stratus channel set imessage-photon --agent ava projectId apiKey
+   stratus channel set photon --agent ava projectId apiKey
    ```
 
 4. Restart the daemon (`stratus restart`), then text the line from a phone
@@ -146,21 +147,25 @@ see [Moving from 0.2](#moving-from-02).
 Each agent has its own Photon project. The texts sent to it before the
 agent's first start are history and get no answer.
 
-## Moving from 0.2
+## Moving from plugin-imessage-photon
 
-Version 0.2 read Photon 1.0 (Spectrum) projects, whose ids are UUIDs, with
-a project secret. This version reads only Photon 2.0 projects. To move an
-agent:
+`@stratusagent/plugin-imessage-photon` 0.2 read Photon 1.0 (Spectrum)
+projects, whose ids are UUIDs, with a project secret. This plugin reads only
+Photon 2.0 projects, under a new package and channel name. To move an agent:
 
 1. Create a Photon 2.0 project with an iMessage line and an API key, as in
    [Set it up](#set-it-up). Its line has its own number, so the people the
    agent texts with text that number from now on.
-2. Store the new id and key with `stratus channel set imessage-photon
+2. In `~/.stratus/config.json`, rename the plugin block from
+   `@stratusagent/plugin-imessage-photon` to `@stratusagent/plugin-photon`.
+   Its settings are the same, except that `linkPreviews` no longer does
+   anything.
+3. Store the new id and key with `stratus channel set photon
    --agent <id> projectId apiKey`, then restart the daemon.
 
-Until then the agent stays off iMessage, and the log says what to store.
-The 0.2 state file (`<agentId>.json`) is left as it was, so going back to
-0.2 picks up where it stopped.
+The old plugin's state and stored secrets are left as they were, so going
+back to it picks up where it stopped. Conversations start fresh, because
+the sessions are named after the channel.
 
 ## Configuration
 

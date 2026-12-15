@@ -78,7 +78,7 @@ const fakeGateway = () => {
 const CONFIG = { approvers: [APPROVER], principals: [APPROVER, PRINCIPAL] };
 
 const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), directory, config = CONFIG } = {}) => {
-  const dir = directory ?? mkdtempSync(path.join(tmpdir(), 'imessage-photon-edits-'));
+  const dir = directory ?? mkdtempSync(path.join(tmpdir(), 'photon-edits-'));
   if (!directory) {
     t.after(() => rmSync(dir, { recursive: true, force: true }));
   }
@@ -114,7 +114,7 @@ const settledAll = async (adapter, photon) => {
 };
 
 const tempDir = (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'imessage-photon-edits-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'photon-edits-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
@@ -183,7 +183,7 @@ test('a tapback the agent puts on their text goes on the words as edited, and ne
   photon.change({ from: PRINCIPAL, on: first.object.id, text: 'first thing, fixed' });
   await waitFor(() => gateway.dispatched.length === 4);
   await settledAll(adapter, photon);
-  const metadata = { channel: 'imessage-photon', photonTo: PRINCIPAL };
+  const metadata = { channel: 'photon', photonTo: PRINCIPAL };
   const latest = await adapter.theirText({ agentId: 'ava', metadata });
   assert.equal(latest.guid, first.object.id);
   assert.equal(latest.text, 'first thing, fixed');

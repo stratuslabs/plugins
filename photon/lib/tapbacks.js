@@ -117,7 +117,7 @@ export const createStickerTool = ({ getAdapter, workspaces }) => ({
     // Where first: from anywhere else, nothing is read.
     const target = await adapter.theirText({ agentId, metadata: session?.metadata, words: input?.text });
     if (!target.principal) {
-      throw new Error(`Stickers go only to your principals in the imessage-photon plugin config, and ${maskHandle(target.handle)} isn't one.`);
+      throw new Error(`Stickers go only to your principals in the photon plugin config, and ${maskHandle(target.handle)} isn't one.`);
     }
     if (typeof input?.path === 'string' && !IMAGE_TYPES.has(path.extname(input.path).toLowerCase())) {
       throw new Error(`Refusing ${input.path}: it isn't an image (png, jpeg, gif, heic or webp).`);

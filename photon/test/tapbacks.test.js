@@ -27,7 +27,7 @@ const waitFor = async (check, ms = 3000) => {
 };
 
 const tempDir = (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'imessage-photon-tapbacks-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'photon-tapbacks-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
@@ -99,13 +99,13 @@ test('a ❤️ on the agent\'s text reaches the agent as a note quoting that tex
   photon.react({ from: PRINCIPAL, on: mine, reaction: { kind: 'love' } });
   await waitFor(() => gateway.dispatched.length === 1);
   const [input] = gateway.dispatched;
-  assert.equal(input.sessionId, `imessage-photon:ava:${PRINCIPAL}`);
+  assert.equal(input.sessionId, `photon:ava:${PRINCIPAL}`);
   assert.equal(input.userMessage, '[They reacted ❤️ (love) to your text: "See you at 5."]');
   assert.equal(input.replyOptional, true);
-  assert.equal(input.metadata.channel, 'imessage-photon');
+  assert.equal(input.metadata.channel, 'photon');
   assert.equal(input.metadata.photonTo, PRINCIPAL);
   assert.equal(input.metadata.senderTrust, 'user');
-  assert.match(input.idempotencyKey, /^imessage-photon:ava:/);
+  assert.match(input.idempotencyKey, /^photon:ava:/);
   await settledAll(adapter, photon);
   // It stayed quiet: nothing is texted, and no typing shows for it.
   assert.deepEqual(photon.sent, []);
@@ -225,7 +225,7 @@ test('no turn starts for a tapback on their own text, the agent\'s own, or a str
 
 test('a tapback on an approval text approves nothing', async (t) => {
   const { adapter, photon, gateway } = await setup(t);
-  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run', input: { command: 'ls' } }, risk: 'gated', metadata: { channel: 'imessage-photon', photonTo: PRINCIPAL } });
+  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run', input: { command: 'ls' } }, risk: 'gated', metadata: { channel: 'photon', photonTo: PRINCIPAL } });
   await waitFor(() => photon.sent.length === 1);
   const prompt = photon.sent[0];
   assert.equal(prompt.chat, chatOf(APPROVER));
@@ -251,9 +251,9 @@ test('a tapback still reaches the agent when Photon can\'t say which text it was
 
 /** A session for a tool call: on iMessage with `with`, or on another channel. */
 const callSession = ({ withHandle = PRINCIPAL, metadata, callId = 'toolu_1' } = {}) => ({
-  id: `imessage-photon:ava:${withHandle}`,
+  id: `photon:ava:${withHandle}`,
   agent: { id: 'ava' },
-  metadata: metadata ?? { channel: 'imessage-photon', photonTo: withHandle, senderTrust: 'user' },
+  metadata: metadata ?? { channel: 'photon', photonTo: withHandle, senderTrust: 'user' },
   messages: [
     { role: 'user', content: 'see you then' },
     { role: 'assistant', content: '', toolCalls: [{ id: callId, toolName: TAPBACK_TOOL, input: {} }] },

@@ -14,12 +14,12 @@ import { createLineIntake } from './intake.js';
 import { createPhotonClient, PhotonRefused } from './photon.js';
 import { bubblesOf, formattedTextsOf, isOneEmoji, splitMessages } from './text.js';
 
-export const CHANNEL = 'imessage-photon';
+export const CHANNEL = 'photon';
 
 const SEND_RETRY_MS = [2000, 10_000, 30_000];
 
 /** What an agent without a Photon 2.0 project stored is told to store. */
-export const STORE_2_0 = 'it needs a Photon 2.0 project: store its id (pho_prj_…) and an API key with `stratus channel set imessage-photon --agent <id> projectId apiKey`. Version 0.2 was the last for Photon 1.0 projects.';
+export const STORE_2_0 = 'it needs a Photon 2.0 project: store its id (pho_prj_…) and an API key with `stratus channel set photon --agent <id> projectId apiKey`. A Photon 1.0 project needs @stratusagent/plugin-imessage-photon 0.2.';
 const START_RETRY_MS = [5000, 15_000, 60_000, 300_000];
 
 const sleepFor = (ms, signal) => new Promise((resolve) => {
@@ -326,14 +326,14 @@ export const createPhotonAdapter = ({
             break;
           }
           if (reply !== undefined && refused(error) && !stopping()) {
-            warn(`imessage-photon: ${agentId} could not send its answer as a reply to the text it answers, so it goes as an ordinary text: ${error.message}`);
+            warn(`photon: ${agentId} could not send its answer as a reply to the text it answers, so it goes as an ordinary text: ${error.message}`);
             reply = undefined;
             continue;
           }
           if (refused(error) || attempt >= sendRetryMs.length || stopping()) {
             throw error;
           }
-          warn(`imessage-photon: ${agentId} could not send, retrying: ${error.message}`);
+          warn(`photon: ${agentId} could not send, retrying: ${error.message}`);
           await sleepFor(sendRetryMs[attempt], stopController.signal);
           attempt += 1;
         }
@@ -357,7 +357,7 @@ export const createPhotonAdapter = ({
           if (refused(error) || attempt >= sendRetryMs.length || stopping()) {
             throw error;
           }
-          warn(`imessage-photon: ${agentId} could not send ${file.name}, retrying: ${error.message}`);
+          warn(`photon: ${agentId} could not send ${file.name}, retrying: ${error.message}`);
           await sleepFor(sendRetryMs[attempt], stopController.signal);
         }
       }
@@ -419,7 +419,7 @@ export const createPhotonAdapter = ({
     try {
       await deliverTo(agentId, handle, text, { markdown: false });
     } catch (error) {
-      warn(`imessage-photon: ${agentId} could not send a note to ${maskHandle(handle)}: ${error.message}`);
+      warn(`photon: ${agentId} could not send a note to ${maskHandle(handle)}: ${error.message}`);
     }
   };
 
@@ -443,7 +443,7 @@ export const createPhotonAdapter = ({
     }
     const askingAgent = viaOrigin?.agentId ?? event.agentId;
     const decline = (why) => {
-      warn(`imessage-photon: ${why}; denying ${event.call?.toolName} for ${event.agentId}`);
+      warn(`photon: ${why}; denying ${event.call?.toolName} for ${event.agentId}`);
       host.resolveApproval({ requestId: event.requestId, answer: 'deny', reason: 'undeliverable' });
     };
     const entry = running.get(askingAgent);
@@ -496,7 +496,7 @@ export const createPhotonAdapter = ({
           delivered += 1;
         }
       } catch (error) {
-        warn(`imessage-photon: ${askingAgent} could not send an approval request to ${maskHandle(to)}: ${error.message}`);
+        warn(`photon: ${askingAgent} could not send an approval request to ${maskHandle(to)}: ${error.message}`);
       }
     }
     if (delivered === 0 && pending()) {
@@ -555,13 +555,13 @@ export const createPhotonAdapter = ({
     }
     // A wrong code, a code over SMS, or a code from someone who is not an
     // approver: all count as guesses against every request pending.
-    log(`imessage-photon: ${agentId} counted a wrong approval answer from ${maskHandle(from ?? message.from)} over ${message.service}.`);
+    log(`photon: ${agentId} counted a wrong approval answer from ${maskHandle(from ?? message.from)} over ${message.service}.`);
     for (const candidate of pending) {
       candidate.wrong += 1;
       if (candidate.wrong >= WRONG_ANSWER_LIMIT) {
         candidate.spent = true;
         candidate.guessed = true;
-        warn(`imessage-photon: ${agentId} denied ${candidate.toolName} after ${WRONG_ANSWER_LIMIT} wrong answers to its approval code.`);
+        warn(`photon: ${agentId} denied ${candidate.toolName} after ${WRONG_ANSWER_LIMIT} wrong answers to its approval code.`);
         host.resolveApproval({ requestId: candidate.requestId, answer: 'deny', reason: 'undeliverable' });
       }
     }
@@ -596,7 +596,7 @@ export const createPhotonAdapter = ({
     if (mine.size === 0 && onSession === 0) {
       return false;
     }
-    log(`imessage-photon: ${maskHandle(from)} stopped ${agentId}.`);
+    log(`photon: ${maskHandle(from)} stopped ${agentId}.`);
     return true;
   };
 
@@ -665,7 +665,7 @@ export const createPhotonAdapter = ({
             typingOn();
           }
         } catch (error) {
-          warn(`imessage-photon: ${agentId} could not send what it said before a tool call; it goes again with the answer: ${error.message}`);
+          warn(`photon: ${agentId} could not send what it said before a tool call; it goes again with the answer: ${error.message}`);
         }
       });
     };
@@ -753,7 +753,7 @@ export const createPhotonAdapter = ({
         const target = lineEntry ? { client: lineEntry.client, where } : await chatFor(entry, to);
         await sendAttachment(agentId, target.client, target.where, read, file.key);
       } catch (error) {
-        warn(`imessage-photon: ${agentId} could not send ${name}: ${error.message}`);
+        warn(`photon: ${agentId} could not send ${name}: ${error.message}`);
         trouble.push(`${name}: ${error.message}`);
       }
     }
@@ -763,7 +763,7 @@ export const createPhotonAdapter = ({
   const typing = (client, where, on) => {
     Promise.resolve()
       .then(() => client.send({ spaceId: where.spaceId, senderId: where.sender, content: { type: 'typing', active: on }, key: randomUUID() }))
-      .catch((error) => log(`imessage-photon: could not ${on ? 'show' : 'clear'} the typing indicator: ${error.message}`));
+      .catch((error) => log(`photon: could not ${on ? 'show' : 'clear'} the typing indicator: ${error.message}`));
   };
 
   /**
@@ -779,7 +779,7 @@ export const createPhotonAdapter = ({
     }
     Promise.resolve()
       .then(() => client.markRead({ spaceId: where.spaceId, actorId: where.sender }))
-      .catch((error) => log(`imessage-photon: could not mark the chat read: ${error.message}`));
+      .catch((error) => log(`photon: could not mark the chat read: ${error.message}`));
   };
 
   /**
@@ -796,13 +796,13 @@ export const createPhotonAdapter = ({
     if (texts.every((text) => bubblesOf(text).length === 0)) {
       // Only formatting, like a lone ---: nothing to text, so answered by
       // saying nothing, as an empty reply is.
-      log(`imessage-photon: ${agentId}'s answer was empty once formatted for iMessage; nothing sent.`);
+      log(`photon: ${agentId}'s answer was empty once formatted for iMessage; nothing sent.`);
       return 'settled';
     }
     try {
       await speaker.finish(texts, carried);
     } catch (error) {
-      warn(`imessage-photon: ${agentId} could not send its answer; it will be sent after the next start: ${error.message}`);
+      warn(`photon: ${agentId} could not send its answer; it will be sent after the next start: ${error.message}`);
       return 'kept';
     }
     return 'settled';
@@ -859,7 +859,7 @@ export const createPhotonAdapter = ({
       const text = wordsOf(found?.content);
       return { mine: found?.sentBy?.kind === 'agent', text: text.trim().length > 0 && typeof found?.deletedAt !== 'string' ? text : undefined };
     } catch (error) {
-      log(`imessage-photon: ${agentId} could not look up the text ${what}: ${error?.message ?? String(error)}`);
+      log(`photon: ${agentId} could not look up the text ${what}: ${error?.message ?? String(error)}`);
       return undefined;
     } finally {
       clearTimeout(timer);
@@ -915,7 +915,7 @@ export const createPhotonAdapter = ({
     }
     const verdict = admit(message, agent);
     if (!verdict.admit) {
-      log(`imessage-photon: ${agentId} refused ${notice ? 'a tapback' : change ? `an ${change.unsent ? 'unsend' : 'edit'}` : 'a message'} from ${maskHandle(message.from)}: ${verdict.reason}.`);
+      log(`photon: ${agentId} refused ${notice ? 'a tapback' : change ? `an ${change.unsent ? 'unsend' : 'edit'}` : 'a message'} from ${maskHandle(message.from)}: ${verdict.reason}.`);
       return 'settled';
     }
     if (notice) {
@@ -1086,7 +1086,7 @@ export const createPhotonAdapter = ({
       }
       if (wait?.unsent) {
         // Unsent before its turn started: nothing to answer.
-        log(`imessage-photon: ${agentId} is not answering a text ${maskHandle(verdict.from)} unsent before its turn started.`);
+        log(`photon: ${agentId} is not answering a text ${maskHandle(verdict.from)} unsent before its turn started.`);
         ignored = true;
         const texts = heard.get(sessionId) ?? [];
         heard.set(sessionId, texts.filter((text) => text.guid !== message.guid));
@@ -1183,7 +1183,7 @@ export const createPhotonAdapter = ({
           await deliverTo(agentId, verdict.from, note, options);
         }
       } catch (error) {
-        warn(`imessage-photon: ${agentId} could not say which files didn't go out: ${error.message}`);
+        warn(`photon: ${agentId} could not say which files didn't go out: ${error.message}`);
       }
     };
     let reply;
@@ -1211,7 +1211,7 @@ export const createPhotonAdapter = ({
         : "I'm shutting down. I'll answer this when I'm running again.";
     } else {
       // Told, not retried: the same refusal would come back each time.
-      warn(`imessage-photon: ${agentId} could not start a turn: ${failure instanceof Error ? failure.message : String(failure)}`);
+      warn(`photon: ${agentId} could not start a turn: ${failure instanceof Error ? failure.message : String(failure)}`);
       reply = `I couldn't start on that: ${failure instanceof Error ? failure.message : String(failure)}`;
     }
     try {
@@ -1229,7 +1229,7 @@ export const createPhotonAdapter = ({
     } catch (error) {
       // The turn's outcome is in the session; the next start reads this
       // message again and the gateway hands back the finished turn.
-      warn(`imessage-photon: ${agentId} could not send its answer; it will be sent after the next start: ${error.message}`);
+      warn(`photon: ${agentId} could not send its answer; it will be sent after the next start: ${error.message}`);
       return 'kept';
     }
     await tellUnsent(unsent);
@@ -1259,7 +1259,7 @@ export const createPhotonAdapter = ({
         try {
           store.save(agentId, record);
         } catch (error) {
-          warn(`imessage-photon: ${agentId} could not save where to text ${maskHandle(handle)}; it is kept until the next restart: ${error.message}`);
+          warn(`photon: ${agentId} could not save where to text ${maskHandle(handle)}; it is kept until the next restart: ${error.message}`);
         }
       },
     };
@@ -1285,19 +1285,19 @@ export const createPhotonAdapter = ({
     try {
       record = store.load(agentId) ?? { lines: {} };
     } catch (error) {
-      warn(`imessage-photon: ${agentId} is not on iMessage: ${error.message}. Remove ${store.file(agentId)} to start reading from now on; texts sent since it was last written won't be answered.`);
+      warn(`photon: ${agentId} is not on iMessage: ${error.message}. Remove ${store.file(agentId)} to start reading from now on; texts sent since it was last written won't be answered.`);
       return;
     }
     const { projectId, apiKey } = secrets[agentId] ?? {};
     if (typeof projectId !== 'string' || !projectId.startsWith('pho_prj_') || typeof apiKey !== 'string' || apiKey.length === 0) {
-      warn(`imessage-photon: ${agentId} is not on iMessage: ${STORE_2_0.replace('<id>', agentId)}`);
+      warn(`photon: ${agentId} is not on iMessage: ${STORE_2_0.replace('<id>', agentId)}`);
       return;
     }
     let client;
     try {
       client = await connect({ projectId, apiKey, ...(fetch ? { fetch } : {}) });
     } catch (error) {
-      warn(`imessage-photon: ${agentId} is not on iMessage: ${error.message}`);
+      warn(`photon: ${agentId} is not on iMessage: ${error.message}`);
       return;
     }
     for (let attempt = 0; !stopping(); attempt += 1) {
@@ -1306,11 +1306,11 @@ export const createPhotonAdapter = ({
         break;
       } catch (error) {
         if (error instanceof PhotonRefused) {
-          warn(`imessage-photon: ${agentId} is not on iMessage: ${error.message}. Store a key for this project with \`stratus channel set imessage-photon --agent ${agentId} projectId apiKey\`, then restart the daemon.`);
+          warn(`photon: ${agentId} is not on iMessage: ${error.message}. Store a key for this project with \`stratus channel set photon --agent ${agentId} projectId apiKey\`, then restart the daemon.`);
           return;
         }
         const delay = startRetryMs[Math.min(attempt, startRetryMs.length - 1)];
-        (attempt === 0 ? warn : log)(`imessage-photon: ${agentId} could not reach its Photon project: ${error.message} Trying again in ${Math.round(delay / 1000)}s.`);
+        (attempt === 0 ? warn : log)(`photon: ${agentId} could not reach its Photon project: ${error.message} Trying again in ${Math.round(delay / 1000)}s.`);
         await sleepFor(delay, stopController.signal);
       }
     }
@@ -1334,7 +1334,7 @@ export const createPhotonAdapter = ({
     });
     entry.lines.set(line.key, { line, client, intake });
     void intake.start();
-    log(`imessage-photon: ${agentId} is on iMessage through Photon.`);
+    log(`photon: ${agentId} is on iMessage through Photon.`);
   };
 
   return {
@@ -1343,9 +1343,9 @@ export const createPhotonAdapter = ({
       host = gateway;
       unsubscribe = gateway.bus.subscribe((event) => {
         if (event?.type === 'tool.approval-requested') {
-          void askApproval(event).catch((error) => warn(`imessage-photon: could not ask for approval: ${error.message}`));
+          void askApproval(event).catch((error) => warn(`photon: could not ask for approval: ${error.message}`));
         } else if (event?.type === 'tool.approval-resolved') {
-          void settleApproval(event).catch((error) => warn(`imessage-photon: could not report an approval: ${error.message}`));
+          void settleApproval(event).catch((error) => warn(`photon: could not report an approval: ${error.message}`));
         } else if (typeof event?.sessionId === 'string' && event.sessionId.startsWith(`${CHANNEL}:`)) {
           speakerFor(event.sessionId)?.onEvent(event);
         }
@@ -1355,7 +1355,7 @@ export const createPhotonAdapter = ({
       // daemon's start.
       for (const [agentId, agent] of config.agents) {
         const started = startAgent(gateway, agentId, agent)
-          .catch((error) => warn(`imessage-photon: ${agentId} could not start: ${error.message}`))
+          .catch((error) => warn(`photon: ${agentId} could not start: ${error.message}`))
           .finally(() => starting.delete(started));
         starting.add(started);
       }
@@ -1383,7 +1383,7 @@ export const createPhotonAdapter = ({
         throw new Error(notAHandle(agentId, entry.agent, to, (person) => principals.has(person) || approvers.has(person)));
       }
       if (!principals.has(handle) && !approvers.has(handle)) {
-        throw new Error(`${agentId} only texts people listed as its principals or approvers in the imessage-photon plugin config, and ${maskHandle(handle)} isn't one.`);
+        throw new Error(`${agentId} only texts people listed as its principals or approvers in the photon plugin config, and ${maskHandle(handle)} isn't one.`);
       }
       return {
         post: async (text) => {
@@ -1420,7 +1420,7 @@ export const createPhotonAdapter = ({
         throw new Error(notAHandle(agentId, entry.agent, to, (person) => principals.has(person)));
       }
       if (!principals.has(handle)) {
-        throw new Error(`${agentId} only sends files to its principals in the imessage-photon plugin config, and ${entry.agent.names.get(handle) ?? maskHandle(handle)} isn't one.`);
+        throw new Error(`${agentId} only sends files to its principals in the photon plugin config, and ${entry.agent.names.get(handle) ?? maskHandle(handle)} isn't one.`);
       }
       return handle;
     },

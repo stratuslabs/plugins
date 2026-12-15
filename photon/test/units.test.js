@@ -99,12 +99,12 @@ test('admission: principal only over iMessage; sessions per person; groups refus
   assert.equal(admit({ from: '+15551234821', service: 'sms' }, agent).admit, false);
   assert.equal(admit({ from: '+15551234821', service: 'unknown' }, agent).admit, false);
   assert.equal(admit({ from: '+15551234821', service: 'imessage', group: true }, agent).reason, 'group chat');
-  assert.equal(sessionIdFor('ava', '+15551234821'), 'imessage-photon:ava:+15551234821');
-  assert.equal(idempotencyKeyFor('ava', 'g-1'), 'imessage-photon:ava:g-1');
+  assert.equal(sessionIdFor('ava', '+15551234821'), 'photon:ava:+15551234821');
+  assert.equal(idempotencyKeyFor('ava', 'g-1'), 'photon:ava:g-1');
 });
 
 test('cursor store: round trip, nothing yet, and refusing a file it cannot trust', (t) => {
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-cursor-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-cursor-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const store = createCursorStore({ directory });
   assert.equal(store.load('ava'), undefined);
@@ -126,7 +126,7 @@ test('cursor store: round trip, nothing yet, and refusing a file it cannot trust
 });
 
 test("cursor store: a 1.0 version's file is left alone", (t) => {
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-cursor-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-cursor-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const old = JSON.stringify({ version: 1, lines: { shared: { cursor: 7, settled: [] } } });
   writeFileSync(path.join(directory, 'ava.json'), old);

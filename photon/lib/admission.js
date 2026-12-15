@@ -32,12 +32,12 @@ export const admit = (message, agent) => {
 };
 
 /**
- * The session for a direct conversation: `imessage-photon:agent:person`,
+ * The session for a direct conversation: `photon:agent:person`,
  * one ongoing session per person, the way a Slack DM is. The line is left
  * out: on a shared pool the number a person texts can change, and they
  * are still talking to the same agent.
  */
-export const sessionIdFor = (agentId, from) => ['imessage-photon', agentId, from].join(':');
+export const sessionIdFor = (agentId, from) => ['photon', agentId, from].join(':');
 
 /** The dispatch key for a message: Photon's message id, stable across restarts and catch-up. */
-export const idempotencyKeyFor = (agentId, guid) => `imessage-photon:${agentId}:${guid}`;
+export const idempotencyKeyFor = (agentId, guid) => `photon:${agentId}:${guid}`;

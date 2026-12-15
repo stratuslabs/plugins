@@ -211,7 +211,7 @@ export const createLineIntake = ({
     try {
       position.set({ cursor, settled: [...settled].sort((a, b) => a - b) });
     } catch (error) {
-      warn(`imessage-photon: ${label}: could not save the read position: ${error.message}`);
+      warn(`photon: ${label}: could not save the read position: ${error.message}`);
     }
   };
 
@@ -248,7 +248,7 @@ export const createLineIntake = ({
       return;
     }
     if (Number.isFinite(message.sentAt) && now() - message.sentAt > replayCapMs) {
-      log(`imessage-photon: ${label}: not answering event ${sequence}, sent ${Math.round((now() - message.sentAt) / 3_600_000)}h ago, before the catch-up limit.`);
+      log(`photon: ${label}: not answering event ${sequence}, sent ${Math.round((now() - message.sentAt) / 3_600_000)}h ago, before the catch-up limit.`);
       settle(sequence);
       return;
     }
@@ -268,7 +268,7 @@ export const createLineIntake = ({
     }, (error) => {
       // A bug, not a refusal: settled, so one bad message can't hold the
       // line forever, and said.
-      warn(`imessage-photon: ${label}: handling event ${sequence} failed: ${error?.message ?? String(error)}`);
+      warn(`photon: ${label}: handling event ${sequence} failed: ${error?.message ?? String(error)}`);
       settle(sequence);
     }).finally(() => answering.delete(tracked));
     answering.add(tracked);
@@ -294,7 +294,7 @@ export const createLineIntake = ({
         handedThrough = startSeq;
         settled.clear();
         save();
-        log(`imessage-photon: ${label}: first start; texts before event ${startSeq} are history.`);
+        log(`photon: ${label}: first start; texts before event ${startSeq} are history.`);
       }
       for await (const delivery of stream) {
         if (stopController.signal.aborted) {
@@ -325,7 +325,7 @@ export const createLineIntake = ({
           break;
         }
         if (error instanceof PhotonStopped) {
-          warn(`imessage-photon: ${label}: ${error.message}. Not reading iMessage until the daemon restarts.`);
+          warn(`photon: ${label}: ${error.message}. Not reading iMessage until the daemon restarts.`);
           break;
         }
         if (now() - startedAt >= HEALTHY_MS) {
@@ -333,7 +333,7 @@ export const createLineIntake = ({
         }
         const delay = Number.isSafeInteger(error?.retryAfterMs) ? error.retryAfterMs : retryMs[Math.min(failures, retryMs.length - 1)];
         failures += 1;
-        (failures === 1 || failures % 10 === 0 ? warn : log)(`imessage-photon: ${label}: the Photon connection dropped (${error?.message ?? String(error)}); reconnecting in ${Math.round(delay / 1000)}s.`);
+        (failures === 1 || failures % 10 === 0 ? warn : log)(`photon: ${label}: the Photon connection dropped (${error?.message ?? String(error)}); reconnecting in ${Math.round(delay / 1000)}s.`);
         await sleepFor(delay, stopController.signal);
       }
     }

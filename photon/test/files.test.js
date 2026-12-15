@@ -30,7 +30,7 @@ const waitFor = async (check, ms = 3000) => {
 };
 
 const tempDir = (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'imessage-photon-files-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'photon-files-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
@@ -125,7 +125,7 @@ test('a file a tool made in the turn is uploaded and sent in the chat before the
   assert.equal(photon.sent[0].chat, spaceOf(APPROVER));
   assert.deepEqual([...photon.sent[0].data], [0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
   // Keyed by the turn and the file's place in it, so a restart sends it once.
-  assert.match(photon.sent[0].key, /^imessage-photon:ava:pho_msg_1:file:\d+:0$/);
+  assert.match(photon.sent[0].key, /^photon:ava:pho_msg_1:file:\d+:0$/);
   assert.equal(photon.sent[1].text, 'Here it is.');
   assert.notEqual(photon.sent[0].key, photon.sent[1].key);
   assert.deepEqual(photon.uploads.map((entry) => entry.fileName), ['chart.png']);
@@ -179,7 +179,7 @@ test('an upload Photon refuses is reported in the chat, and the answer still goe
   assert.equal(files(photon).length, 0);
   assert.equal(photon.sent[0].text, 'Here it is.');
   assert.match(photon.sent[1].text, /^I couldn't send chart\.png: Photon refused the upload: test/);
-  assert.ok(logs.some((line) => line.startsWith('WARN imessage-photon: ava could not send chart.png: Photon refused the upload: test')));
+  assert.ok(logs.some((line) => line.startsWith('WARN photon: ava could not send chart.png: Photon refused the upload: test')));
   await waitFor(() => adapter.status().ava[0].cursor === 2);
   assert.deepEqual(adapter.status().ava[0].kept, []);
 });
@@ -347,7 +347,7 @@ test('imessage.send_file says the file didn\'t go out when Photon refuses the up
 test('imessage.send_file sends to the person the iMessage conversation is with when no one is named, and asks otherwise', async (t) => {
   const { tool, workspace, photon } = await toolSetup(t);
   writeFileSync(path.join(workspace, 'out', 'draft.png'), 'draft image');
-  await tool.execute({ path: 'out/draft.png' }, callSession({ metadata: { channel: 'imessage-photon', photonTo: PRINCIPAL } }), { callId: 'toolu_1' });
+  await tool.execute({ path: 'out/draft.png' }, callSession({ metadata: { channel: 'photon', photonTo: PRINCIPAL } }), { callId: 'toolu_1' });
   assert.equal(photon.sent[0].chat, spaceOf(PRINCIPAL));
   // Two principals and a phone call: whom to send it to has to be said.
   await assert.rejects(tool.execute({ path: 'out/draft.png' }, callSession({ callId: 'toolu_2' }), { callId: 'toolu_2' }), /Say who to send it to/);

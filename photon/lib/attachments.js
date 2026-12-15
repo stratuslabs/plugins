@@ -141,7 +141,7 @@ const run = promisify(execFile);
  * written to a private temporary directory that is removed afterwards.
  */
 export const sipsConvert = async (bytes, { signal } = {}) => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'imessage-photon-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'photon-'));
   try {
     const input = path.join(dir, 'photo.heic');
     const output = path.join(dir, 'photo.jpg');
@@ -186,7 +186,7 @@ export const readAttachments = async (client, attachments, { convertImage, conve
   const both = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const skip = (attachment, reason, why) => {
     if (why) {
-      warn(`imessage-photon: ${nameOf(attachment)} ${why}; the turn is told it cannot be read.`);
+      warn(`photon: ${nameOf(attachment)} ${why}; the turn is told it cannot be read.`);
     }
     unread.push({ name: nameOf(attachment), reason });
   };

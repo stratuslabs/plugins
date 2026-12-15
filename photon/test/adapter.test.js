@@ -74,7 +74,7 @@ const fakeGateway = (reply = (input) => ({ text: `echo: ${input.userMessage}` })
 const CONFIG = { approvers: [APPROVER], principals: [APPROVER, PRINCIPAL] };
 
 const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), directory, config = CONFIG, now, retryMs = [5], convertImage = null } = {}) => {
-  const dir = directory ?? mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const dir = directory ?? mkdtempSync(path.join(tmpdir(), 'photon-'));
   if (!directory) {
     t.after(() => rmSync(dir, { recursive: true, force: true }));
   }
@@ -119,13 +119,13 @@ test('the first start answers nothing from before it, then answers new texts in 
   await waitFor(() => photon.sent.length === 1);
   assert.deepEqual(gateway.dispatched.map((input) => input.userMessage), ['hello there']);
   const input = gateway.dispatched[0];
-  assert.equal(input.sessionId, `imessage-photon:ava:${APPROVER}`);
-  assert.equal(input.metadata.channel, 'imessage-photon');
+  assert.equal(input.sessionId, `photon:ava:${APPROVER}`);
+  assert.equal(input.metadata.channel, 'photon');
   assert.equal(input.metadata.senderTrust, 'user');
   assert.deepEqual(input.metadata.conversation, { kind: 'direct', with: APPROVER });
   assert.equal(photon.sent[0].chat, spaceOf(APPROVER));
   assert.equal(photon.sent[0].text, 'echo: hello there');
-  assert.match(photon.sent[0].key, /^imessage-photon:ava:pho_msg_2:said:[0-9a-f]{16}:0:0$/);
+  assert.match(photon.sent[0].key, /^photon:ava:pho_msg_2:said:[0-9a-f]{16}:0:0$/);
   // Sent as the agent user the text came to.
   assert.equal(photon.sent[0].sender, AGENT_USER);
   assert.ok(logs.some((line) => line.includes('first start; texts before event 2 are history')));
@@ -136,7 +136,7 @@ test('the first start answers nothing from before it, then answers new texts in 
 
 test('a text sent while the daemon was down is answered at the next start, and nothing is answered twice', async (t) => {
   const photon = createFakePhoton();
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const first = await setup(t, { photon, directory });
   photon.receive({ from: APPROVER, text: 'one' });
@@ -159,7 +159,7 @@ test('a text sent while the daemon was down is answered at the next start, and n
 
 test('catch-up does not answer a text older than replayCapHours, and says so in the log', async (t) => {
   const photon = createFakePhoton();
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const first = await setup(t, { photon, directory });
   await first.stop();
@@ -185,14 +185,14 @@ test('a dropped connection reconnects and catches up from the last event it hand
   await waitFor(() => photon.sent.length === 2);
   await pause(30);
   assert.deepEqual(gateway.dispatched.map((input) => input.userMessage), ['before the drop', 'during the drop']);
-  assert.ok(logs.some((line) => line.startsWith('WARN imessage-photon: ava: the Photon connection dropped (connection reset)')));
+  assert.ok(logs.some((line) => line.startsWith('WARN photon: ava: the Photon connection dropped (connection reset)')));
   assert.equal(adapter.status().ava[0].cursor, 3);
   assert.ok(photon.catchUps.includes(2));
 });
 
 test('a read position Photon will not resume from stops the line with why, and the daemon carries on', async (t) => {
   const photon = createFakePhoton();
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const first = await setup(t, { photon, directory });
   photon.receive({ from: APPROVER, text: 'one' });
@@ -212,12 +212,12 @@ test('a read position Photon will not resume from stops the line with why, and t
   await adapter.start(fakeGateway());
   await waitFor(() => logs.some((line) => line.includes('CURSOR_EXPIRED')));
   await adapter.stop();
-  assert.ok(logs.some((line) => line.startsWith('WARN imessage-photon: ava: Photon turned down the event subscription (CURSOR_EXPIRED). Not reading iMessage until the daemon restarts.')));
+  assert.ok(logs.some((line) => line.startsWith('WARN photon: ava: Photon turned down the event subscription (CURSOR_EXPIRED). Not reading iMessage until the daemon restarts.')));
 });
 
 test('a text the daemon was stopping for is kept: a note now, the answer after the restart, sent once', async (t) => {
   const photon = createFakePhoton();
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const stopping = Object.assign(new Error('stopping'), { name: 'GatewayStoppingError', restarting: true });
   const first = await setup(t, { photon, directory, gateway: fakeGateway(() => ({ throw: stopping })) });
@@ -237,7 +237,7 @@ test('a text the daemon was stopping for is kept: a note now, the answer after t
 
 test('an answer whose send failed is sent after the restart under the same id, so Photon keeps one', async (t) => {
   const photon = createFakePhoton();
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const gateway = fakeGateway();
   const first = await setup(t, { photon, directory, gateway });
@@ -257,7 +257,7 @@ test('an answer whose send failed is sent after the restart under the same id, s
 
 test('a send Photon took but never confirmed is sent again after the restart under the same id, so the person gets one copy', async (t) => {
   const photon = createFakePhoton();
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const first = await setup(t, { photon, directory });
   photon.failSends(() => 'after');
@@ -301,7 +301,7 @@ test('a text Photon delivers twice is answered once', async (t) => {
 
 test('a later text answered while an earlier one is kept is not answered again after the restart', async (t) => {
   const photon = createFakePhoton();
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const first = await setup(t, { photon, directory });
   photon.failSends((chat) => chat === spaceOf(APPROVER));
@@ -436,7 +436,7 @@ test('words before a tool call that could not be sent go again with the answer, 
 
 test('a finished turn answered after a restart sends words it said twice, twice', async (t) => {
   const photon = createFakePhoton();
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const gateway = fakeGateway(() => ({ messages: [...toolTurn('Checking.'), ...toolTurn('Checking.', 'Both fine.')] }));
   const first = await setup(t, { photon, directory, gateway });
@@ -468,7 +468,7 @@ test('a turn that fails after saying something sends those words first, then say
 
 test('a restart between the texts of a reply sends the rest under the same ids: no text twice, none missing', async (t) => {
   const photon = createFakePhoton();
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const gateway = fakeGateway(async (input) => {
     gateway.emit({ type: 'provider.response', sessionId: input.sessionId, parts: [{ type: 'text', text: 'Let me check.' }, { type: 'tool-call', call: { id: 'c1', toolName: 'web.fetch', input: {} } }] });
@@ -602,7 +602,7 @@ test('a text sent after one whose file is still downloading waits for it: the tu
 
 test('a text with a photo sent while the daemon was down reaches the turn with its photo at the next start', async (t) => {
   const photon = createFakePhoton();
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const first = await setup(t, { photon, directory });
   await first.stop();
@@ -616,7 +616,7 @@ test('a text with a photo sent while the daemon was down reaches the turn with i
 
 test('a text whose file is downloading when the daemon stops is kept, and answered with its file after the restart', async (t) => {
   const photon = createFakePhoton();
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   let release;
   const gate = new Promise((resolve) => {
@@ -665,7 +665,7 @@ test('approvals go to the approver by text with a code, and Y CODE allows', asyn
     call: { toolName: 'shell.run', input: { command: 'git push' } },
     risk: 'dangerous',
     always: 'scope',
-    metadata: { channel: 'imessage-photon', photonTo: APPROVER },
+    metadata: { channel: 'photon', photonTo: APPROVER },
   });
   await waitFor(() => photon.sent.length === 2);
   const prompt = photon.sent[1];
@@ -695,12 +695,12 @@ test('an approver with no chat yet gets one opened on the line; nobody reachable
     return true;
   };
   const { photon } = await setup(t, { gateway });
-  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run' }, risk: 'gated', metadata: { channel: 'imessage-photon', photonTo: PRINCIPAL } });
+  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run' }, risk: 'gated', metadata: { channel: 'photon', photonTo: PRINCIPAL } });
   await waitFor(() => photon.sent.length === 1);
   assert.deepEqual(photon.created, [APPROVER]);
   assert.match(photon.sent[0].text, /in a conversation with a•••@example\.com/);
   photon.failSends(() => true);
-  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r2', call: { toolName: 'shell.run' }, risk: 'gated', metadata: { channel: 'imessage-photon', photonTo: APPROVER } });
+  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r2', call: { toolName: 'shell.run' }, risk: 'gated', metadata: { channel: 'photon', photonTo: APPROVER } });
   await waitFor(() => resolved.length === 1);
   assert.deepEqual(resolved[0], { requestId: 'r2', answer: 'deny', reason: 'undeliverable' });
   // A request from another surface is not this channel's to ask.
@@ -713,7 +713,7 @@ test('a scheduled turn that texts an approver by name puts its approvals to that
   const SECOND = 'bo@example.com';
   const gateway = fakeGateway();
   const { photon } = await setup(t, { gateway, config: { approvers: [APPROVER, { name: 'Bo', handle: SECOND }], principals: [APPROVER, PRINCIPAL] } });
-  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run' }, risk: 'gated', metadata: {}, scheduleDestination: { channel: 'imessage-photon', to: 'bo' } });
+  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run' }, risk: 'gated', metadata: {}, scheduleDestination: { channel: 'photon', to: 'bo' } });
   await waitFor(() => photon.sent.length > 0);
   await pause(30);
   assert.deepEqual(photon.created, [SECOND]);
@@ -735,7 +735,7 @@ test('an approval settled while its prompt is still going out is put to nobody e
     }
     return false;
   });
-  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run' }, risk: 'gated', metadata: { channel: 'imessage-photon', photonTo: PRINCIPAL } });
+  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run' }, risk: 'gated', metadata: { channel: 'photon', photonTo: PRINCIPAL } });
   await waitFor(() => photon.sent.length >= 2);
   await pause(50);
   // Each approver hears how it ended, and no code arrives after that.
@@ -828,7 +828,7 @@ test('an approval answer from the approver is marked read; a guess from anyone e
     call: { toolName: 'shell.run', input: { command: 'git push' } },
     risk: 'dangerous',
     always: 'scope',
-    metadata: { channel: 'imessage-photon', photonTo: APPROVER },
+    metadata: { channel: 'photon', photonTo: APPROVER },
   });
   await waitFor(() => photon.sent.length === 2);
   const code = /Reply Y ([A-Z0-9]{6})/.exec(photon.sent[1].text)?.[1];
@@ -856,7 +856,7 @@ test('an approval answered in a group chat is taken, and the group stays unread'
   const { photon } = await setup(t, { gateway });
   photon.receive({ from: APPROVER, text: 'hi' });
   await waitFor(() => photon.sent.length === 1 && photon.read.length === 1);
-  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run' }, risk: 'gated', metadata: { channel: 'imessage-photon', photonTo: APPROVER } });
+  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run' }, risk: 'gated', metadata: { channel: 'photon', photonTo: APPROVER } });
   await waitFor(() => photon.sent.length === 2);
   const code = /Reply Y ([A-Z0-9]{6})/.exec(photon.sent[1].text)?.[1];
   assert.ok(code);
@@ -902,7 +902,7 @@ test('a markRead that fails or never returns does not hold up or fail the answer
 
 test('after a restart, message.send reaches someone in the chat they last texted from, without opening one', async (t) => {
   const photon = createFakePhoton();
-  const directory = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const chat = `iMessage;-;${APPROVER}`;
   const first = await setup(t, { photon, directory });
@@ -1023,7 +1023,7 @@ test('an approver left out of principals is refused as a sender, but the chat th
   // An SMS showing their number moves nothing: its sender id can be forged.
   photon.receive({ from: APPROVER, text: 'hello', service: 'sms', chat: `SMS;-;${APPROVER}` });
   await waitFor(() => logs.filter((line) => /refused a message from/.test(line)).length === 2);
-  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run' }, risk: 'gated', metadata: { channel: 'imessage-photon', photonTo: PRINCIPAL } });
+  gateway.emit({ type: 'tool.approval-requested', agentId: 'ava', requestId: 'r1', call: { toolName: 'shell.run' }, risk: 'gated', metadata: { channel: 'photon', photonTo: PRINCIPAL } });
   await waitFor(() => photon.sent.length === 1);
   assert.equal(photon.sent[0].chat, spaceOf(APPROVER));
   // Reached in the chat they opened: a shared-pool line can't start one.
@@ -1042,7 +1042,7 @@ test('the agent reads its own Photon project with its key, after checking it', a
 });
 
 test('a refused key is said once, without the key, and the daemon carries on', async (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const logs = [];
   const photon = createFakePhoton();
@@ -1068,7 +1068,7 @@ test('a refused key is said once, without the key, and the daemon carries on', a
 });
 
 test('a Photon 1.0 project id is refused with what to store instead, and nothing connects', async (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const logs = [];
   const adapter = createPhotonAdapter({
@@ -1081,11 +1081,11 @@ test('a Photon 1.0 project id is refused with what to store instead, and nothing
   await adapter.start(fakeGateway());
   await waitFor(() => logs.length === 1);
   await adapter.stop();
-  assert.match(logs[0], /ava is not on iMessage: it needs a Photon 2\.0 project: store its id \(pho_prj_…\) and an API key with `stratus channel set imessage-photon --agent ava projectId apiKey`/);
+  assert.match(logs[0], /ava is not on iMessage: it needs a Photon 2\.0 project: store its id \(pho_prj_…\) and an API key with `stratus channel set photon --agent ava projectId apiKey`/);
 });
 
 test('an unreadable read position keeps the agent off the line and names the file to remove', async (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'photon-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const first = await setup(t, { directory: dir });
   await first.stop();
@@ -1110,12 +1110,12 @@ test('the plugin registers the agents with a stored project and warns about the 
   const plugin = createPlugin({ approvers: [APPROVER], agents: { bo: {}, cy: { approvers: [] }, eve: {} } }, {
     connect: async () => createFakePhoton().client,
   });
-  const dir = mkdtempSync(path.join(tmpdir(), 'imessage-photon-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'photon-'));
   try {
     await plugin.setup({
       channels: {
         transportSecrets: async (kind) => {
-          assert.equal(kind, 'imessage-photon');
+          assert.equal(kind, 'photon');
           return { ava: { projectId: PROJECT, apiKey: 'pho_sk_test' }, cy: { projectId: PROJECT, apiKey: 'pho_sk_test' }, dee: { projectId: PROJECT }, eve: { projectId: '0b5c2a52-7a7e-4c1f-9b3e-2f1d6e8a9c10', projectSecret: 'old' } };
         },
         register: (contribution) => registered.push(contribution),
@@ -1127,9 +1127,9 @@ test('the plugin registers the agents with a stored project and warns about the 
     rmSync(dir, { recursive: true, force: true });
   }
   assert.equal(registered.length, 1);
-  assert.equal(registered[0].adapter.name, 'imessage-photon');
+  assert.equal(registered[0].adapter.name, 'photon');
   assert.deepEqual(registered[0].agents, ['ava']);
-  assert.ok(warnings.some((line) => line.startsWith('imessage-photon: cy is not on iMessage: no approvers')));
+  assert.ok(warnings.some((line) => line.startsWith('photon: cy is not on iMessage: no approvers')));
   assert.ok(warnings.some((line) => line.includes('bo is configured but has no Photon project stored')));
   assert.ok(warnings.some((line) => line.includes('eve is not on iMessage: it needs a Photon 2.0 project') && line.includes('--agent eve projectId apiKey')));
 });

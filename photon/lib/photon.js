@@ -181,7 +181,7 @@ export const createPhotonClient = async ({ projectId, apiKey, fetch, io, retry }
   const photon = new Photon({
     headers: { Authorization: `Bearer ${apiKey}` },
     telemetry: false,
-    userAgent: 'stratus-plugin-imessage-photon',
+    userAgent: 'stratus-plugin-photon',
     ...(fetch ? { fetch } : {}),
     ...(retry === undefined ? {} : { retry }),
   });

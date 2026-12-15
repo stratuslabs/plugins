@@ -154,7 +154,7 @@ test('the message for the turn: what they typed, the files read into it, a stick
 });
 
 test('sipsConvert makes a HEIC a JPEG the model takes, at most 2048 pixels a side and never enlarged', { skip: process.platform !== 'darwin' && 'sips is macOS only' }, async (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'imessage-photon-sips-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'photon-sips-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const heicOf = (width, height) => {
     const png = path.join(dir, `${width}x${height}.png`);

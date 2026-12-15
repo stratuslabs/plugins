@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -917,6 +917,18 @@ test('after a restart, message.send reaches someone in the chat they last texted
   // A shared-pool line can't open a chat, so the stored one is used.
   assert.deepEqual(photon.created, []);
   assert.deepEqual(photon.sent.map((entry) => [entry.chat, entry.text]), [[chat, 'echo: hi'], [chat, 'texting you first']]);
+});
+
+test('a route kept from an earlier Photon project lends no agent user to a chat opened on the new one', async (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'photon-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  mkdirSync(path.join(directory, 'state'), { recursive: true, mode: 0o700 });
+  const oldRoute = { line: 'pho_prj_earlier', chatGuid: 'pho_spc_earlier', sender: 'pho_usr_earlier' };
+  writeFileSync(path.join(directory, 'state', 'ava.v2.json'), JSON.stringify({ version: 2, lines: {}, chats: { [APPROVER]: oldRoute } }), { mode: 0o600 });
+  const { adapter, photon } = await setup(t, { directory });
+  const target = await adapter.resolveOutbound({ agentId: 'ava', to: PRINCIPAL });
+  await target.post('first text on the new project');
+  assert.deepEqual(photon.sent.map((entry) => [entry.chat, entry.text]), [[spaceOf(PRINCIPAL), 'first text on the new project']]);
 });
 
 test('message.send reaches principals and approvers only', async (t) => {

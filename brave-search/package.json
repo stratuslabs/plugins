@@ -22,12 +22,12 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
-    "@stratusagent/egress": "^0.14.0",
-    "@stratusagent/search": "^0.14.0"
+    "@stratusagent/egress": "^0.14.0 || ^0.15.0",
+    "@stratusagent/search": "^0.14.0 || ^0.15.0"
   },
   "devDependencies": {
-    "@stratusagent/core": "^0.14.0",
-    "@stratusagent/plugins": "^0.14.0"
+    "@stratusagent/core": "^0.14.0 || ^0.15.0",
+    "@stratusagent/plugins": "^0.14.0 || ^0.15.0"
   },
   "stratus": {
     "pluginVersion": 1,

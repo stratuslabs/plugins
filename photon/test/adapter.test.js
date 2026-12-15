@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -73,7 +73,7 @@ const fakeGateway = (reply = (input) => ({ text: `echo: ${input.userMessage}` })
 
 const CONFIG = { approvers: [APPROVER], principals: [APPROVER, PRINCIPAL] };
 
-const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), directory, config = CONFIG, now, retryMs = [5], convertImage = null } = {}) => {
+const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), directory, config = CONFIG, now, retryMs = [5], convertImage = null, workspaces } = {}) => {
   const dir = directory ?? mkdtempSync(path.join(tmpdir(), 'photon-'));
   if (!directory) {
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -95,6 +95,7 @@ const setup = async (t, { photon = createFakePhoton(), gateway = fakeGateway(), 
     retryMs,
     convertImage,
     ...(now ? { now } : {}),
+    ...(workspaces ? { workspaces } : {}),
   });
   await adapter.start(gateway);
   let stopped = false;
@@ -556,6 +557,46 @@ test('an iPhone photo in HEIC is converted when the host can, and named as uncon
   await waitFor(() => plain.photon.sent.length === 1);
   assert.equal(plain.gateway.dispatched[0].images, undefined);
   assert.match(plain.gateway.dispatched[0].userMessage, /^and this\n\[Attached, name only: IMG_4\.HEIC \(an iPhone photo format this host can't convert\)/);
+});
+
+test("a principal's photo is saved in the agent's workspace and the message says where; a stranger's is not saved", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'photon-ws-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const forAgent = (agentId) => path.join(root, agentId, 'workspace');
+  const workspaces = {
+    forAgent,
+    prepare: (agentId) => {
+      mkdirSync(forAgent(agentId), { recursive: true, mode: 0o700 });
+      return forAgent(agentId);
+    },
+  };
+  const savedDir = path.join(forAgent('ava'), 'attachments', 'photon');
+  const png = pngBytes(4, 3);
+
+  const { photon, gateway } = await setup(t, { workspaces, config: { ...CONFIG, admit: 'anyone' } });
+  photon.receive({ from: APPROVER, text: 'use this for your card', attachments: [photon.file('p', { bytes: png, fileName: 'IMG_1.PNG', mimeType: 'image/png' })] });
+  await waitFor(() => photon.sent.length === 1);
+  const names = readdirSync(savedDir);
+  assert.equal(names.length, 1);
+  const at = path.join(savedDir, names[0]);
+  assert.deepEqual(readFileSync(at), png);
+  const input = gateway.dispatched[0];
+  assert.deepEqual(input.images, [{ mediaType: 'image/png', data: png.toString('base64'), name: 'IMG_1.PNG' }]);
+  assert.equal(input.userMessage, `use this for your card\n[Saved in your workspace: IMG_1.PNG at ${at}. Use that path to send, attach or edit it with your tools.]`);
+
+  photon.receive({ from: STRANGER, text: 'hey', attachments: [photon.file('q', { bytes: pngBytes(), fileName: 'IMG_2.PNG', mimeType: 'image/png' })] });
+  await waitFor(() => photon.sent.length === 2);
+  assert.equal(gateway.dispatched[1].userMessage, 'hey');
+  assert.equal(gateway.dispatched[1].images.length, 1);
+  assert.deepEqual(readdirSync(savedDir), names, "a stranger's photo is not written to the workspace");
+});
+
+test('with no workspaces from the host, a photo still reaches the turn and nothing is said about saving it', async (t) => {
+  const { photon, gateway } = await setup(t);
+  photon.receive({ from: APPROVER, text: 'look', attachments: [photon.file('p', { bytes: pngBytes(), fileName: 'IMG_1.PNG', mimeType: 'image/png' })] });
+  await waitFor(() => photon.sent.length === 1);
+  assert.equal(gateway.dispatched[0].userMessage, 'look');
+  assert.equal(gateway.dispatched[0].images.length, 1);
 });
 
 test("under admit anyone, a stranger's HEIC photo is not decoded on the host: it is named, and their PNG still goes to the model", async (t) => {
@@ -1144,4 +1185,49 @@ test('the plugin registers the agents with a stored project and warns about the 
   assert.ok(warnings.some((line) => line.startsWith('photon: cy is not on iMessage: no approvers')));
   assert.ok(warnings.some((line) => line.includes('bo is configured but has no Photon project stored')));
   assert.ok(warnings.some((line) => line.includes('eve is not on iMessage: it needs a Photon 2.0 project') && line.includes('--agent eve projectId apiKey')));
+});
+
+test("the plugin hands the host's workspaces to the adapter, so a principal's photo is saved in the agent's workspace, where imessage.send_file can send it", async (t) => {
+  const photon = createFakePhoton();
+  const registered = [];
+  const tools = [];
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'photon-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const forAgent = (agentId) => path.join(dir, 'agents', agentId, 'workspace');
+  const plugin = createPlugin({ approvers: [APPROVER] }, { connect: async () => photon.client });
+  await plugin.setup({
+    channels: {
+      transportSecrets: async () => ({ ava: { projectId: PROJECT, apiKey: 'pho_sk_test' } }),
+      register: (contribution) => registered.push(contribution),
+    },
+    stateDirectory: { prepare: () => path.join(dir, 'state') },
+    tools: { register: (tool) => tools.push(tool) },
+    workspaces: {
+      forAgent,
+      prepare: (agentId) => {
+        mkdirSync(forAgent(agentId), { recursive: true, mode: 0o700 });
+        return forAgent(agentId);
+      },
+    },
+  });
+  const { adapter } = registered[0];
+  const gateway = fakeGateway();
+  await adapter.start(gateway);
+  t.after(() => adapter.stop());
+  await waitFor(() => photon.liveCount() > 0 && adapter.status().ava?.[0]?.cursor !== undefined);
+  const png = pngBytes();
+  photon.receive({ from: APPROVER, text: '', attachments: [photon.file('p', { bytes: png, fileName: 'avatar.png', mimeType: 'image/png' })] });
+  await waitFor(() => photon.sent.length === 1);
+  const savedDir = path.join(forAgent('ava'), 'attachments', 'photon');
+  const [name] = readdirSync(savedDir);
+  assert.deepEqual(readFileSync(path.join(savedDir, name)), png);
+  assert.match(gateway.dispatched[0].userMessage, /^\[Saved in your workspace: avatar\.png at .*-avatar\.png\. /);
+
+  // The path the turn was given is one the agent's own tool sends from.
+  const at = /at (\S+-avatar\.png)\./.exec(gateway.dispatched[0].userMessage)[1];
+  const sendFile = tools.find((tool) => tool.name === 'imessage.send_file');
+  const session = { id: 'vapi:ava:call-1', agent: { id: 'ava' }, metadata: { channel: 'vapi' }, messages: [{ role: 'assistant', content: '', toolCalls: [{ id: 'toolu_1', toolName: 'imessage.send_file', input: {} }] }] };
+  const result = await sendFile.execute({ path: at }, session, { callId: 'toolu_1' });
+  assert.equal(result.sent, true);
+  assert.deepEqual(Buffer.from(photon.sent.find((sent) => sent.fileName !== undefined).data), png);
 });

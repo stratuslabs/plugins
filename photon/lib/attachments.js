@@ -265,15 +265,35 @@ export const defaultConvertImage = converterFor();
  * (the daemon stopping, or "stop") ends them too. Limits are core's, so an
  * image that would fail the turn, or every later one once stored, is a
  * name instead. `stickers` counts the images that were sent as stickers.
+ *
+ * With `save({ id, name, bytes })`, which answers the path it saved to,
+ * each photo and text file the turn reads is also saved (a sticker isn't),
+ * so the agent has a file of it, not only a look. A converted photo is
+ * saved as the JPEG the turn sees. `saved` lists where each went, and
+ * `unsaved` why one couldn't be; the turn gets the file either way.
  */
-export const readAttachments = async (client, attachments, { convertImage, convertRefused = false, timeoutMs = DOWNLOAD_TIMEOUT_MS, signal, warn = () => {} } = {}) => {
+export const readAttachments = async (client, attachments, { convertImage, convertRefused = false, timeoutMs = DOWNLOAD_TIMEOUT_MS, signal, warn = () => {}, save } = {}) => {
   const images = [];
   const texts = [];
   const unread = [];
+  const saved = [];
+  const unsaved = [];
   let stickers = 0;
   if (!Array.isArray(attachments) || attachments.length === 0) {
-    return { images, texts, unread, stickers };
+    return { images, texts, unread, stickers, saved, unsaved };
   }
+  const keep = async (attachment, bytes, name) => {
+    if (typeof save !== 'function') {
+      return;
+    }
+    try {
+      saved.push({ name: nameOf(attachment), path: await save({ id: attachment.id, name, bytes }) });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      warn(`photon: ${nameOf(attachment)} could not be saved to the workspace: ${reason}; the turn is told it has no file of it.`);
+      unsaved.push({ name: nameOf(attachment), reason });
+    }
+  };
   const deadline = AbortSignal.timeout(timeoutMs);
   const both = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const skip = (attachment, reason, why) => {
@@ -381,6 +401,8 @@ export const readAttachments = async (client, attachments, { convertImage, conve
       images.push({ mediaType, data: bytes.toString('base64'), name: nameOf(attachment) });
       if (attachment.isSticker === true) {
         stickers += 1;
+      } else {
+        await keep(attachment, bytes, convertible ? jpegName(nameOf(attachment)) : attachment.fileName);
       }
       continue;
     }
@@ -393,9 +415,13 @@ export const readAttachments = async (client, attachments, { convertImage, conve
     }
     textBytes += got.body.length;
     texts.push({ name: nameOf(attachment), text: decoded });
+    await keep(attachment, got.body, attachment.fileName);
   }
-  return { images, texts, unread, stickers };
+  return { images, texts, unread, stickers, saved, unsaved };
 };
+
+/** A converted photo's name: the sender's, ending in .jpg. */
+const jpegName = (name) => `${name.replace(/\.(heic|heif)$/i, '')}.jpg`;
 
 /** Read text files, set into the message after what was said. */
 const textBlocks = (texts) =>
@@ -431,8 +457,29 @@ const stickerNote = (count) => {
     : `\n[They sent ${count} stickers. They are attached as images.]`;
 };
 
-/** What the person typed, then the files read into it, then a sticker said as one, then the files it has only by name. */
-export const userMessageFor = (text, { texts, unread, stickers }) => {
-  const message = `${text}${textBlocks(texts)}${stickerNote(stickers)}${unreadNote(unread)}`;
+/**
+ * Where the files the turn reads were saved, so the agent can send or use
+ * them, and which couldn't be, so it doesn't promise a file it hasn't got.
+ */
+const savedNote = (saved = [], unsaved = []) => {
+  let note = '';
+  if (saved.length > 0) {
+    const list = saved.map(({ name, path: at }) => `${name} at ${at}`).join('; ');
+    note += saved.length === 1
+      ? `\n[Saved in your workspace: ${list}. Use that path to send, attach or edit it with your tools.]`
+      : `\n[Saved in your workspace: ${list}. Use those paths to send, attach or edit them with your tools.]`;
+  }
+  if (unsaved.length > 0) {
+    const list = unsaved.map(({ name, reason }) => `${name} (${reason})`).join('; ');
+    note += unsaved.length === 1
+      ? `\n[Not saved as a file: ${list}. You can see it here, but you have no file of it to send or attach.]`
+      : `\n[Not saved as files: ${list}. You can see them here, but you have no files of them to send or attach.]`;
+  }
+  return note;
+};
+
+/** What the person typed, then the files read into it, then a sticker said as one, then where files were saved, then the files it has only by name. */
+export const userMessageFor = (text, { texts, unread, stickers, saved, unsaved }) => {
+  const message = `${text}${textBlocks(texts)}${stickerNote(stickers)}${savedNote(saved, unsaved)}${unreadNote(unread)}`;
   return text.length > 0 ? message : message.replace(/^\n/, '');
 };

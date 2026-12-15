@@ -97,6 +97,15 @@ last version, 0.2, reads Photon 1.0 (Spectrum) projects: see
   files download, later texts in that chat wait, so turns start in the
   order the texts were sent. A file still downloading when the daemon
   stops is read again at the next start.
+- **Your files, kept.** A photo or text file a principal sends is also
+  saved in the agent's workspace, under `attachments/photon/`, and the
+  turn is told the path. The agent can then send it on with
+  `imessage.send_file`, use it in a file it makes, or edit it. A converted
+  HEIC photo is saved as its JPEG. Stickers and strangers' files aren't
+  saved. The directory keeps at most 1,000 files and 256 MB. When it's
+  full, a new file still reaches the turn, but it isn't saved and the agent
+  is told why. Nothing is deleted to make room. Saving needs a host that
+  gives plugins agent workspaces, as the daemon does.
 - **Files it makes.** When a tool in the turn returns a file (an ok result
   with `file` or `files`, as `filePathsOf` in `@stratusagent/core` reads
   it), the file is texted in the chat when the turn ends: after anything

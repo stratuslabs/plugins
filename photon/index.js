@@ -47,6 +47,7 @@ export const createPlugin = (config = {}, options = {}) => ({
       config: parsed,
       secrets,
       stateDirectory: context.stateDirectory.prepare(),
+      ...(context.workspaces ? { workspaces: context.workspaces } : {}),
       log,
       warn,
       ...(options.connect ? { connect: options.connect } : {}),

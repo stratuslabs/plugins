@@ -11,7 +11,7 @@ import { deflateSync } from 'node:zlib';
  *   recorded under its idempotency key, a repeated key dropped as Photon
  *   replays it;
  * - `markRead`, `upload`, `attachment`, `download`, `message`, `recent`,
- *   `userFor`, `spaceWith` and `check`.
+ *   `assignments`, `userFor`, `spaceWith` and `check`.
  *
  * `receive`, `react` and `change` append a person's message, tapback or
  * sticker, or edit or unsend to the log as Photon's 2026-07-01
@@ -119,6 +119,10 @@ export const createFakePhoton = ({ history = 1 } = {}) => {
   // id -> a message in the project, sent or received, as `message` returns it.
   const byId = new Map();
   const reactions = [];
+  // Shared-line assignments, as `assignments()` lists them; `assignmentReads` counts the lists.
+  const assigned = [];
+  let assignmentReads = 0;
+  let failAssignment;
   let failReact = () => false;
   let failGet = () => false;
   let failList = () => false;
@@ -327,6 +331,15 @@ export const createFakePhoton = ({ history = 1 } = {}) => {
       // Oldest first, as a page may come: the plugin must not rely on the order.
       return [...byId.values()].filter((message) => message.space.id === spaceId).slice(-100);
     },
+    assignments: async () => {
+      assignmentReads += 1;
+      if (typeof failAssignment?.slowMs === 'number') {
+        await new Promise((resolve) => setTimeout(resolve, failAssignment.slowMs));
+      } else if (failAssignment) {
+        throw failAssignment;
+      }
+      return assigned.map((row) => ({ ...row }));
+    },
     agentUser: async () => (noAgent ? undefined : AGENT_USER),
     userFor: async (handle) => {
       created.push(handle);
@@ -479,6 +492,27 @@ export const createFakePhoton = ({ history = 1 } = {}) => {
     },
     rejectNextCursor(error) {
       rejectCursor = error;
+    },
+    /**
+     * Puts `handle` on the shared-line number `line`, as a Photon
+     * assignment; `released` leaves it in the list as a released one.
+     */
+    assign(handle, line, { released = false } = {}) {
+      assigned.push({ handle, line, released });
+    },
+    /** Releases `handle`'s assignments, which stay listed as released ones. */
+    release(handle) {
+      for (const row of assigned) {
+        if (row.handle === handle) {
+          row.released = true;
+        }
+      }
+    },
+    /** How many times the assignments were listed. */
+    assignmentReads: () => assignmentReads,
+    /** An error `assignments()` throws, `{ slowMs }` to answer that late, or undefined to clear. */
+    failAssignments(mode) {
+      failAssignment = mode;
     },
     /** The project has no agent user on iMessage yet. */
     withoutAgent() {

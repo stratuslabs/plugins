@@ -284,8 +284,8 @@ export const createPhotonAdapter = ({
   // runs: { agentId, handle, key, speaker, files, said }.
   const outcomes = new Map();
   // sessionId -> what the last such turn there texted ({ at, said: digest ->
-  // how many times it went out, files: paths, failed: its failure was
-  // told, done }), so a text's own delivery that finds the turn finished
+  // how many times it went out, files: paths, failed: its failure went
+  // out, done }), so a text's own delivery that finds the turn finished
   // doesn't text it again (`answerMessage`).
   const reportedAhead = new Map();
   const stopController = new AbortController();
@@ -880,9 +880,10 @@ export const createPhotonAdapter = ({
    * short note why, the way a text's own failed turn is answered. A stop
    * an approver texted there (`stopRequest`) is told as "Stopped.", once
    * for every turn that stop ended, and its files stay put, as for a
-   * text's stopped turn. Kept in `reportedAhead` as failed, so a text's own
-   * delivery that finds this turn failed (the start-up sweep failing the
-   * turn the last daemon was running) doesn't tell it again.
+   * text's stopped turn. Kept in `reportedAhead`, marked `failed` once the
+   * note went out, so a text's own delivery that finds this turn failed
+   * (the start-up sweep failing the turn the last daemon was running)
+   * doesn't tell it again, and does when the note couldn't be sent.
    */
   const failOutcome = (sessionId, outcome, event) => {
     const stop = runtimeStops.get(sessionId);
@@ -890,7 +891,7 @@ export const createPhotonAdapter = ({
     if (stopped) {
       runtimeStops.delete(sessionId);
     }
-    const report = { at: now(), said: outcome.said, files: new Set(), failed: true };
+    const report = { at: now(), said: outcome.said, files: new Set(), failed: false };
     report.done = (async () => {
       await outcome.speaker.drain();
       const entry = running.get(outcome.agentId);
@@ -898,9 +899,17 @@ export const createPhotonAdapter = ({
         return;
       }
       if (stopped) {
-        if (!toldStopped.has(stop)) {
-          toldStopped.add(stop);
-          await tell(outcome.agentId, outcome.handle, 'Stopped.');
+        if (toldStopped.has(stop)) {
+          // A text's turn the same stop ended said it.
+          report.failed = true;
+          return;
+        }
+        toldStopped.add(stop);
+        try {
+          await deliverTo(outcome.agentId, outcome.handle, 'Stopped.', { markdown: false });
+          report.failed = true;
+        } catch (error) {
+          warn(`photon: ${outcome.agentId} could not send a note to ${maskHandle(outcome.handle)}: ${error.message}`);
         }
         return;
       }
@@ -909,6 +918,7 @@ export const createPhotonAdapter = ({
       const note = event.refused === true ? event.error : `Something went wrong: ${event.error}`;
       try {
         await deliverTo(outcome.agentId, outcome.handle, note, { markdown: false, key: `${outcome.key}:failed` });
+        report.failed = true;
       } catch (error) {
         warn(`photon: ${outcome.agentId} could not say a turn it didn't start failed: ${error.message}`);
       }

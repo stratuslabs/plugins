@@ -358,6 +358,30 @@ test('a text whose turn the start-up sweep failed is told the failure once, not 
   assert.deepEqual(textsOf(photon), ['Something went wrong: The daemon stopped during this turn.']);
 });
 
+test('a text whose turn the start-up sweep failed is still told, by its repeat, when the runtime\'s note could not be sent', async (t) => {
+  // Codex P2 on 93d9ba6: the note counted as told even when Photon refused
+  // it, so the repeat settled the text with nothing said.
+  const { photon, gateway, logs } = await setup(t);
+  const note = 'Something went wrong: The daemon stopped during this turn.';
+  photon.failSends((_space, text) => text === note);
+  const dispatch = gateway.dispatch;
+  gateway.dispatch = async (input) => {
+    gateway.emit({ type: 'session.failed', sessionId: input.sessionId, error: 'The daemon stopped during this turn.' });
+    gateway.finished.set(input.idempotencyKey, {
+      id: input.sessionId,
+      status: 'failed',
+      lastError: 'The daemon stopped during this turn.',
+      messages: [{ role: 'user', content: input.userMessage, idempotencyKey: input.idempotencyKey, turnError: 'The daemon stopped during this turn.' }],
+    });
+    return dispatch(input);
+  };
+  photon.receive({ from: PRINCIPAL, text: 'run the export' });
+  await waitFor(() => photon.sent.length === 1);
+  await pause(100);
+  assert.deepEqual(textsOf(photon), ["Something went wrong and I couldn't finish that: The daemon stopped during this turn."]);
+  assert.ok(logs.some((line) => line.includes("could not say a turn it didn't start failed")), logs.join('\n'));
+});
+
 test('a text whose turn failed with nothing texted ahead of it is still answered with the failure', async (t) => {
   const { photon, gateway } = await setup(t);
   const dispatch = gateway.dispatch;

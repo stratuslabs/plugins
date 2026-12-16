@@ -32,6 +32,12 @@ test('code spans and web addresses keep every character; only the backticks go',
   assert.equal(toPlainText('https://en.wikipedia.org/wiki/Foo_(bar)_baz_ ok'), 'https://en.wikipedia.org/wiki/Foo_(bar)_baz_ ok');
   // A ) closing a ( in the address is part of it; one closing a ( before it is not.
   assert.equal(toPlainText('https://x.dev/(a__) and __b__, (**https://x.dev/c**)'), 'https://x.dev/(a__) and b, (https://x.dev/c)');
+  // A link's destination is kept whole, and markers that close emphasis right after an address aren't part of it.
+  assert.equal(toPlainText('[docs](https://x.dev/__data__) and __bold__, [a](https://x.dev/~~b~~) and ~~gone~~'), 'docs (https://x.dev/__data__) and bold, a (https://x.dev/~~b~~) and gone');
+  assert.equal(toPlainText('<https://x.dev/__a__> and __b__, <https://x.dev/__c__>—__d__'), 'https://x.dev/__a__ and b, https://x.dev/__c__—d');
+  assert.equal(toPlainText('**https://example.com**—the docs, **see https://example.com/a**—or __https://app.example.com/__/auth__—ok'), 'https://example.com—the docs, see https://example.com/a—or https://app.example.com/__/auth—ok');
+  // Code inside a link's address comes back whole too.
+  assert.equal(toPlainText('[a](https://x.dev/`__b__`)'), 'a (https://x.dev/__b__)');
   // Code right after an address ends it; neither leaves a placeholder behind.
   assert.equal(toPlainText('https://x.dev/`__a__` and https://x.dev/b`*c*`d'), 'https://x.dev/__a__ and https://x.dev/b*c*d');
 });
@@ -132,6 +138,10 @@ test('nothing inside a code span or a web address is formatted, and emphasis aro
   assert.deepEqual(formattedTextsOf('**https://example.com/a** and *`x`*'), [{
     text: 'https://example.com/a and x',
     formatting: [{ type: 'bold', start: 0, length: 21 }, { type: 'italic', start: 26, length: 1 }],
+  }]);
+  assert.deepEqual(formattedTextsOf('**https://example.com**—the docs.'), [{
+    text: 'https://example.com—the docs.',
+    formatting: [{ type: 'bold', start: 0, length: 19 }],
   }]);
 });
 

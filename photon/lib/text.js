@@ -34,17 +34,31 @@ const KEPT_AT = /\ue010(\d+)\ue011/g;
 
 /**
  * A bare address, up to the first space, angle bracket or code span set
- * aside; `addressEnd` trims what follows it.
+ * aside; `addressEnd` trims what follows it. An emphasis marker right
+ * before one doesn't hide it, as `\b` would.
  */
-const ADDRESS = /\bhttps?:\/\/[^\s<>\ue010\ue011]+/gi;
+const ADDRESS = /(?<![A-Za-z0-9])https?:\/\/[^\s<>\ue010\ue011]+/gi;
+
+/** A character an address can hold (RFC 3986), so one that can't ends it. */
+const ADDRESS_CHARACTER = /[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]/;
 
 /**
  * Where an address that `ADDRESS` matched ends, as GitHub reads one in
- * text: trailing punctuation and emphasis markers are not part of it, nor is
- * a closing parenthesis with no opening one in the address.
+ * text: a run of emphasis markers followed by something no address holds
+ * (an em dash, say) closes emphasis there, and trailing punctuation and
+ * markers are not part of it, nor is a closing parenthesis with no opening
+ * one in the address. Markers followed by more of the address, like
+ * `/__/auth`, are part of it.
  */
 const addressEnd = (candidate) => {
   let end = candidate.length;
+  for (const run of candidate.matchAll(/[*_~]+/g)) {
+    const after = candidate[run.index + run[0].length];
+    if (after !== undefined && !ADDRESS_CHARACTER.test(after)) {
+      end = run.index;
+      break;
+    }
+  }
   while (end > 0) {
     const last = candidate[end - 1];
     if ('?!.,:;*_~\'"'.includes(last)) {
@@ -68,12 +82,13 @@ const addressEnd = (candidate) => {
 const inline = (line, marks = NO_MARKS) => {
   const setAside = !KEPT.test(line);
   const kept = [];
-  const keep = (text) => `\ue010${kept.push(text) - 1}\ue011`;
+  const keep = (text) => (setAside ? `\ue010${kept.push(text) - 1}\ue011` : text);
   let text = setAside ? line.replace(/`([^`\n]+)`/g, (_m, code) => keep(code)) : line;
   text = text
-    // [words](url) -> words (url); a bare autolink keeps its URL.
-    .replace(/!?\[([^\]]*)\]\((\S+?)(?:\s+"[^"]*")?\)/g, (_m, words, url) => (words && words !== url ? `${words} (${url})` : url))
-    .replace(/<(https?:\/\/[^>\s]+)>/g, '$1');
+    // [words](url) -> words (url); a bare autolink keeps its URL. Either
+    // address is set aside whole: its end is written, not guessed.
+    .replace(/!?\[([^\]]*)\]\((\S+?)(?:\s+"[^"]*")?\)/g, (_m, words, url) => (words && words !== url ? `${words} (${keep(url)})` : keep(url)))
+    .replace(/<(https?:\/\/[^>\s]+)>/g, (_m, url) => keep(url));
   if (setAside) {
     text = text.replace(ADDRESS, (candidate) => {
       const end = addressEnd(candidate);
@@ -86,9 +101,9 @@ const inline = (line, marks = NO_MARKS) => {
     .replace(/(?<![\w*][\ue000-\ue005]*)\*(?=\S)([^*\n]*?\S)\*(?![\ue000-\ue005]*\w)/g, (_m, words) => `${marks.italic[0]}${words}${marks.italic[1]}`)
     .replace(/(?<!\w[\ue000-\ue005]*)_(?=\S)([^_\n]*?\S)_(?![\ue000-\ue005]*\w)/g, (_m, words) => `${marks.italic[0]}${words}${marks.italic[1]}`)
     .replace(/~~(?=\S)([\s\S]*?\S)~~/g, (_m, words) => `${marks.strikethrough[0]}${words}${marks.strikethrough[1]}`);
-  return setAside
-    ? text.replace(KEPT_AT, (_m, index) => kept[Number(index)])
-    : text.replace(/`([^`\n]+)`/g, '$1');
+  // A link's address can hold a code span set aside before it.
+  const restore = (from) => from.replace(KEPT_AT, (_m, index) => restore(kept[Number(index)]));
+  return setAside ? restore(text) : text.replace(/`([^`\n]+)`/g, '$1');
 };
 
 /**

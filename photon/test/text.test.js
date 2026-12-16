@@ -17,6 +17,31 @@ test('markdown conversion leaves words with underscores and math alone', () => {
   assert.equal(toPlainText('file_name.txt'), 'file_name.txt');
 });
 
+test('code spans and the addresses links name keep every character; only the backticks go', () => {
+  // Code binds tighter than emphasis, so nothing inside backticks is read as formatting.
+  assert.equal(toPlainText('Call `__init__` first.'), 'Call __init__ first.');
+  assert.equal(toPlainText('Match `*.jpg,*.png` only.'), 'Match *.jpg,*.png only.');
+  assert.equal(toPlainText('Run `a **b** c`, `~~x~~` and `[a](b)`'), 'Run a **b** c, ~~x~~ and [a](b)');
+  assert.equal(toPlainText('# `__main__` explained'), '__main__ explained');
+  // A link's or an autolink's address is a different address with a character gone.
+  assert.equal(toPlainText('See [the docs](https://example.com/__data__/page).'), 'See the docs (https://example.com/__data__/page).');
+  assert.equal(toPlainText('Sign in at <https://app.example.com/__/auth/*a*>'), 'Sign in at https://app.example.com/__/auth/*a*');
+  assert.equal(toPlainText('[docs](https://x.dev/__data__) and __bold__, [a](https://x.dev/~~b~~) and ~~gone~~'), 'docs (https://x.dev/__data__) and bold, a (https://x.dev/~~b~~) and gone');
+  assert.equal(toPlainText('<https://x.dev/__a__> and __b__, <https://x.dev/__c__>—__d__'), 'https://x.dev/__a__ and b, https://x.dev/__c__—d');
+  assert.equal(toPlainText('[wiki](https://ja.wikipedia.org/wiki/日本_(__a__)) or <https://ja.wikipedia.org/wiki/東京/__b__>'), 'wiki (https://ja.wikipedia.org/wiki/日本_(__a__)) or https://ja.wikipedia.org/wiki/東京/__b__');
+  assert.equal(toPlainText('[https://x.dev/__a__](https://x.dev/__a__)'), 'https://x.dev/__a__');
+  // Emphasis around code or a link still reads as emphasis, and a code span in a link's address comes back whole.
+  assert.equal(toPlainText('**[docs](https://x.dev/__a__)**, _`b`_ and *`c`*'), 'docs (https://x.dev/__a__), b and c');
+  assert.equal(toPlainText('[a](https://x.dev/`__b__`)'), 'a (https://x.dev/__b__)');
+});
+
+test('a bare address is read as before: emphasis around it, and next to it, is unchanged', () => {
+  assert.equal(toPlainText('**https://example.com**—the docs.'), 'https://example.com—the docs.');
+  assert.equal(toPlainText('Use _prefix_https://example.com and *a*https://x.dev'), 'Use _prefix_https://example.com and *a*https://x.dev');
+  assert.equal(toPlainText('**bold *italic*** **https://example.com**'), 'bold italic https://example.com');
+  assert.deepEqual(formattedTextsOf('**https://example.com**—the docs.'), [{ text: 'https://example.com—the docs.', formatting: [{ type: 'bold', start: 0, length: 19 }] }]);
+});
+
 test('splitMessages keeps short text whole and cuts long text at paragraphs, then lines, then words', () => {
   assert.deepEqual(splitMessages('hi'), ['hi']);
   assert.deepEqual(splitMessages(''), []);
@@ -107,6 +132,15 @@ test('bold, italic and strikethrough come through as formatting ranges over the 
   ]);
 });
 
+test('nothing inside a code span or a link\'s address is formatted, and emphasis around one formats it whole', () => {
+  assert.deepEqual(formattedTextsOf('Call `__init__` first.'), [{ text: 'Call __init__ first.', formatting: [] }]);
+  assert.deepEqual(formattedTextsOf('See [docs](https://x.dev/__data__/page)'), [{ text: 'See docs (https://x.dev/__data__/page)', formatting: [] }]);
+  assert.deepEqual(formattedTextsOf('**<https://x.dev/__a__>** and *`x`*'), [{
+    text: 'https://x.dev/__a__ and x',
+    formatting: [{ type: 'bold', start: 0, length: 19 }, { type: 'italic', start: 24, length: 1 }],
+  }]);
+});
+
 test('formatting offsets count UTF-16 code units, so emoji and other surrogate pairs before a range move it right', () => {
   // 👍🏽 is two surrogate pairs (4 units), 🎉 one (2), é one unit.
   const [piece] = formattedTextsOf('👍🏽 **ok** 🎉 *yes* é ~~𝒳~~');
@@ -136,6 +170,7 @@ test('the texts are exactly the plain ones, formatted or not', () => {
     'Top\n\n#  \n\nEnd',
     'Intro:\n\n- a\n- b\n\nNext **para**.\n\n## Head\n\nLast *one*.',
     `${'**word** '.repeat(300)}end`,
+    'Call `__init__`, see [docs](https://example.com/__data__/page) and **https://x.dev/a**.',
   ];
   for (const sample of samples) {
     assert.deepEqual(textsOf(sample), splitMessages(toPlainText(sample)), sample.slice(0, 40));

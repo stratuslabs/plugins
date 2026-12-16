@@ -42,6 +42,8 @@ test('code spans and web addresses keep every character; only the backticks go',
   assert.equal(toPlainText('Docs: https://x.dev/__data__. Use __bold__ here, or https://x.dev/~~a~~ and ~~b~~.'), 'Docs: https://x.dev/__data__. Use bold here, or https://x.dev/~~a~~ and b.');
   // Of a run at an address's end, only as many markers as close one left open before it go; each closes once.
   assert.equal(toPlainText('__https://x.dev/a___ and _https://x.dev/__b___'), 'https://x.dev/a_ and https://x.dev/__b__');
+  // An address glued to a word is part of it: an underscore between them is inside a word, not emphasis.
+  assert.equal(toPlainText('Use _prefix_https://example.com, or _see_ https://x.dev and *a*https://x.dev'), 'Use _prefix_https://example.com, or see https://x.dev and *a*https://x.dev');
   // Code inside a link's address comes back whole too.
   assert.equal(toPlainText('[a](https://x.dev/`__b__`)'), 'a (https://x.dev/__b__)');
   // Code right after an address ends it; neither leaves a placeholder behind.

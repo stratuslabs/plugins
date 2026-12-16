@@ -74,8 +74,9 @@ Call `chat.card` with the spec itself: `root`, `elements`, and optional
 
 ## Limits
 
-Past these, Slack would show a table or chart as a code block or cut the
-message short, so the card is refused instead and you are told why:
+Past these, Slack would show a table or chart as a code block, or cut a
+value or the message short, so the card is refused instead and you are told
+why:
 
 - 1 Table per card, at most 100 rows counting the header, 20 columns and
   10,000 characters across its cells.
@@ -87,6 +88,13 @@ message short, so the card is refused instead and you are told why:
   blocks of what it holds.
 - Images and the Card's `imageUrl` are https URLs. LinkButton URLs are http
   or https. No spaces in either.
+- Lengths, counted as Slack gets them (`**bold**` as `*bold*`, an emoji
+  placeholder as `:name:`): the Card title at most 150 characters; the
+  subtitle and each Text at most 3,000 (a bold Text counts its two `*`); a
+  Field at most 2,000 for its label and value together, plus 4 for the `*`s
+  and line break around the label; a LinkButton label at most 75; an
+  Image's alt at most 2,000; every URL at most 3,000. Split a long Text into
+  several.
 
 ## When it's refused
 

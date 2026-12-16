@@ -7,7 +7,8 @@
 // entry starts.
 
 import { CardSpecError, toCard } from '@json-render/chat';
-import { cardToBlockKit, cardToFallbackText } from '@chat-adapter/slack/blocks';
+import { cardToBlockKit, cardToFallbackText, convertSlackEmojiPlaceholders } from '@chat-adapter/slack/blocks';
+import { markdownBoldToSlackMrkdwn } from '@chat-adapter/slack/format';
 
 import { components } from './catalog.js';
 
@@ -37,6 +38,23 @@ export const MAX_TABLE_CHARS = 10_000;
 
 /** Buttons in one Actions row; the converter drops any past it. */
 export const MAX_ACTIONS = 25;
+
+/**
+ * The longest each value may be once it is Slack text, from Block Kit's caps
+ * as @chat-adapter/slack applies them. Past one, the converter keeps the
+ * first that many characters and says nothing: a link button opens a cut
+ * address, a Text stops mid-word, and the model, shown the whole text,
+ * thinks it all went out. `field` is a Field as Slack gets it, "*label*\nvalue".
+ */
+export const VALUE_LIMITS = Object.freeze({
+  title: 150,
+  subtitle: 3000,
+  text: 3000,
+  field: 2000,
+  buttonLabel: 75,
+  url: 3000,
+  imageAlt: 2000,
+});
 
 /** A spec that can't be posted, with one issue per problem for the model to fix. */
 export class CardError extends Error {
@@ -83,6 +101,66 @@ const overLimits = (children, found = []) => {
   return found;
 };
 
+/** A value as Slack gets it in mrkdwn: emoji placeholders as :name:, **bold** as *bold*. */
+const asMrkdwn = (value) => markdownBoldToSlackMrkdwn(convertSlackEmojiPlaceholders(String(value)));
+
+/** The start of a value, enough for the model to find the element it wrote. */
+const named = (value) => {
+  const characters = [...String(value).replace(/\s+/g, ' ').trim()];
+  return `"${characters.length > 24 ? `${characters.slice(0, 24).join('')}…` : characters.join('')}"`;
+};
+
+/**
+ * What the converter would cut to a cap, by element: each value measured as
+ * the converter builds it from the card (cardToSlackBlocks in
+ * @chat-adapter/slack's blocks.js).
+ */
+const cutValues = (card) => {
+  const found = [];
+  const check = (length, limit, what, fix) => {
+    if (length > limit) {
+      found.push(`${what} has ${length} characters and Slack takes at most ${limit}: ${fix}`);
+    }
+  };
+  if (card.title) {
+    check(convertSlackEmojiPlaceholders(card.title).length, VALUE_LIMITS.title, 'the Card title', 'shorten it');
+  }
+  if (card.subtitle) {
+    check(convertSlackEmojiPlaceholders(card.subtitle).length, VALUE_LIMITS.subtitle, 'the Card subtitle', 'shorten it or move it to a Text');
+  }
+  if (card.imageUrl) {
+    check(card.imageUrl.length, VALUE_LIMITS.url, "the Card's imageUrl", 'use a shorter address');
+  }
+  const walk = (children) => {
+    for (const child of children) {
+      if (child.type === 'text') {
+        const text = asMrkdwn(child.content);
+        const sent = child.style === 'bold' ? text.length + 2 : text.length;
+        check(sent, VALUE_LIMITS.text, `a Text starting ${named(child.content)}`, 'split it into several Texts');
+      } else if (child.type === 'fields') {
+        for (const field of child.children) {
+          check(`*${asMrkdwn(field.label)}*\n${asMrkdwn(field.value)}`.length, VALUE_LIMITS.field, `a Field ${named(field.label)}, label and value together,`, 'shorten its value or put the detail in a Text');
+        }
+      } else if (child.type === 'image') {
+        check(child.url.length, VALUE_LIMITS.url, "an Image's url", 'use a shorter address');
+        check(convertSlackEmojiPlaceholders(child.alt || 'Image').length, VALUE_LIMITS.imageAlt, "an Image's alt", 'shorten it');
+      } else if (child.type === 'actions') {
+        for (const button of child.children) {
+          if (button.type !== 'link-button') {
+            continue;
+          }
+          check(convertSlackEmojiPlaceholders(button.label).length, VALUE_LIMITS.buttonLabel, `a LinkButton ${named(button.label)}'s label`, 'shorten it');
+          check(button.url.length, VALUE_LIMITS.url, `a LinkButton ${named(button.label)}'s url`, 'link a shorter address');
+        }
+      } else if (child.type === 'section') {
+        walk(child.children);
+      }
+    }
+  };
+  walk(card.children);
+  return found;
+};
+
 /**
  * The post a spec makes, or a CardError listing what to fix. Pure: the same
  * spec gives the same post, and nothing is sent from here.
@@ -101,7 +179,7 @@ export const buildCard = (spec) => {
     }
     throw new CardError([`the spec could not be read: ${error instanceof Error ? error.message : String(error)}`]);
   }
-  const over = overLimits(card.children);
+  const over = [...cutValues(card), ...overLimits(card.children)];
   if (over.length > 0) {
     throw new CardError(over);
   }

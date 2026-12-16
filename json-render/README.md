@@ -75,6 +75,14 @@ what to change: one table (100 rows counting the header, 20 columns,
 buttons in a row, 50 blocks in all. Images are https URLs and links http or
 https, the same test the Slack channel applies before it sends a card.
 
+Slack also cuts a single value past its length without saying so, so a
+link would open a cut address and a long text would stop mid-word. Those
+are refused too: a title over 150 characters, a subtitle or Text over
+3,000, a Field over 2,000 (label and value together), a link button label
+over 75, an image's alt text over 2,000, and any link or image address
+over 3,000. Lengths are counted as Slack gets them, once `**bold**` is
+`*bold*` and an emoji placeholder is `:name:`.
+
 ## Trust
 
 `chat.card` is `safe`. It builds a message for the conversation the reply

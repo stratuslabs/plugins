@@ -229,13 +229,19 @@ test('maxImagesPerDay 0 turns the tool off for that agent only', async () => {
   assert.equal(calls.length, 1);
 });
 
-test('OpenAI refusing the key says which credential to fix, and never repeats the key', async () => {
-  const { tool, workspace } = setUp({ answers: [() => errorAnswer(401, { message: `Incorrect API key provided: ${KEY}`, type: 'invalid_request_error', code: 'invalid_api_key' })] });
-  const error = await call(tool, { prompt: 'A tidy desk with a plant' }).catch((caught) => caught);
-  assert.ok(error instanceof Error);
-  assert.match(error.message, /OpenAI refused the key in openai\.apiKey \(401\)/);
-  assert.doesNotMatch(error.message, new RegExp(KEY));
-  assert.deepEqual(imagesIn(workspace()), []);
+test('OpenAI refusing the key says which credential to fix, and never repeats the key or its masked hint', async () => {
+  // The second message is the shape api.openai.com really sends (checked
+  // with a made-up key): the key's prefix, stars, and its last four characters.
+  for (const message of [`Incorrect API key provided: ${KEY}`, 'Incorrect API key provided: sk-test-*************real. You can find your API key at https://platform.openai.com/account/api-keys.']) {
+    const { tool, workspace } = setUp({ answers: [() => errorAnswer(401, { message, type: 'invalid_request_error', code: 'invalid_api_key' })] });
+    const error = await call(tool, { prompt: 'A tidy desk with a plant' }).catch((caught) => caught);
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /OpenAI refused the key in openai\.apiKey \(401\): Incorrect API key provided: \[the key\]/);
+    assert.doesNotMatch(error.message, new RegExp(KEY));
+    assert.ok(!error.message.includes('real.'), error.message);
+    assert.ok(!error.message.includes('sk-'), error.message);
+    assert.deepEqual(imagesIn(workspace()), []);
+  }
 });
 
 test('a prompt OpenAI blocks says so plainly, so the agent can change it', async () => {

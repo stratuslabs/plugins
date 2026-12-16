@@ -11,7 +11,7 @@
 import { buildCard } from './lib/card.js';
 import { componentNames } from './lib/catalog.js';
 
-export { buildCard, CardError, CARD_LIMITS, MAX_ACTIONS, MAX_BLOCKS, MAX_TABLE_CHARS } from './lib/card.js';
+export { buildCard, CardError, CARD_LIMITS, MAX_ACTIONS, MAX_BLOCKS, MAX_TABLE_CHARS, VALUE_LIMITS } from './lib/card.js';
 export { catalog, componentLines, componentNames, components } from './lib/catalog.js';
 
 export const CARD_TOOL_NAME = 'chat.card';

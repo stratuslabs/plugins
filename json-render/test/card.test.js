@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildCard, CardError, CARD_LIMITS, MAX_ACTIONS, MAX_BLOCKS, MAX_TABLE_CHARS } from '../lib/card.js';
+import { buildCard, CardError, CARD_LIMITS, MAX_ACTIONS, MAX_BLOCKS, MAX_TABLE_CHARS, VALUE_LIMITS } from '../lib/card.js';
 import { componentNames } from '../lib/catalog.js';
 
 /** A spec from `elements` (key -> [type, props, children?]) rooted at `root`. */
@@ -200,4 +200,73 @@ test('links must be web addresses and images https, so the channel never drops t
     assert.ok(issues(() => buildCard(spec({ card: card(['i']), i: ['Image', { url, alt: 'x' }] }))).length > 0, url);
     assert.ok(issues(() => buildCard(spec({ card: card([], { title: 'T', imageUrl: url }) }))).length > 0, url);
   }
+});
+
+// One of each value Slack caps, `extra` characters past (or, with a negative
+// `extra`, short of) its limit, as Slack would get it.
+const valuesAt = (extra) => {
+  const n = (limit) => 'x'.repeat(limit + extra);
+  const url = (limit) => `https://example.com/${'p'.repeat(limit + extra - 'https://example.com/'.length)}`;
+  return spec({
+    card: card(['plain', 'section', 'fields', 'image', 'actions'], { title: n(VALUE_LIMITS.title), subtitle: n(VALUE_LIMITS.subtitle), imageUrl: url(VALUE_LIMITS.url) }),
+    plain: ['Text', { content: n(VALUE_LIMITS.text) }],
+    section: ['Section', {}, ['muted']],
+    muted: ['Text', { content: n(VALUE_LIMITS.text), style: 'muted' }],
+    fields: ['Fields', {}, ['f']],
+    // Slack gets a field as "*label*\nvalue": 4 characters around the two.
+    f: ['Field', { label: 'Owner', value: 'v'.repeat(VALUE_LIMITS.field + extra - '*Owner*\n'.length) }],
+    image: ['Image', { url: url(VALUE_LIMITS.url), alt: n(VALUE_LIMITS.imageAlt) }],
+    actions: ['Actions', {}, ['label', 'address']],
+    label: ['LinkButton', { label: n(VALUE_LIMITS.buttonLabel), url: 'https://example.com/a' }],
+    address: ['LinkButton', { label: 'Open', url: url(VALUE_LIMITS.url) }],
+  });
+};
+
+test('a value Slack would cut is refused, one issue each, instead of posted cut', () => {
+  const found = issues(() => buildCard(valuesAt(1)));
+  const expected = [
+    [/title/, VALUE_LIMITS.title],
+    [/subtitle/, VALUE_LIMITS.subtitle],
+    [/Card's imageUrl/, VALUE_LIMITS.url],
+    [/a Text/, VALUE_LIMITS.text],
+    [/a Text/, VALUE_LIMITS.text],
+    [/a Field "Owner"/, VALUE_LIMITS.field],
+    [/an Image's url/, VALUE_LIMITS.url],
+    [/an Image's alt/, VALUE_LIMITS.imageAlt],
+    [/a LinkButton "x+…"'s label/, VALUE_LIMITS.buttonLabel],
+    [/a LinkButton "Open"'s url/, VALUE_LIMITS.url],
+  ];
+  assert.equal(found.length, expected.length, found.join('\n'));
+  expected.forEach(([what, limit], i) => {
+    assert.match(found[i], what);
+    assert.ok(found[i].includes(`${limit + 1} characters`) && found[i].includes(`at most ${limit}`), found[i]);
+  });
+});
+
+test('a value exactly at its limit is posted whole', () => {
+  const post = buildCard(valuesAt(0));
+  const strings = [];
+  JSON.stringify(post.slack.blocks, (key, value) => {
+    if (typeof value === 'string' && key !== 'action_id') strings.push(value);
+    return value;
+  });
+  const longest = (prefix) => Math.max(...strings.filter((value) => value.startsWith(prefix)).map((value) => value.length));
+  // Each would be shorter had the converter cut it.
+  assert.equal(longest('https://example.com/p'), VALUE_LIMITS.url);
+  assert.equal(longest('*Owner*\nv'), VALUE_LIMITS.field);
+  const xs = strings.filter((value) => /^x+$/.test(value)).map((value) => value.length).sort((a, b) => a - b);
+  // The title twice: the header, and the alt text of the Card's image.
+  assert.deepEqual(xs, [VALUE_LIMITS.buttonLabel, VALUE_LIMITS.title, VALUE_LIMITS.title, VALUE_LIMITS.imageAlt, VALUE_LIMITS.subtitle, VALUE_LIMITS.text, VALUE_LIMITS.text]);
+});
+
+test('a length is counted as Slack gets it: emoji placeholders and **bold** first, a bold Text\'s own stars too', () => {
+  // 4,000 characters as written, 3,000 once {{emoji:x}} is :x: and **a** is *a*.
+  const written = '{{emoji:x}}'.repeat(100) + '**a**'.repeat(100) + 'y'.repeat(VALUE_LIMITS.text - 300 - 300);
+  assert.equal(written.length, 4000);
+  const post = buildCard(spec({ card: card(['t']), t: ['Text', { content: written }] }));
+  assert.equal(post.slack.blocks[1].text.text.length, VALUE_LIMITS.text);
+  // A bold Text is sent wrapped in *...*, two characters more.
+  const bold = (length) => spec({ card: card(['t']), t: ['Text', { content: 'b'.repeat(length), style: 'bold' }] });
+  assert.equal(buildCard(bold(VALUE_LIMITS.text - 2)).slack.blocks[1].text.text.length, VALUE_LIMITS.text);
+  assert.match(issues(() => buildCard(bold(VALUE_LIMITS.text - 1))).join('\n'), new RegExp(`${VALUE_LIMITS.text + 1} characters`));
 });

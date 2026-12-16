@@ -47,7 +47,8 @@ either place fails the load with its name.
 
 - Config, admission (who and where the bot answers), session routing (DM,
   thread, a top-level mention opening a thread) and chunking to Discord's
-  2000-character limit.
+  2000-character limit, at line breaks and then between words (never inside
+  inline code, a link or a formatting span that fits, nor through an emoji).
 - The Gateway connection (`@discordjs/ws`: heartbeats, resume, reconnect; a
   refused token or Message Content intent fails with what to fix) and REST
   sends (`@discordjs/rest`: posts that ping nobody and show no link

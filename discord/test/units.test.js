@@ -265,15 +265,17 @@ test('chunk: a paragraph after shorter lines fills the message up to a word, not
   }
 });
 
-test('chunk: a line of many unclosed markers is still split in linear time', () => {
-  for (const line of [' **a'.repeat(250_000), '[x '.repeat(330_000)]) {
+test('chunk: a line of many unclosed markers or a long run of backticks is still split quickly', () => {
+  const runs = (length) => `a${'`'.repeat(length)}${' tail'.repeat(400)}`;
+  for (const line of [' **a'.repeat(250_000), '[x '.repeat(330_000), runs(800), runs(1600), runs(1600).repeat(300)]) {
     const started = performance.now();
     const pieces = chunk(line);
     const took = performance.now() - started;
     assert.equal(pieces.join(''), line);
-    // About 0.1 s here; reading each unclosed marker to the end of the
-    // line took over 10 s.
-    assert.ok(took < 3000, `${JSON.stringify(line.slice(0, 4))} line took ${Math.round(took)} ms`);
+    // About 0.1 s here at most. Reading each unclosed marker to the end of
+    // the line took over 10 s, and trying every length of a run of 800
+    // backticks at every place in it 11 s (1,600: 83 s).
+    assert.ok(took < 3000, `${JSON.stringify(line.slice(0, 4))} line of ${line.length} took ${Math.round(took)} ms`);
   }
 });
 

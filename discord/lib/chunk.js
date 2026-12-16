@@ -12,14 +12,40 @@ const FENCE = /^\s*```(\S*)/;
 // language, its newline, and the closing newline and ```.
 const LONGEST_FENCES = 3 + 32 + 1 + 4;
 
-// Spans a cut between words must not land inside: inline code, a masked
-// link, and the paired markers for bold, underline, strikethrough and
-// spoilers. Half of one in each message shows its markup as text (or, for a
-// link, two pieces of a link that goes nowhere). A span's inside never
-// holds its own opening, so an opening with no close stops at the next one
-// instead of reading on: otherwise a line of many unclosed openings is read
-// to its end once for each.
-const HELD = /(`+)(?:(?!\1)[^\n])*?(?<!`)\1(?!`)|\[[^[\]\n]*\]\([^()\s]*\)|(\*\*|__|~~|\|\|)(?=\S)(?:(?!\2)[^\n])*?(?<=\S)\2/g;
+// Spans a cut between words must not land inside, besides inline code: a
+// masked link, and the paired markers for bold, underline, strikethrough
+// and spoilers. Half of one in each message shows its markup as text (or,
+// for a link, two pieces of a link that goes nowhere). A span's inside
+// never holds its own opening, so an opening with no close stops at the
+// next one instead of reading on: otherwise a line of many unclosed
+// openings is read to its end once for each.
+const HELD = /\[[^[\]\n]*\]\([^()\s]*\)|(\*\*|__|~~|\|\|)(?=\S)(?:(?!\1)[^\n])*?(?<=\S)\1/g;
+
+/**
+ * Inline code in `text`, as [start, end) pairs: a run of backticks opens
+ * it and the next run of exactly that length closes it; a run with no such
+ * close is plain text. Found from the runs, each paired once, not by a
+ * pattern: one that tries every length of a long run at every place in it
+ * took seconds over a run of 800 backticks.
+ */
+const codeSpans = (text) => {
+  const runs = Array.from(text.matchAll(/`+/g), (run) => [run.index, run[0].length]);
+  const close = new Array(runs.length);
+  const later = new Map();
+  for (let index = runs.length - 1; index >= 0; index -= 1) {
+    close[index] = later.get(runs[index][1]);
+    later.set(runs[index][1], index);
+  }
+  const spans = [];
+  for (let index = 0; index < runs.length; index += 1) {
+    const end = close[index];
+    if (end !== undefined) {
+      spans.push([runs[index][0], runs[end][0] + runs[end][1]]);
+      index = end;
+    }
+  }
+  return spans;
+};
 
 /**
  * Where a line too long for the `room` left is cut between words: just
@@ -33,9 +59,11 @@ const HELD = /(`+)(?:(?!\1)[^\n])*?(?<!`)\1(?!`)|\[[^[\]\n]*\]\([^()\s]*\)|(\*\*
  */
 const wordBreak = (line, room, fresh, limit) => {
   const held = new Uint8Array(room);
-  for (const span of line.slice(0, limit * 2).matchAll(HELD)) {
-    if (span.index + 1 < room) {
-      held.fill(1, span.index + 1, Math.min(room, span.index + span[0].length));
+  const window = line.slice(0, limit * 2);
+  const spans = [...codeSpans(window), ...Array.from(window.matchAll(HELD), (span) => [span.index, span.index + span[0].length])];
+  for (const [start, end] of spans) {
+    if (start + 1 < room) {
+      held.fill(1, start + 1, Math.min(room, end));
     }
   }
   const words = line.search(/\S/);

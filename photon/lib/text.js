@@ -23,108 +23,40 @@ const MARK = /[\ue000-\ue005]/;
 const NO_MARKS = { bold: ['', ''], italic: ['', ''], strikethrough: ['', ''] };
 
 /**
- * Code spans and web addresses are set aside behind a placeholder before
- * emphasis is read, and put back after, so a character in one is never taken
- * as formatting: `__init__` stays `__init__`, and an address with `__` or a
- * `*…*` pair in it stays the address it was. A line that already holds a
- * placeholder character is converted without setting anything aside.
- *
- * To the emphasis rules a placeholder looks like what it stands for: a code
- * span like the punctuation its backticks are, and a bare address like the
- * word it starts with (`h`), so `_prefix_https://…` stays as written, as it
- * did before. (What follows an address is never a marker that could open
- * emphasis: a marker right after one is part of it or closes a run.)
+ * Code spans, and the address a link or an autolink names, are set aside
+ * behind a placeholder before emphasis is read and put back after, so
+ * nothing in one is taken as formatting: `__init__` stays `__init__`, and
+ * [docs](https://x.dev/__data__) keeps its address. Each has a written end,
+ * so nothing is guessed. A bare address is read as before. A line that
+ * already holds a placeholder character is converted without setting
+ * anything aside.
  */
-const KEPT = /[\ue010-\ue012]/;
-const KEPT_AT = /[\ue010\ue012](\d+)\ue011/g;
-
-/**
- * A bare address: the characters an address can hold (RFC 3986), so it
- * ends at a space, an angle bracket, a code span set aside, or anything
- * else no address holds, like an em dash. An emphasis marker right before
- * one doesn't hide it, as `\b` would.
- */
-const ADDRESS = /(?<![A-Za-z0-9])https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/gi;
-
-/** How many runs of exactly `run` (`**`, `_`, ...) `text` holds. */
-const runsOf = (text, run) => [...text.matchAll(/([*_~])\1*/g)].filter((found) => found[0] === run).length;
-
-/**
- * Where an address that `ADDRESS` matched at the end of `before` ends.
- * Trailing punctuation isn't part of it, nor is a closing parenthesis with
- * no opening one in the address. A trailing run of `*`, `_` or `~` closes
- * emphasis opened before the address when `before` leaves a run of those
- * markers open (an odd count of it), and is part of the address otherwise,
- * as in `https://x.dev/__data__.`
- */
-const addressEnd = (candidate, before) => {
-  let end = candidate.length;
-  // Each run left open before the address is closed at most once.
-  const closed = new Set();
-  while (end > 0) {
-    const last = candidate[end - 1];
-    if ('*_~'.includes(last)) {
-      // As many markers as close a run left open before; an address can
-      // end in one more (`https://x.dev/a_` in `__…__`).
-      const run = /([*_~])\1*$/.exec(candidate.slice(0, end))[0];
-      const closing = [...run].map((_c, index) => run.slice(index))
-        .find((closer) => !closed.has(closer) && runsOf(before, closer) % 2 === 1);
-      if (closing !== undefined) {
-        closed.add(closing);
-        end -= closing.length;
-        continue;
-      }
-      break;
-    }
-    if ('?!.,:;\'"'.includes(last)) {
-      end -= 1;
-      continue;
-    }
-    if (last === ')') {
-      const kept = candidate.slice(0, end);
-      if (kept.split(')').length > kept.split('(').length) {
-        end -= 1;
-        continue;
-      }
-    }
-    break;
-  }
-  return end;
-};
+const KEPT = /[\ue010\ue011]/;
+const KEPT_AT = /\ue010(\d+)\ue011/g;
 
 // The italic rules look at the characters around a marker. A mark left by
 // bold before them is looked through, so marking never changes the text.
+// A placeholder reads to them as punctuation, as backticks and brackets do.
 const inline = (line, marks = NO_MARKS) => {
   const setAside = !KEPT.test(line);
   const kept = [];
-  const keep = (text, word = false) => (setAside ? `${word ? '\ue012' : '\ue010'}${kept.push(text) - 1}\ue011` : text);
+  const keep = (text) => (setAside ? `\ue010${kept.push(text) - 1}\ue011` : text);
   let text = setAside ? line.replace(/`([^`\n]+)`/g, (_m, code) => keep(code)) : line;
   text = text
-    // [words](url) -> words (url); a bare autolink keeps its URL. Either
-    // address is set aside whole: its end is written, not guessed.
+    // [words](url) -> words (url); a bare autolink keeps its URL.
     .replace(/!?\[([^\]]*)\]\((\S+?)(?:\s+"[^"]*")?\)/g, (_m, words, url) => (words && words !== url ? `${words} (${keep(url)})` : keep(url)))
-    .replace(/<(https?:\/\/[^>\s]+)>/g, (_m, url) => keep(url));
-  if (setAside) {
-    // In order, so what comes before each address has the ones before it set aside.
-    let done = '';
-    let from = 0;
-    for (const found of text.matchAll(ADDRESS)) {
-      const before = done + text.slice(from, found.index);
-      const end = addressEnd(found[0], before);
-      done = `${before}${keep(found[0].slice(0, end), true)}${found[0].slice(end)}`;
-      from = found.index + found[0].length;
-    }
-    text = done + text.slice(from);
-  }
-  text = text
+    .replace(/<(https?:\/\/[^>\s]+)>/g, (_m, url) => keep(url))
     // Bold and italics, either marker; never inside a word for _.
     .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, (_m, _marker, words) => `${marks.bold[0]}${words}${marks.bold[1]}`)
-    .replace(/(?<![\w*][\ue000-\ue005]*)\*(?=\S)([^*\n]*?\S)\*(?![\ue000-\ue005]*[\w\ue012])/g, (_m, words) => `${marks.italic[0]}${words}${marks.italic[1]}`)
-    .replace(/(?<!\w[\ue000-\ue005]*)_(?=\S)([^_\n]*?\S)_(?![\ue000-\ue005]*[\w\ue012])/g, (_m, words) => `${marks.italic[0]}${words}${marks.italic[1]}`)
+    .replace(/(?<![\w*][\ue000-\ue005]*)\*(?=\S)([^*\n]*?\S)\*(?![\ue000-\ue005]*\w)/g, (_m, words) => `${marks.italic[0]}${words}${marks.italic[1]}`)
+    .replace(/(?<!\w[\ue000-\ue005]*)_(?=\S)([^_\n]*?\S)_(?![\ue000-\ue005]*\w)/g, (_m, words) => `${marks.italic[0]}${words}${marks.italic[1]}`)
     .replace(/~~(?=\S)([\s\S]*?\S)~~/g, (_m, words) => `${marks.strikethrough[0]}${words}${marks.strikethrough[1]}`);
+  if (!setAside) {
+    return text.replace(/`([^`\n]+)`/g, '$1');
+  }
   // A link's address can hold a code span set aside before it.
   const restore = (from) => from.replace(KEPT_AT, (_m, index) => restore(kept[Number(index)]));
-  return setAside ? restore(text) : text.replace(/`([^`\n]+)`/g, '$1');
+  return restore(text);
 };
 
 /**

@@ -238,7 +238,11 @@ const failure = (response, text, key, model) => {
   } catch {
     error = undefined;
   }
-  const scrub = (value) => (typeof value === 'string' ? clip(value.split(key).join('[the key]')) : '');
+  // The key itself, and the masked hint OpenAI echoes in a 401 (its prefix,
+  // stars and its last four characters), which is still part of the key.
+  const scrub = (value) => (typeof value === 'string'
+    ? clip(value.split(key).join('[the key]').replace(/sk-[A-Za-z0-9_-]*\*+[A-Za-z0-9_-]*/g, '[the key]'))
+    : '');
   const message = scrub(error?.message);
   const code = typeof error?.code === 'string' ? error.code : undefined;
   const type = typeof error?.type === 'string' ? error.type : undefined;

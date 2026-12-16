@@ -333,16 +333,22 @@ test('a daily limit per agent: counted before the request, never refunded, and 0
   assert.equal(calls.length, 3);
 });
 
-test('OpenAI refusing the key says which credential to fix, and never repeats the key', async () => {
-  const { tool } = setUp({
-    answers: [errorAnswer(401, { message: `Incorrect API key provided: ${KEY}.`, type: 'invalid_request_error', code: 'invalid_api_key' })],
-  });
-  await assert.rejects(tool.execute({ prompt: 'x' }, ava, {}), (error) => {
-    assert.match(error.message, /OpenAI refused the key in openai\.apiKey \(401\)/);
-    assert.match(error.message, /stratus credential set openai\.apiKey/);
-    assert.ok(!error.message.includes(KEY), error.message);
-    return true;
-  });
+test('OpenAI refusing the key says which credential to fix, and never repeats the key or its masked hint', async () => {
+  // The second message is the shape api.openai.com really sends (checked
+  // with a made-up key): the key's prefix, stars, and its last four characters.
+  for (const message of [`Incorrect API key provided: ${KEY}.`, 'Incorrect API key provided: sk-test-*****************real. You can find your API key at https://platform.openai.com/account/api-keys.']) {
+    const { tool } = setUp({
+      answers: [errorAnswer(401, { message, type: 'invalid_request_error', code: 'invalid_api_key' })],
+    });
+    await assert.rejects(tool.execute({ prompt: 'x' }, ava, {}), (error) => {
+      assert.match(error.message, /OpenAI refused the key in openai\.apiKey \(401\): Incorrect API key provided: \[the key\]/);
+      assert.match(error.message, /stratus credential set openai\.apiKey/);
+      assert.ok(!error.message.includes(KEY), error.message);
+      assert.ok(!error.message.includes('real.'), error.message);
+      assert.ok(!error.message.includes('sk-'), error.message);
+      return true;
+    });
+  }
 });
 
 test('429: a rate limit says to wait (and how long, when OpenAI says), an empty account says retrying won\'t help', async () => {

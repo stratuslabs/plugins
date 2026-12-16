@@ -100,7 +100,10 @@ When the answer was cut short, `incomplete` says why (for example
 ## What it does and doesn't do
 
 - Images must be inside the agent's workspace. A path outside it, or a
-  symlink that leads out of it, is refused before anything is sent.
+  symlink that leads out of it, is refused before anything is sent. So is a
+  path Stratus protects from every agent, even inside the workspace, and a
+  hard link to a protected file, the same rule `fs.read` and `video.read`
+  follow.
 - Only PNG, JPEG, WebP and GIF images are sent, up to 10 MB each, decided by
   the file's bytes, not its name. Anything else is refused.
 - Each image is read and checked before the request, so a bad path fails the

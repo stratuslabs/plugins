@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -219,6 +219,55 @@ test('an image outside the workspace is refused before anything is sent or count
   // Nothing was spent, so the day's one call is still there.
   await tool.execute({ prompt: 'Still allowed' }, ava, {});
   assert.equal(calls.length, 1);
+});
+
+test('a path Stratus protects is refused inside the workspace too, by name and by hard link, through the plugin\'s own setup', async () => {
+  const base = tempDir('protected');
+  const workspace = path.join(base, 'ava', 'workspace');
+  put(workspace, 'keep/plan.png', PNG);
+  put(workspace, 'ok.png', PNG);
+  // A protected file outside the workspace, and a hard link to it inside:
+  // a different name for the same bytes, which only the inode check catches.
+  const guardedFile = put(base, 'home/secret.png', PNG);
+  linkSync(guardedFile, path.join(workspace, 'alias.png'));
+
+  const fake = fakeFetch(() => answer('ok'));
+  const registered = [];
+  // setup has no fetch seam: it takes the global one when the tool is made,
+  // so a fake stands in for it there and nothing reaches the network.
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = fake.fetch;
+  try {
+    createPlugin({}).setup({
+      tools: { register: (tool) => registered.push(tool) },
+      workspaces: workspacesUnder(base),
+      credentials: credentialsOf({ ava: KEY }),
+      protectedPaths: { all: async () => [path.join(workspace, 'keep'), guardedFile], exempt: async () => [] },
+      log: () => {},
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  const [tool] = registered;
+  for (const [requested, named] of [['keep/plan.png', path.join(workspace, 'keep')], ['alias.png', guardedFile]]) {
+    await assert.rejects(tool.execute({ prompt: 'x', images: [requested] }, ava, {}), (error) => {
+      assert.match(error.message, /which Stratus keeps from every agent/);
+      assert.ok(error.message.includes(named), error.message);
+      return true;
+    }, requested);
+  }
+  assert.equal(fake.calls.length, 0);
+
+  const direct = createOpenAIAskTool({}, {
+    workspaces: workspacesUnder(base),
+    credentials: credentialsOf({ ava: KEY }),
+    protectedPaths: { all: async () => [path.join(workspace, 'keep')], exempt: async () => [] },
+    fetch: fake.fetch,
+  });
+  await assert.rejects(direct.execute({ prompt: 'x', images: ['ok.png', 'keep/plan.png'] }, ava, {}), /which Stratus keeps from every agent/);
+  assert.equal(fake.calls.length, 0);
+  await direct.execute({ prompt: 'x', images: ['ok.png'] }, ava, {});
+  assert.equal(fake.calls.length, 1);
 });
 
 test('only a real image file in the workspace is sent: a missing path, a folder, another kind of file and an oversized image are refused', async () => {

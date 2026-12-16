@@ -14,7 +14,7 @@
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-import { resolvePluginAgentConfig } from '@stratusagent/plugins';
+import { protectedPathGuard, resolvePluginAgentConfig } from '@stratusagent/plugins';
 import { canonicalRoots, openContained, PathOutsideRootError, resolveWithinRoots } from '@stratusagent/tool-fs';
 
 export const OPENAI_ASK_TOOL_NAME = 'openai.ask';
@@ -158,10 +158,12 @@ const readUpTo = async (handle, limit) => {
 /**
  * One image from the agent's workspace, or a refusal naming the path. The
  * path is resolved to a real one inside the workspace (a symlink out of it
- * is refused, not followed), opened without following a link, and checked
- * to be what was resolved, with tool-fs's own containment rules.
+ * is refused, not followed), checked against what Stratus protects (by name,
+ * and by inode for a protected file, so a hard link to one is refused too),
+ * opened without following a link, and checked to be what was resolved,
+ * with tool-fs's own containment rules.
  */
-const readImage = async (workspace, requested) => {
+const readImage = async (workspace, requested, guard) => {
   let resolved;
   try {
     resolved = await resolveWithinRoots([workspace], requested);
@@ -176,6 +178,12 @@ const readImage = async (workspace, requested) => {
   }
   if (resolved.kind !== 'file') {
     throw new Error(`${requested} isn't a file, so it can't be sent as an image.`);
+  }
+  // A protected path inside the workspace stays protected: workspace
+  // containment is not the only rule, as it isn't for fs.read or video.read.
+  const protectedMatch = await guard(resolved.path, resolved.identity);
+  if (protectedMatch !== undefined) {
+    throw new Error(`Refusing ${requested}: it is inside ${protectedMatch}, which Stratus keeps from every agent whatever its roots allow.`);
   }
   const handle = await openContained(resolved, READ_FLAGS);
   let bytes;
@@ -305,11 +313,11 @@ const tokens = (usage) => ({
 
 /**
  * openai.ask. `options` are what setup hands over from the plugin context
- * (workspaces, credentials, log), plus seams for tests: `fetch`, `now`,
- * `endpoint`, `maxBytes` and `timeoutMs`.
+ * (workspaces, credentials, protectedPaths, log), plus seams for tests:
+ * `fetch`, `now`, `endpoint`, `maxBytes` and `timeoutMs`.
  */
 export const createOpenAIAskTool = (config = {}, options = {}) => {
-  const { workspaces, credentials, log } = options;
+  const { workspaces, credentials, protectedPaths, log } = options;
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const now = options.now ?? (() => new Date());
   const endpoint = options.endpoint ?? RESPONSES_ENDPOINT;
@@ -367,8 +375,10 @@ export const createOpenAIAskTool = (config = {}, options = {}) => {
         if ((await canonicalRoots([workspace])).length === 0) {
           throw new Error(`This agent's workspace doesn't exist yet (${workspace}), so there is no image in it to send.`);
         }
+        // What the host protects right now, read once for the call.
+        const guard = await protectedPathGuard(protectedPaths);
         for (const requested of paths) {
-          images.push(await readImage(workspace, requested));
+          images.push(await readImage(workspace, requested, guard));
         }
       }
       consume(agentId, settings.maxCallsPerDay, now());
@@ -468,6 +478,7 @@ export const createPlugin = (config = {}) => ({
     context.tools.register(createOpenAIAskTool(config, {
       workspaces: context.workspaces,
       credentials: context.credentials,
+      protectedPaths: context.protectedPaths,
       log: context.log,
     }));
   },

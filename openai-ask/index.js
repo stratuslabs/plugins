@@ -187,14 +187,14 @@ const readImage = async (workspace, requested) => {
     if (info.size > MAX_IMAGE_BYTES) {
       throw new Error(`${requested} is ${info.size} bytes; openai.ask sends images up to ${MAX_IMAGE_BYTES} bytes (10 MB). Make it smaller first.`);
     }
-    // One byte past the cap, so a file that grew after the stat is caught
-    // rather than sent cut.
-    bytes = await readUpTo(handle, MAX_IMAGE_BYTES + 1);
+    // One byte past the size the stat gave, so a file that grew since is
+    // caught rather than sent cut.
+    bytes = await readUpTo(handle, info.size + 1);
+    if (bytes.length > info.size) {
+      throw new Error(`${requested} changed while it was being read, so it was not sent. Try again once it's written.`);
+    }
   } finally {
     await handle.close();
-  }
-  if (bytes.length > MAX_IMAGE_BYTES) {
-    throw new Error(`${requested} is over ${MAX_IMAGE_BYTES} bytes; openai.ask sends images up to ${MAX_IMAGE_BYTES} bytes (10 MB). Make it smaller first.`);
   }
   const kind = sniffImage(bytes);
   if (kind === undefined) {

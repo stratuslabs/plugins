@@ -220,6 +220,95 @@ test('chunk: a fence opened at the end of a piece leaves room to close it', () =
   }
 });
 
+// A word cut in two halves, or an unpaired surrogate (half an emoji).
+const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+const splitsAWord = (pieces) => pieces.slice(0, -1).some((piece, i) => /\S$/.test(piece) && /^\S/.test(pieces[i + 1]));
+
+test('chunk: a paragraph longer than a message is cut between words, and the pieces still join back to it', () => {
+  const paragraph = Array.from({ length: 600 }, (_, i) => `word${i}`).join(' ');
+  const pieces = chunk(paragraph);
+  assert.ok(pieces.length > 1);
+  assert.ok(pieces.every((piece) => piece.length <= DISCORD_LIMIT));
+  assert.equal(pieces.join(''), paragraph, 'nothing lost, added or reordered');
+  assert.equal(splitsAWord(pieces), false, `a word was split: ${pieces.map((piece) => JSON.stringify(piece.slice(-8))).join(' | ')}`);
+  for (const piece of pieces.slice(0, -1)) {
+    assert.ok(piece.length > DISCORD_LIMIT / 2, 'a cut between words still fills most of the message');
+  }
+  // Tabs count as spaces between words too.
+  const tabbed = paragraph.replaceAll(' ', '\t');
+  assert.equal(splitsAWord(chunk(tabbed).map((piece) => piece.replaceAll('\t', ' '))), false);
+  // A space only early in the message is no place to end it: the message
+  // would go out nearly empty. A word longer than half a message is cut at
+  // the limit, as before.
+  const early = `short ${'x'.repeat(3000)}`;
+  assert.deepEqual(chunk(early), [early.slice(0, DISCORD_LIMIT), early.slice(DISCORD_LIMIT)]);
+});
+
+test('chunk: a paragraph after shorter lines fills the message up to a word, not into one', () => {
+  const paragraph = Array.from({ length: 500 }, (_, i) => `term${i}`).join(' ');
+  const text = `Here is the summary:\n${paragraph}`;
+  const pieces = chunk(text);
+  assert.ok(pieces.every((piece) => piece.length <= DISCORD_LIMIT));
+  assert.ok(pieces[0].startsWith('Here is the summary:\nterm0 '), 'the paragraph still starts in the first message');
+  assert.equal(splitsAWord(pieces), false);
+  assert.equal(pieces.join(''), text, 'nothing lost');
+  // Where the room left holds no whole word (an indent is not one), the
+  // paragraph starts the next message instead.
+  for (const indent of ['', '  ']) {
+    const tight = `${'x'.repeat(DISCORD_LIMIT - 10)}\n${indent}Considering ${paragraph}`;
+    const tightPieces = chunk(tight);
+    assert.ok(tightPieces.every((piece) => piece.length <= DISCORD_LIMIT));
+    assert.equal(tightPieces[0], 'x'.repeat(DISCORD_LIMIT - 10), `indent ${JSON.stringify(indent)}: ${JSON.stringify(tightPieces[0].slice(-12))}`);
+    assert.ok(tightPieces[1].startsWith(`${indent}Considering term0 `));
+    assert.equal(splitsAWord(tightPieces.slice(1)), false, 'the first two meet at a line break');
+    assert.equal(`${tightPieces[0]}\n${tightPieces.slice(1).join('')}`, tight, 'nothing lost');
+  }
+});
+
+test('chunk: a line of many unclosed markers, a long run of backticks or one of spaces is still split quickly', () => {
+  const runs = (length) => `a${'`'.repeat(length)}${' tail'.repeat(400)}`;
+  for (const line of [' **a'.repeat(250_000), '[x '.repeat(330_000), runs(800), runs(1600), runs(1600).repeat(300)]) {
+    const started = performance.now();
+    const pieces = chunk(line);
+    const took = performance.now() - started;
+    assert.equal(pieces.join(''), line);
+    // About 0.1 s here at most. Reading each unclosed marker to the end of
+    // the line took over 10 s, and trying every length of a run of 800
+    // backticks at every place in it 11 s (1,600: 83 s).
+    assert.ok(took < 3000, `${JSON.stringify(line.slice(0, 4))} line of ${line.length} took ${Math.round(took)} ms`);
+  }
+  // Nor is a long run of spaces read to its end for every piece (7.5 s for
+  // 4 million; the pieces of nothing but spaces aren't sent).
+  const started = performance.now();
+  assert.deepEqual(chunk(`${' '.repeat(4_000_000)}x`).map((piece) => piece.trim()), ['x']);
+  assert.ok(performance.now() - started < 3000, `a line of spaces took ${Math.round(performance.now() - started)} ms`);
+});
+
+test('chunk: a cut never splits an emoji into halves', () => {
+  for (const offset of [0, 1]) {
+    const text = 'a'.repeat(DISCORD_LIMIT - 1 - offset) + '😀'.repeat(3) + 'b'.repeat(10);
+    const pieces = chunk(text);
+    assert.ok(pieces.every((piece) => piece.length <= DISCORD_LIMIT));
+    assert.equal(pieces.join(''), text);
+    assert.ok(pieces.every((piece) => !lone.test(piece)), `offset ${offset}: a piece holds half an emoji`);
+  }
+});
+
+test('chunk: a space inside inline code, a link or a formatting span is not where a message ends', () => {
+  for (const span of ['`npm run build --watch`', '``a ` b c``', '[the release notes](https://example.com/notes)', '**read this first**', '||big spoiler ahead||', '~~not this one~~']) {
+    // One that ends just before the limit, where the cut at the limit kept
+    // it whole, and one that runs past it, where that cut split it.
+    for (const end of [DISCORD_LIMIT - 10, DISCORD_LIMIT + 10]) {
+      const lead = 'a '.repeat(Math.floor((end - span.length) / 2));
+      const text = `${lead}${span}${'z'.repeat(60)} more words`;
+      const pieces = chunk(text);
+      assert.equal(pieces.join(''), text);
+      assert.ok(pieces.every((piece) => piece.length <= DISCORD_LIMIT));
+      assert.ok(pieces.some((piece) => piece.includes(span)), `${span} ending at ${end} was cut: ${pieces.map((piece) => JSON.stringify(piece.slice(-24))).join(' | ')}`);
+    }
+  }
+});
+
 test('stop: only the word, with this bot mentioned or nobody', async () => {
   const { isStopRequest } = await import('../lib/stop.js');
   for (const yes of ['stop', 'Stop.', `<@${BOT}> stop!`, `stop <@!${BOT}>`]) {

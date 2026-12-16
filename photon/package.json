@@ -1,6 +1,6 @@
 {
   "name": "@stratusagent/plugin-photon",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "iMessage channel for Stratus on a line Photon hosts: text an agent from your phone with no Mac or Apple ID of your own.",
   "type": "module",
   "exports": "./index.js",

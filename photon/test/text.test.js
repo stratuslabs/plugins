@@ -35,7 +35,13 @@ test('code spans and web addresses keep every character; only the backticks go',
   // A link's destination is kept whole, and markers that close emphasis right after an address aren't part of it.
   assert.equal(toPlainText('[docs](https://x.dev/__data__) and __bold__, [a](https://x.dev/~~b~~) and ~~gone~~'), 'docs (https://x.dev/__data__) and bold, a (https://x.dev/~~b~~) and gone');
   assert.equal(toPlainText('<https://x.dev/__a__> and __b__, <https://x.dev/__c__>—__d__'), 'https://x.dev/__a__ and b, https://x.dev/__c__—d');
+  // A written address is kept whole even past a character a bare one would end at.
+  assert.equal(toPlainText('[wiki](https://ja.wikipedia.org/wiki/日本_(__a__)) or <https://ja.wikipedia.org/wiki/東京/__b__>'), 'wiki (https://ja.wikipedia.org/wiki/日本_(__a__)) or https://ja.wikipedia.org/wiki/東京/__b__');
   assert.equal(toPlainText('**https://example.com**—the docs, **see https://example.com/a**—or __https://app.example.com/__/auth__—ok'), 'https://example.com—the docs, see https://example.com/a—or https://app.example.com/__/auth—ok');
+  // Markers paired inside an address stay in it, even before sentence punctuation.
+  assert.equal(toPlainText('Docs: https://x.dev/__data__. Use __bold__ here, or https://x.dev/~~a~~ and ~~b~~.'), 'Docs: https://x.dev/__data__. Use bold here, or https://x.dev/~~a~~ and b.');
+  // Of a run at an address's end, only as many markers as close one left open before it go; each closes once.
+  assert.equal(toPlainText('__https://x.dev/a___ and _https://x.dev/__b___'), 'https://x.dev/a_ and https://x.dev/__b__');
   // Code inside a link's address comes back whole too.
   assert.equal(toPlainText('[a](https://x.dev/`__b__`)'), 'a (https://x.dev/__b__)');
   // Code right after an address ends it; neither leaves a placeholder behind.

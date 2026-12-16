@@ -33,35 +33,44 @@ const KEPT = /[\ue010\ue011]/;
 const KEPT_AT = /\ue010(\d+)\ue011/g;
 
 /**
- * A bare address, up to the first space, angle bracket or code span set
- * aside; `addressEnd` trims what follows it. An emphasis marker right
- * before one doesn't hide it, as `\b` would.
+ * A bare address: the characters an address can hold (RFC 3986), so it
+ * ends at a space, an angle bracket, a code span set aside, or anything
+ * else no address holds, like an em dash. An emphasis marker right before
+ * one doesn't hide it, as `\b` would.
  */
-const ADDRESS = /(?<![A-Za-z0-9])https?:\/\/[^\s<>\ue010\ue011]+/gi;
+const ADDRESS = /(?<![A-Za-z0-9])https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/gi;
 
-/** A character an address can hold (RFC 3986), so one that can't ends it. */
-const ADDRESS_CHARACTER = /[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]/;
+/** How many runs of exactly `run` (`**`, `_`, ...) `text` holds. */
+const runsOf = (text, run) => [...text.matchAll(/([*_~])\1*/g)].filter((found) => found[0] === run).length;
 
 /**
- * Where an address that `ADDRESS` matched ends, as GitHub reads one in
- * text: a run of emphasis markers followed by something no address holds
- * (an em dash, say) closes emphasis there, and trailing punctuation and
- * markers are not part of it, nor is a closing parenthesis with no opening
- * one in the address. Markers followed by more of the address, like
- * `/__/auth`, are part of it.
+ * Where an address that `ADDRESS` matched at the end of `before` ends.
+ * Trailing punctuation isn't part of it, nor is a closing parenthesis with
+ * no opening one in the address. A trailing run of `*`, `_` or `~` closes
+ * emphasis opened before the address when `before` leaves a run of those
+ * markers open (an odd count of it), and is part of the address otherwise,
+ * as in `https://x.dev/__data__.`
  */
-const addressEnd = (candidate) => {
+const addressEnd = (candidate, before) => {
   let end = candidate.length;
-  for (const run of candidate.matchAll(/[*_~]+/g)) {
-    const after = candidate[run.index + run[0].length];
-    if (after !== undefined && !ADDRESS_CHARACTER.test(after)) {
-      end = run.index;
-      break;
-    }
-  }
+  // Each run left open before the address is closed at most once.
+  const closed = new Set();
   while (end > 0) {
     const last = candidate[end - 1];
-    if ('?!.,:;*_~\'"'.includes(last)) {
+    if ('*_~'.includes(last)) {
+      // As many markers as close a run left open before; an address can
+      // end in one more (`https://x.dev/a_` in `__…__`).
+      const run = /([*_~])\1*$/.exec(candidate.slice(0, end))[0];
+      const closing = [...run].map((_c, index) => run.slice(index))
+        .find((closer) => !closed.has(closer) && runsOf(before, closer) % 2 === 1);
+      if (closing !== undefined) {
+        closed.add(closing);
+        end -= closing.length;
+        continue;
+      }
+      break;
+    }
+    if ('?!.,:;\'"'.includes(last)) {
       end -= 1;
       continue;
     }
@@ -90,10 +99,16 @@ const inline = (line, marks = NO_MARKS) => {
     .replace(/!?\[([^\]]*)\]\((\S+?)(?:\s+"[^"]*")?\)/g, (_m, words, url) => (words && words !== url ? `${words} (${keep(url)})` : keep(url)))
     .replace(/<(https?:\/\/[^>\s]+)>/g, (_m, url) => keep(url));
   if (setAside) {
-    text = text.replace(ADDRESS, (candidate) => {
-      const end = addressEnd(candidate);
-      return end > 0 ? `${keep(candidate.slice(0, end))}${candidate.slice(end)}` : candidate;
-    });
+    // In order, so what comes before each address has the ones before it set aside.
+    let done = '';
+    let from = 0;
+    for (const found of text.matchAll(ADDRESS)) {
+      const before = done + text.slice(from, found.index);
+      const end = addressEnd(found[0], before);
+      done = `${before}${keep(found[0].slice(0, end))}${found[0].slice(end)}`;
+      from = found.index + found[0].length;
+    }
+    text = done + text.slice(from);
   }
   text = text
     // Bold and italics, either marker; never inside a word for _.

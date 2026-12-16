@@ -42,7 +42,6 @@ test('a bare address is read as before: emphasis around it, and next to it, is u
   assert.deepEqual(formattedTextsOf('**https://example.com**—the docs.'), [{ text: 'https://example.com—the docs.', formatting: [{ type: 'bold', start: 0, length: 19 }] }]);
 });
 
-
 test('splitMessages keeps short text whole and cuts long text at paragraphs, then lines, then words', () => {
   assert.deepEqual(splitMessages('hi'), ['hi']);
   assert.deepEqual(splitMessages(''), []);
@@ -141,7 +140,6 @@ test('nothing inside a code span or a link\'s address is formatted, and emphasis
     formatting: [{ type: 'bold', start: 0, length: 19 }, { type: 'italic', start: 24, length: 1 }],
   }]);
 });
-
 
 test('formatting offsets count UTF-16 code units, so emoji and other surrogate pairs before a range move it right', () => {
   // 👍🏽 is two surrogate pairs (4 units), 🎉 one (2), é one unit.

@@ -43,6 +43,43 @@ test("a file's name can't leave the directory: separators, dot-dot and odd chara
   assert.ok(savedName({ id: 'x', name: `${'a'.repeat(300)}.png` }, 0).length <= 160);
 });
 
+test("a file's name keeps its letters in any script and its extension, so a name with no ASCII letters isn't saved as a bare extension", () => {
+  assert.equal(savedName({ id: 'x', name: 'отчёт.pdf' }, 0), '0-x-отчёт.pdf');
+  assert.equal(savedName({ id: 'x', name: '写真 1.jpg' }, 0), '0-x-写真_1.jpg');
+  // Vowel signs and other marks that compose with nothing are kept too.
+  assert.equal(savedName({ id: 'x', name: 'नमस्ते.txt' }, 0), '0-x-नमस्ते.txt');
+  // Composed, so an accent sent as a separate mark stays on its letter.
+  assert.equal(savedName({ id: 'x', name: 'e\u0301te\u0301.txt' }, 0), '0-x-\u00e9t\u00e9.txt');
+  // Emoji, symbols and invisible direction marks are still replaced.
+  assert.equal(savedName({ id: 'x', name: '🎉 party!.png' }, 0), '0-x-party_.png');
+  assert.equal(savedName({ id: 'x', name: 'a\u202egnp.js' }, 0), '0-x-a_gnp.js');
+});
+
+test("a long name is cut by UTF-8 bytes between characters, before its extension, and the whole name stays under a file name's 255 bytes", () => {
+  assert.equal(savedName({ id: 'x', name: `${'a'.repeat(300)}.png` }, 0), `0-x-${'a'.repeat(116)}.png`);
+  assert.equal(savedName({ id: 'x', name: `${'я'.repeat(200)}.png` }, 0), `0-x-${'я'.repeat(58)}.png`);
+  // Fewer than 120 characters can still be more than 120 bytes.
+  assert.equal(savedName({ id: 'x', name: `${'я'.repeat(60)}.png` }, 0), `0-x-${'я'.repeat(58)}.png`);
+  assert.equal(savedName({ id: 'x', name: `${'𝒜'.repeat(100)}.txt` }, 0), `0-x-${'𝒜'.repeat(29)}.txt`);
+  // Only a short suffix counts as an extension, so a long one is cut too.
+  assert.equal(savedName({ id: 'x', name: `a.${'b'.repeat(300)}` }, 0), `0-x-a.${'b'.repeat(118)}`);
+  // A name that fits is kept whole, even at the bound.
+  assert.equal(savedName({ id: 'x', name: `${'b'.repeat(116)}.png` }, 0), `0-x-${'b'.repeat(116)}.png`);
+  const longest = savedName({ id: 'i'.repeat(64), name: `${'写'.repeat(300)}.jpeg` }, Number.MAX_SAFE_INTEGER);
+  assert.ok(longest.endsWith('.jpeg'));
+  assert.ok(Buffer.byteLength(`.${longest}.partial`) <= 255);
+});
+
+test('a file named in another script is saved under that name, and read again it is found rather than saved twice', async (t) => {
+  const { workspaces } = workspacesIn(t);
+  const save = createFileSaver({ workspaces, now: () => 1_000 });
+  const at = await save('ava', { id: 'att-1', name: 'отчёт.pdf', bytes: Buffer.from('pdf bytes') });
+  assert.equal(path.basename(at), 'rs-att1-отчёт.pdf');
+  assert.deepEqual(readFileSync(at), Buffer.from('pdf bytes'));
+  assert.equal(await save('ava', { id: 'att-1', name: 'отчёт.pdf', bytes: Buffer.from('pdf bytes') }), at);
+  assert.deepEqual(readdirSync(path.dirname(at)), ['rs-att1-отчёт.pdf']);
+});
+
 test('the same photo sent in two texts is saved twice, never over the first', async (t) => {
   const { workspaces } = workspacesIn(t);
   let clock = 0;

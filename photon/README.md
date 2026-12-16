@@ -100,7 +100,9 @@ last version, 0.2, reads Photon 1.0 (Spectrum) projects: see
 - **Your files, kept.** A photo or text file a principal sends is also
   saved in the agent's workspace, under `attachments/photon/`, and the
   turn is told the path. The agent can then send it on with
-  `imessage.send_file`, use it in a file it makes, or edit it. A converted
+  `imessage.send_file`, use it in a file it makes, or edit it. A saved
+  file keeps the sender's name and extension, letters and digits in any
+  script, after a time stamp; other characters become `_`. A converted
   HEIC photo is saved as its JPEG. Stickers and strangers' files aren't
   saved. The directory keeps at most 1,000 files and 256 MB. When it's
   full, a new file still reaches the turn, but it isn't saved and the agent

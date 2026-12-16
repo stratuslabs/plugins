@@ -17,6 +17,25 @@ test('markdown conversion leaves words with underscores and math alone', () => {
   assert.equal(toPlainText('file_name.txt'), 'file_name.txt');
 });
 
+test('code spans and web addresses keep every character; only the backticks go', () => {
+  // Code binds tighter than emphasis, so nothing inside backticks is read as formatting.
+  assert.equal(toPlainText('Call `__init__` first.'), 'Call __init__ first.');
+  assert.equal(toPlainText('Match `*.jpg,*.png` only.'), 'Match *.jpg,*.png only.');
+  assert.equal(toPlainText('Run `a **b** c`, `~~x~~` and `[a](b)`'), 'Run a **b** c, ~~x~~ and [a](b)');
+  // An address is a different address with a character gone.
+  assert.equal(toPlainText('Docs: https://example.com/__data__/page'), 'Docs: https://example.com/__data__/page');
+  assert.equal(toPlainText('See [the docs](https://example.com/__data__/page).'), 'See the docs (https://example.com/__data__/page).');
+  assert.equal(toPlainText('Sign in at <https://app.example.com/__/auth/*a*>'), 'Sign in at https://app.example.com/__/auth/*a*');
+  assert.equal(toPlainText('# `__main__` and https://x.dev/~~a~~'), '__main__ and https://x.dev/~~a~~');
+  // Emphasis around one still reads as emphasis, and punctuation after an address isn't part of it.
+  assert.equal(toPlainText('**https://example.com/a**, _`b`_ and (see https://example.com/__c__).'), 'https://example.com/a, b and (see https://example.com/__c__).');
+  assert.equal(toPlainText('https://en.wikipedia.org/wiki/Foo_(bar)_baz_ ok'), 'https://en.wikipedia.org/wiki/Foo_(bar)_baz_ ok');
+  // A ) closing a ( in the address is part of it; one closing a ( before it is not.
+  assert.equal(toPlainText('https://x.dev/(a__) and __b__, (**https://x.dev/c**)'), 'https://x.dev/(a__) and b, (https://x.dev/c)');
+  // Code right after an address ends it; neither leaves a placeholder behind.
+  assert.equal(toPlainText('https://x.dev/`__a__` and https://x.dev/b`*c*`d'), 'https://x.dev/__a__ and https://x.dev/b*c*d');
+});
+
 test('splitMessages keeps short text whole and cuts long text at paragraphs, then lines, then words', () => {
   assert.deepEqual(splitMessages('hi'), ['hi']);
   assert.deepEqual(splitMessages(''), []);
@@ -107,6 +126,15 @@ test('bold, italic and strikethrough come through as formatting ranges over the 
   ]);
 });
 
+test('nothing inside a code span or a web address is formatted, and emphasis around one formats it whole', () => {
+  assert.deepEqual(formattedTextsOf('Call `__init__` first.'), [{ text: 'Call __init__ first.', formatting: [] }]);
+  assert.deepEqual(formattedTextsOf('Docs: https://example.com/__data__/page'), [{ text: 'Docs: https://example.com/__data__/page', formatting: [] }]);
+  assert.deepEqual(formattedTextsOf('**https://example.com/a** and *`x`*'), [{
+    text: 'https://example.com/a and x',
+    formatting: [{ type: 'bold', start: 0, length: 21 }, { type: 'italic', start: 26, length: 1 }],
+  }]);
+});
+
 test('formatting offsets count UTF-16 code units, so emoji and other surrogate pairs before a range move it right', () => {
   // 👍🏽 is two surrogate pairs (4 units), 🎉 one (2), é one unit.
   const [piece] = formattedTextsOf('👍🏽 **ok** 🎉 *yes* é ~~𝒳~~');
@@ -136,6 +164,7 @@ test('the texts are exactly the plain ones, formatted or not', () => {
     'Top\n\n#  \n\nEnd',
     'Intro:\n\n- a\n- b\n\nNext **para**.\n\n## Head\n\nLast *one*.',
     `${'**word** '.repeat(300)}end`,
+    'Call `__init__`, see https://example.com/__data__/page and **https://x.dev/a**.',
   ];
   for (const sample of samples) {
     assert.deepEqual(textsOf(sample), splitMessages(toPlainText(sample)), sample.slice(0, 40));

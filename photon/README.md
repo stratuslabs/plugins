@@ -325,9 +325,10 @@ one, and the person gets one copy.
 
 Photon 2.0 sends iMessage text plain. Markdown bold, italics,
 strikethrough and headings are taken out, and the words go as they read.
-Markers inside a code block stay as written. There are no message effects
-and no link previews, so `imessage.effect` is gone and `linkPreviews` does
-nothing for now.
+Markers inside a code block, inline code or a web address stay as written,
+so `__init__` and an address with `__` in it arrive unchanged. There are no
+message effects and no link previews, so `imessage.effect` is gone and
+`linkPreviews` does nothing for now.
 
 ## Where it keeps state
 

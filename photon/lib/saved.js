@@ -27,13 +27,46 @@ export const SAVED_MAX_BYTES = 256 * 1024 * 1024;
 export const SAVED_MAX_FILES = 1_000;
 
 /**
+ * The most UTF-8 bytes the readable part of a saved name takes. With the
+ * time and Photon's id in front, and the hidden `.partial` name it is
+ * written under first, the whole name stays under the 255 bytes a file
+ * name may take, whatever script it is written in.
+ */
+const SAVED_NAME_MAX_BYTES = 120;
+
+/** `text` cut to at most `maxBytes` of UTF-8, between characters. */
+const withinUtf8Bytes = (text, maxBytes) => {
+  let kept = '';
+  let bytes = 0;
+  for (const character of text) {
+    bytes += Buffer.byteLength(character);
+    if (bytes > maxBytes) {
+      break;
+    }
+    kept += character;
+  }
+  return kept;
+};
+
+/**
  * A name safe to join under the directory. The name came from the
- * sender's phone, so separators, `..` and control characters are replaced
- * rather than trusted. It starts with the time and Photon's id, so the same
- * file sent twice is two files, not a name already taken.
+ * sender's phone, so separators, `..`, spaces, control characters and
+ * every other symbol are replaced rather than trusted. Letters, marks and
+ * digits are kept in any script, composed (NFC), so "отчёт.pdf" is saved
+ * under that name and not as a bare "pdf"; a name past the bound is cut
+ * before its extension, which is kept. It starts with the time and
+ * Photon's id, so the same file sent twice is two files, not a name
+ * already taken.
  */
 export const savedName = ({ id, name }, now) => {
-  const base = ((name ?? '').split(/[\\/]/).pop() ?? '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+/, '').slice(0, 120);
+  const readable = ((name ?? '').split(/[\\/]/).pop() ?? '')
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '_')
+    .replace(/^[._]+/, '');
+  const extension = /\.[\p{L}\p{M}\p{N}]{1,16}$/u.exec(readable)?.[0] ?? '';
+  const base = Buffer.byteLength(readable) <= SAVED_NAME_MAX_BYTES
+    ? readable
+    : withinUtf8Bytes(readable.slice(0, readable.length - extension.length), SAVED_NAME_MAX_BYTES - Buffer.byteLength(extension)) + extension;
   const tag = tagOf(id);
   return [now.toString(36), ...(tag.length > 0 ? [tag] : []), base.length > 0 ? base : 'attachment'].join('-');
 };

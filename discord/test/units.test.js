@@ -265,7 +265,7 @@ test('chunk: a paragraph after shorter lines fills the message up to a word, not
   }
 });
 
-test('chunk: a line of many unclosed markers or a long run of backticks is still split quickly', () => {
+test('chunk: a line of many unclosed markers, a long run of backticks or one of spaces is still split quickly', () => {
   const runs = (length) => `a${'`'.repeat(length)}${' tail'.repeat(400)}`;
   for (const line of [' **a'.repeat(250_000), '[x '.repeat(330_000), runs(800), runs(1600), runs(1600).repeat(300)]) {
     const started = performance.now();
@@ -277,6 +277,11 @@ test('chunk: a line of many unclosed markers or a long run of backticks is still
     // backticks at every place in it 11 s (1,600: 83 s).
     assert.ok(took < 3000, `${JSON.stringify(line.slice(0, 4))} line of ${line.length} took ${Math.round(took)} ms`);
   }
+  // Nor is a long run of spaces read to its end for every piece (7.5 s for
+  // 4 million; the pieces of nothing but spaces aren't sent).
+  const started = performance.now();
+  assert.deepEqual(chunk(`${' '.repeat(4_000_000)}x`).map((piece) => piece.trim()), ['x']);
+  assert.ok(performance.now() - started < 3000, `a line of spaces took ${Math.round(performance.now() - started)} ms`);
 });
 
 test('chunk: a cut never splits an emoji into halves', () => {

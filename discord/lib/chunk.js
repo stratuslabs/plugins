@@ -53,8 +53,8 @@ const codeSpans = (text) => {
  * and the pieces still join back to the line. A piece that already holds
  * text takes any such space; a fresh one only a space in the second half
  * of its room, so it isn't sent nearly empty. A space inside a held span is
- * not a break. Spans are read two messages deep, not to the end: a line of
- * a megabyte would otherwise be rescanned for every piece. Undefined when
+ * not a break. Spans and the indent are read two messages deep, not to the
+ * end: a line of a megabyte would otherwise be rescanned for every piece. Undefined when
  * there is no such space.
  */
 const wordBreak = (line, room, fresh, limit) => {
@@ -66,7 +66,7 @@ const wordBreak = (line, room, fresh, limit) => {
       held.fill(1, start + 1, Math.min(room, end));
     }
   }
-  const words = line.search(/\S/);
+  const words = window.search(/\S/);
   const floor = fresh ? Math.max(words, Math.floor(room / 2)) : words;
   for (let at = room - 1; at > floor; at -= 1) {
     if ((line[at] === ' ' || line[at] === '\t') && held[at] === 0) {

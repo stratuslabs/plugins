@@ -1,0 +1,78 @@
+{
+  "name": "@stratusagent/plugin-openai-ask",
+  "version": "0.1.0",
+  "description": "openai.ask: an agent asks an OpenAI model (GPT-6.3 Astra by default) for text, optionally about images in its workspace, with the key stored for that agent.",
+  "type": "module",
+  "exports": "./index.js",
+  "files": [
+    "index.js",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stratuslabs/plugins.git",
+    "directory": "openai-ask"
+  },
+  "engines": {
+    "node": ">=22.16 <23 || >=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@stratusagent/plugins": "^0.15.0",
+    "@stratusagent/tool-fs": "^0.15.0"
+  },
+  "devDependencies": {
+    "@stratusagent/core": "^0.15.0"
+  },
+  "stratus": {
+    "pluginVersion": 1,
+    "contributes": {
+      "tools": [
+        {
+          "name": "openai.ask",
+          "risk": "safe"
+        }
+      ]
+    },
+    "credentials": [
+      "openai.apiKey"
+    ],
+    "config": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "reasoningEffort": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        "maxOutputTokens": {
+          "type": "integer",
+          "minimum": 16
+        },
+        "maxCallsPerDay": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 1800
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

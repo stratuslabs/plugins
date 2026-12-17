@@ -10,6 +10,8 @@
  * the exception: they play out, then the line drops.
  */
 
+import { describeFailure } from './failure.js';
+
 export const CONTROL_TIMEOUT_MS = 5_000;
 
 export const isVapiControlUrl = (value) => {
@@ -35,6 +37,6 @@ export const sayOnCall = async ({ fetch, controlUrl, publicKey, content, endCall
     });
     return response.ok ? undefined : `Vapi answered ${response.status}`;
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    return describeFailure(error, { publicKey });
   }
 };

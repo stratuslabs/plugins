@@ -8,6 +8,8 @@
  * run is a line in the log, not a daemon that won't start.
  */
 
+import { describeFailure } from './failure.js';
+
 export const VAPI_API = 'https://api.vapi.ai';
 export const CHECK_TIMEOUT_MS = 10_000;
 
@@ -30,7 +32,7 @@ export const checkPhoneNumber = async ({ agent, publicUrl, fetch = globalThis.fe
     }
     number = await response.json();
   } catch (error) {
-    return { ok: false, lines: [`${who}: couldn't check it (${error instanceof Error ? error.message : String(error)}).`] };
+    return { ok: false, lines: [`${who}: couldn't check it (${describeFailure(error, { apiKey })}).`] };
   }
   const lines = [];
   const url = number?.server?.url;

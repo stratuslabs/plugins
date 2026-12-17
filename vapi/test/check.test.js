@@ -46,6 +46,21 @@ test('a refused or unreachable API is a line, never a throw', async () => {
   assert.match(down.lines.join('\n'), /couldn't check/);
 });
 
+test('an unreachable API names the reason fetch keeps in cause, not just "fetch failed"', async () => {
+  const cause = Object.assign(new Error('getaddrinfo ENOTFOUND api.vapi.ai'), { code: 'ENOTFOUND' });
+  const down = await checkPhoneNumber({ agent: agent(), publicUrl: PUBLIC_URL, fetch: async () => { throw new TypeError('fetch failed', { cause }); } });
+  assert.equal(down.ok, false);
+  assert.match(down.lines.join('\n'), /couldn't check it \(fetch failed: getaddrinfo ENOTFOUND api\.vapi\.ai\)\./);
+});
+
+test('a key the HTTP client refuses (a line break in it) never shows in the line', async () => {
+  const result = await checkPhoneNumber({ agent: agent('private-api-key\nrest'), publicUrl: PUBLIC_URL, fetch: globalThis.fetch });
+  assert.equal(result.ok, false);
+  const text = result.lines.join('\n');
+  assert.match(text, /couldn't check/);
+  assert.ok(!text.includes('private-api-key') && !text.includes('rest'), text);
+});
+
 test('without the private key there is nothing to check', async () => {
   const { fetch, calls } = fakeFetch();
   const result = await checkPhoneNumber({ agent: agent(null), publicUrl: PUBLIC_URL, fetch });

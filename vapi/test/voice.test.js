@@ -104,6 +104,7 @@ test('askVoice never throws: an error status, a broken body, an empty line or a 
     [() => ({ status: 200, body: { nothing: true } }), /no line/],
     [() => answer('   '), /no line/],
     [() => { throw new Error('connect ECONNREFUSED'); }, /ECONNREFUSED/],
+    [() => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8080'), { code: 'ECONNREFUSED' }) }); }, /could not be reached \(fetch failed: connect ECONNREFUSED 127\.0\.0\.1:8080\)/],
   ];
   for (const [respond, why] of failing) {
     const result = await askVoice({ fetch: fakeFetch(respond).fetch, voice: VOICE, moment: 'opening', turns: [] });

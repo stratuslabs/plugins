@@ -1,3 +1,4 @@
+import { describeFailure } from './failure.js';
 import { spokenKeys } from './speakable.js';
 
 /**
@@ -92,20 +93,6 @@ const lineOf = (text) => {
 };
 
 /**
- * An error's message for the log, with the key taken out: an HTTP client
- * can quote a header it refuses, and may have turned the key's line breaks
- * into spaces, so each piece of it goes too.
- */
-const describe = (error, key) => {
-  let text = error instanceof Error ? error.message : String(error);
-  if (key) {
-    const pieces = [key, ...key.split(/\s+/)].filter((piece) => piece.length >= 4).sort((a, b) => b.length - a.length);
-    for (const piece of pieces) text = text.split(piece).join('[voiceKey]');
-  }
-  return text.replace(/\s+/g, ' ').trim();
-};
-
-/**
  * One line from the voice model for `moment` ('opening' or 'handoff'),
  * given the call's recent `turns`, the agent's `activity` so far, and what
  * the call's running background tasks are doing (`background`).
@@ -141,6 +128,6 @@ export const askVoice = async ({ fetch, voice, moment, turns = [], activity = []
   } catch (error) {
     if (signal?.aborted) return { why: 'cut off', aborted: true };
     if (timeout.aborted) return { why: `the voice model took longer than ${timeoutMs} ms` };
-    return { why: `the voice model could not be reached (${describe(error, voice.key)})` };
+    return { why: `the voice model could not be reached (${describeFailure(error, { voiceKey: voice.key })})` };
   }
 };

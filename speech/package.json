@@ -1,0 +1,26 @@
+{
+  "name": "@stratusagent/speech",
+  "version": "0.1.0",
+  "description": "The speech Stratus voice plugins share: whisper.cpp, macOS say, OpenAI and streamed ElevenLabs, 16 kHz PCM, with each agent's voice from its soul.",
+  "type": "module",
+  "exports": "./index.js",
+  "files": [
+    "index.js",
+    "lib/",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stratuslabs/plugins.git",
+    "directory": "speech"
+  },
+  "engines": {
+    "node": ">=22.16 <23 || >=24"
+  },
+  "scripts": {
+    "test": "node --test --test-timeout=30000 test/*.test.js"
+  }
+}

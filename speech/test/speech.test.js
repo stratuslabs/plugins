@@ -135,13 +135,13 @@ test('settings: the same block the pager has always taken, failing through the c
     throw new Error(`plugin-x: ${message}`);
   };
   // tts defaults to local, which only a Mac has: these say darwin so they test the same thing everywhere.
-  const mac = { platform: 'darwin', fail };
-  assert.throws(() => parseSpeechSettings({ stt: { provider: 'local' } }, mac), /^Error: plugin-x: speech.stt.model is required/);
-  assert.throws(() => parseSpeechSettings({ stt: { provider: 'local', model: 'models/x.bin' } }, mac), /must be an absolute path/);
+  const onMac = { platform: 'darwin', fail };
+  assert.throws(() => parseSpeechSettings({ stt: { provider: 'local' } }, onMac), /^Error: plugin-x: speech.stt.model is required/);
+  assert.throws(() => parseSpeechSettings({ stt: { provider: 'local', model: 'models/x.bin' } }, onMac), /must be an absolute path/);
   assert.throws(() => parseSpeechSettings({ stt: { provider: 'fake' }, tts: { provider: 'local' } }, { platform: 'linux', fail }), /uses macOS `say`/);
-  assert.throws(() => parseSpeechSettings({ stt: { provider: 'fake' }, tts: { provider: 'azure' } }, mac), /speech.tts.provider must be one of local, openai, elevenlabs, fake/);
-  assert.throws(() => parseSpeechSettings({ stt: { provider: 'fake', timeoutMs: 5 } }, mac), /speech.stt.timeoutMs must be a number from 1000 to 600000/);
-  assert.throws(() => parseSpeechSettings({ stt: { provider: 'fake' }, speaker: { compress: 'yes' } }, mac), /speech.speaker.compress must be true or false/);
+  assert.throws(() => parseSpeechSettings({ stt: { provider: 'fake' }, tts: { provider: 'azure' } }, onMac), /speech.tts.provider must be one of local, openai, elevenlabs, fake/);
+  assert.throws(() => parseSpeechSettings({ stt: { provider: 'fake', timeoutMs: 5 } }, onMac), /speech.stt.timeoutMs must be a number from 1000 to 600000/);
+  assert.throws(() => parseSpeechSettings({ stt: { provider: 'fake' }, speaker: { compress: 'yes' } }, onMac), /speech.speaker.compress must be true or false/);
 });
 
 test('the package entry exports what plugins use, with each provider under its own name', () => {

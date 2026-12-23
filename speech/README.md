@@ -16,14 +16,14 @@ name: Blair
 voice:
   provider: elevenlabs
   id: <ElevenLabs voice id>
-  model: eleven_flash_v2_5   # optional
-  fallback: Samantha         # optional: the say voice if ElevenLabs fails
+  model: eleven_flash_v2_5
+  fallback: Samantha
 credentials:
   - elevenlabs.apiKey
 ---
 ```
 
-The `voice:` block needs Stratus core with soul voices. Core checks only its shape and carries it on the agent definition, so a plugin reads it from `gateway.agents()`. The provider can be `elevenlabs`, `openai` or `local`. For a provider the host can't use (`local` off a Mac, a name this library doesn't know), it warns once per agent and speaks with the host's provider.
+`model` and `fallback` (the `say` voice if ElevenLabs fails) are optional. Keep comments on lines of their own: core refuses a `# note` after a value. The `voice:` block needs Stratus core with soul voices. Core checks only its shape and carries it on the agent definition, so a plugin reads it from `gateway.agents()`. The provider can be `elevenlabs`, `openai` or `local`. For a provider the host can't use (`local` off a Mac, a name this library doesn't know), it warns once per agent and speaks with the host's provider.
 
 The voice is chosen in this order:
 

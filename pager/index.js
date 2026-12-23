@@ -1,7 +1,7 @@
+import { createSpeech } from '@stratusagent/speech';
 import { createPagerAdapter } from './lib/adapter.js';
 import { createAvatars } from './lib/avatars/index.js';
 import { parsePagerConfig } from './lib/config.js';
-import { createSpeech } from './lib/speech/index.js';
 import { createDeviceStore } from './lib/store.js';
 
 /**
@@ -38,6 +38,7 @@ export const createPlugin = (config = {}, options = {}) => {
       const secretsFor = async (agentId) => (await allSecrets())[agentId] ?? {};
       const speech = options.speech ?? (parsed.speech
         ? createSpeech(parsed.speech, {
+          channel: 'pager',
           secretsFor,
           allSecrets,
           // A stored credential, resolved for the speaking agent, so the
@@ -51,6 +52,7 @@ export const createPlugin = (config = {}, options = {}) => {
           warn,
           ...(options.fetch ? { fetch: options.fetch } : {}),
           ...(options.run ? { run: options.run } : {}),
+          ...(options.platform ? { platform: options.platform } : {}),
         })
         : undefined);
       adapter = createPagerAdapter({

@@ -34,9 +34,8 @@ import {
 } from '@stratusagent/core';
 import { approvalPrompt, outcomeFor } from './prompts.js';
 import { createPagerServer } from './server.js';
-import { createSpeakerShaper } from './speech/shaping.js';
 import { clip, screenText, speakable, spokenWords, toAscii } from './text.js';
-import { BYTES_PER_SECOND, SAMPLE_RATE } from './wav.js';
+import { BYTES_PER_SECOND, createSpeakerShaper, SAMPLE_RATE } from '@stratusagent/speech';
 
 export const CHANNEL = 'pager';
 /** The session key's team segment: one namespace, since a device id is unique here. */
@@ -390,7 +389,9 @@ export const createPagerAdapter = ({
     const settings = config.settings(agentId);
     let source;
     try {
-      source = await speech.tts(speakable(forSpeech(reply)), { agentId, voice: settings.voice, fallbackVoice: settings.fallbackVoice, sampleRate: SAMPLE_RATE });
+      // The soul's voice, read per turn so a soul edit is heard on the next
+      // reply; the block's own per-agent voice still wins while it is set.
+      source = await speech.tts(speakable(forSpeech(reply)), { agentId, agentVoice: onRoster(agentId)?.voice, voice: settings.voice, fallbackVoice: settings.fallbackVoice, sampleRate: SAMPLE_RATE });
     } catch (error) {
       warn(`pager: text-to-speech failed for ${deviceId} turn ${turnId}: ${errorText(error)}`);
       fail(deviceId, 'tts_failed', 'The reply could not be spoken.', turnId);

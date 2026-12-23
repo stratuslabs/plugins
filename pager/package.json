@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@stratusagent/core": "^0.14.23 || ^0.15.0",
+    "@stratusagent/speech": "^0.1.0",
     "sharp": "^0.34.5",
     "ws": "^8.18.3"
   },

@@ -32,7 +32,7 @@
  * hear at once rather than find a device that never connects.
  */
 import { isAbsolute } from 'node:path';
-import { DEFAULT_HIGH_PASS_HZ } from './speech/shaping.js';
+import { parseSpeechSettings } from '@stratusagent/speech';
 
 export const DEFAULT_HOST = '0.0.0.0';
 export const DEFAULT_PORT = 8787;
@@ -47,8 +47,6 @@ const SHA256_HEX = /^[0-9a-f]{64}$/i;
 // A person's display name, as core accepts one for a direct message's `with`.
 const OWNER_NAME = /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} .'\u2019-]{0,63}$/u;
 const PER_AGENT_ONLY = ['epaperAvatar', 'avatar', 'avatarTuning', 'voice', 'fallbackVoice'];
-const STT_PROVIDERS = ['local', 'openai', 'fake'];
-const TTS_PROVIDERS = ['local', 'openai', 'elevenlabs', 'fake'];
 
 export const DEFAULT_TUNING = Object.freeze({ black: 50, gamma: 0.8, focus: [0.5, 0.4], zoom: 1, smallZoom: 1.8, background: 'black' });
 
@@ -134,64 +132,6 @@ export const parseTuning = (value, where) => {
     tuning.focus = value.focus.map((entry, index) => number(entry, `${where}.focus[${index}]`, { min: 0, max: 1 }));
   }
   return tuning;
-};
-
-const parseSpeech = (value, platform) => {
-  if (value !== undefined && !isObject(value)) {
-    fail('speech must be an object with stt and tts.');
-  }
-  const side = (raw, which, providers) => {
-    if (raw !== undefined && !isObject(raw)) {
-      fail(`speech.${which} must be an object like { "provider": "local" }.`);
-    }
-    const entry = { provider: 'local', ...(raw ?? {}) };
-    if (!providers.includes(entry.provider)) {
-      fail(`speech.${which}.provider must be one of ${providers.join(', ')}; got ${JSON.stringify(entry.provider)}.`);
-    }
-    for (const key of ['model', 'binary', 'language', 'voice', 'baseUrl', 'fixtures', 'fallback']) {
-      if (entry[key] !== undefined && (typeof entry[key] !== 'string' || entry[key].trim().length === 0)) {
-        fail(`speech.${which}.${key} must be a non-empty string.`);
-      }
-    }
-    if (entry.timeoutMs !== undefined) {
-      number(entry.timeoutMs, `speech.${which}.timeoutMs`, { min: 1000, max: 600_000 });
-    }
-    if (entry.fallback !== undefined && !['local', 'none'].includes(entry.fallback)) {
-      fail(`speech.${which}.fallback must be "local" or "none"; got ${JSON.stringify(entry.fallback)}.`);
-    }
-    return entry;
-  };
-  const stt = side(value?.stt, 'stt', STT_PROVIDERS);
-  const tts = side(value?.tts, 'tts', TTS_PROVIDERS);
-  if (stt.provider === 'local' && stt.model === undefined) {
-    fail('speech.stt.model is required for the local provider: the path to a whisper.cpp model, like ~/models/ggml-base.en.bin.');
-  }
-  if (stt.provider === 'local' && !isAbsolute(stt.model.replace(/^~(?=\/)/, '/'))) {
-    fail(`speech.stt.model must be an absolute path (~/ is allowed); got ${JSON.stringify(stt.model)}.`);
-  }
-  if (tts.provider === 'local' && platform !== 'darwin') {
-    fail('speech.tts.provider "local" uses macOS `say`, which this machine does not have. Use "openai" or "elevenlabs" here.');
-  }
-  if (tts.provider === 'elevenlabs') {
-    // Falling back to say keeps the pager talking through an outage; it
-    // needs a Mac, so elsewhere a failed turn is a tts_failed.
-    tts.fallback ??= platform === 'darwin' ? 'local' : 'none';
-    if (tts.fallback === 'local' && platform !== 'darwin') {
-      fail('speech.tts.fallback "local" uses macOS `say`, which this machine does not have. Use "none" here.');
-    }
-  }
-  const speaker = { highPassHz: DEFAULT_HIGH_PASS_HZ, compress: true };
-  if (value?.speaker !== undefined) {
-    if (!isObject(value.speaker)) {
-      fail('speech.speaker must be { "highPassHz": 250, "compress": true }.');
-    }
-    if (value.speaker.highPassHz !== undefined) speaker.highPassHz = number(value.speaker.highPassHz, 'speech.speaker.highPassHz', { min: 0, max: 2000 });
-    if (value.speaker.compress !== undefined) {
-      if (typeof value.speaker.compress !== 'boolean') fail('speech.speaker.compress must be true or false.');
-      speaker.compress = value.speaker.compress;
-    }
-  }
-  return { stt, tts, speaker };
 };
 
 /**
@@ -347,7 +287,7 @@ export const parsePagerConfig = (raw = {}, { platform = process.platform } = {})
 
   // Speech is checked only once there is a device to speak to, so an
   // installed plugin with nothing configured yet still loads.
-  const speech = devices.size > 0 ? parseSpeech(raw.speech, platform) : undefined;
+  const speech = devices.size > 0 ? parseSpeechSettings(raw.speech, { platform, fail }) : undefined;
 
   const agents = [...new Set([...devices.values()].flatMap((device) => device.agents))];
   const blank = { epaperAvatar: undefined, avatar: undefined, tuning: { ...DEFAULT_TUNING }, voice: undefined, fallbackVoice: undefined, approvers: undefined };

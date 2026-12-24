@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { pcmFromWav, tone, wavFromPcm } from '../lib/wav.js';
+import { pcmFromWav, tone, wavFromPcm } from '@stratusagent/speech';
 import { startPager, tempDir } from './helpers.js';
 
 const SIM = fileURLToPath(new URL('../bin/pager-sim.js', import.meta.url));

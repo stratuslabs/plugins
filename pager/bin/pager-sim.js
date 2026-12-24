@@ -25,7 +25,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import WebSocket from 'ws';
-import { pcmFromWav, SAMPLE_RATE, wavFromPcm } from '../lib/wav.js';
+import { pcmFromWav, SAMPLE_RATE, wavFromPcm } from '@stratusagent/speech';
 
 const FRAME_BYTES = 640; // 20 ms of 16 kHz 16-bit mono, as the device sends
 

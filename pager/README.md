@@ -115,13 +115,33 @@ Wi-Fi).
 | `agents.<id>.epaperAvatar` | none | 1-bit art drawn for e-paper, ideally 200×200. URL or absolute path. |
 | `agents.<id>.avatar` | none | Any image, converted for e-paper. Used when there is no `epaperAvatar`. |
 | `agents.<id>.avatarTuning` | `black 50, gamma 0.8, focus [0.5, 0.4], zoom 1, smallZoom 1.8, background black` | See Avatars in PROTOCOL.md. `background: "white"` puts a cut-out (a PNG with a transparent background) on a white page instead of solid ink. |
-| `agents.<id>.voice` | picked | A `say` voice (`say -v '?'` lists them), an ElevenLabs voice id or an OpenAI voice. |
-| `agents.<id>.fallbackVoice` | picked | The `say` voice for a turn ElevenLabs couldn't speak. |
+| `agents.<id>.voice` | the soul's | A voice of `speech.tts.provider`: a `say` voice (`say -v '?'` lists them), an ElevenLabs voice id or an OpenAI voice. Overrides the soul's `voice:` block; prefer the soul (see Voices). |
+| `agents.<id>.fallbackVoice` | the soul's `fallback` | The `say` voice for a turn ElevenLabs couldn't speak. |
+
+### Voices
+
+An agent sounds the same on every device when its voice is in its soul
+(core with soul voices):
+
+```markdown
+voice:
+  provider: elevenlabs
+  id: <voice id>
+  fallback: Samantha
+```
+
+The soul picks the provider too, so one pager can carry an ElevenLabs agent
+and a `say` agent. `speech.tts` stays the host's setting, for agents
+without a soul voice. An `agents.<id>.voice` in this block still wins over
+the soul while you move voices over; take it out once the soul has one.
+Speech is [`@stratusagent/speech`](../speech), shared with other voice
+plugins.
 
 ### ElevenLabs voices
 
-Set `speech.tts.provider` to `elevenlabs` and give each agent an ElevenLabs
-voice id as its `voice`. The key can come from either of two places:
+Give the agent's soul a `voice:` block with `provider: elevenlabs` and an
+ElevenLabs voice id (or set `speech.tts.provider` to `elevenlabs` and give the
+agent that id as its `voice` here). The key can come from either of two places:
 
 - **The stored credential `elevenlabs.apiKey`**, which an agent can ask you
   for with a form in chat (`credential.request`). Store it shared, then list
@@ -136,8 +156,8 @@ voice id as its `voice`. The key can come from either of two places:
 
 Speech streams to the pager as it's made. If ElevenLabs fails before any
 audio (network, quota, a bad voice id), that turn is spoken with macOS `say`
-and the daemon log says why; `agents.<id>.fallbackVoice` picks the `say`
-voice. `speech.tts.model` overrides `eleven_flash_v2_5`, and
+and the daemon log says why; the soul's `fallback` (or `agents.<id>.fallbackVoice`) picks the `say`
+voice. The soul's `model` (or `speech.tts.model`) overrides `eleven_flash_v2_5`, and
 `"fallback": "none"` turns the fallback off.
 
 ### Local voices

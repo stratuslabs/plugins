@@ -1002,6 +1002,7 @@ export const createPagerAdapter = ({
         devices: config.devices,
         onConnection,
         warn,
+        trustProxy: config.listen.trustProxy,
         ...(pingIntervalMs ? { pingIntervalMs } : {}),
       });
       try {
@@ -1013,7 +1014,7 @@ export const createPagerAdapter = ({
         server = undefined;
         throw new Error(`pager: could not listen on ${config.listen.host}:${config.listen.port}: ${errorText(error)}`);
       }
-      log(`pager: listening on ws://${config.listen.host}:${boundPort}/v1/device for ${devices.size} device(s)`);
+      log(`pager: listening on ws://${config.listen.host}:${boundPort}/v1/device for ${devices.size} device(s)${config.listen.trustProxy ? ', taking the client address from a proxy on this machine (listen.trustProxy)' : ''}`);
     },
 
     async stop() {

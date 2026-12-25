@@ -3,7 +3,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
-import { authenticate, createFailureLimiter, tokenHash } from '../lib/server.js';
+import { authenticate, clientAddress, createFailureLimiter, tokenHash } from '../lib/server.js';
 import { createDeviceStore } from '../lib/store.js';
 import { connectDevice, startPager, stateDir, tempDir } from './helpers.js';
 
@@ -111,4 +111,45 @@ test('a device connects with its token and gets its welcome', async (t) => {
   const device = await connectDevice(pager.url, 'pager-2', pager.tokens['pager-2']);
   assert.equal((await device.next('welcome')).activeAgentId, 'scout');
   await device.close();
+});
+
+test('clientAddress: the forwarded address only from a proxy on this machine, and only when trusted', () => {
+  assert.equal(clientAddress('127.0.0.1', '203.0.113.5', false), '127.0.0.1', 'not trusted: the header is ignored');
+  assert.equal(clientAddress('127.0.0.1', '203.0.113.5', true), '203.0.113.5');
+  assert.equal(clientAddress('::1', '2001:db8::7', true), '2001:db8::7');
+  assert.equal(clientAddress('::ffff:127.0.0.1', '203.0.113.5', true), '203.0.113.5');
+  assert.equal(clientAddress('127.0.0.1', '198.51.100.7, 203.0.113.5', true), '203.0.113.5', 'the entry the proxy added, not one the client sent');
+  assert.equal(clientAddress('192.168.1.40', '203.0.113.5', true), '192.168.1.40', 'a device on the LAN cannot claim another address');
+  assert.equal(clientAddress('127.0.0.1', undefined, true), '127.0.0.1', 'no header');
+  assert.equal(clientAddress('127.0.0.1', 'not-an-address', true), '127.0.0.1', 'a header that is not an address');
+  assert.equal(clientAddress('127.0.0.1', '203.0.113.5,', true), '127.0.0.1', 'an empty last entry');
+  assert.equal(clientAddress(undefined, '203.0.113.5', true), 'unknown');
+});
+
+test('behind a trusted local proxy, failures lock out only the address that failed', async (t) => {
+  const pager = await startPager({ config: { listen: { host: '127.0.0.1', port: 0, trustProxy: true } } });
+  t.after(() => pager.adapter.stop());
+  const good = { authorization: `Bearer ${pager.tokens['pager-1']}`, 'x-pager-device': 'pager-1' };
+  for (let i = 0; i < 10; i += 1) {
+    assert.equal(await upgrade(pager.url, { ...good, authorization: 'Bearer wrong', 'x-forwarded-for': '203.0.113.5' }), 401);
+  }
+  assert.equal(await upgrade(pager.url, { ...good, 'x-forwarded-for': '203.0.113.5' }), 429, 'the address that kept failing');
+  assert.equal(await upgrade(pager.url, { ...good, 'x-forwarded-for': '198.51.100.7, 203.0.113.5' }), 429, 'a made-up earlier entry does not get it out');
+  assert.equal(await upgrade(pager.url, { ...good, 'x-forwarded-for': '198.51.100.7' }), 101, 'the real device, from another address');
+  assert.equal(await upgrade(pager.url, good), 101, 'the proxy itself is not locked out');
+  assert.ok(pager.warnings.some((line) => /refused a device connection from 203\.0\.113\.5/.test(line)));
+  const device = await connectDevice(pager.url, 'pager-1', pager.tokens['pager-1'], { headers: { 'x-forwarded-for': '198.51.100.7' } });
+  await device.next('welcome');
+  assert.ok(pager.logs.some((line) => line === 'pager: pager-1 connected from 198.51.100.7'));
+  await device.close();
+});
+
+test('without trustProxy, X-Forwarded-For is ignored and failures count against the socket address', async (t) => {
+  const pager = await startPager();
+  t.after(() => pager.adapter.stop());
+  const good = { authorization: `Bearer ${pager.tokens['pager-1']}`, 'x-pager-device': 'pager-1' };
+  for (let i = 0; i < 10; i += 1) {
+    await upgrade(pager.url, { ...good, authorization: 'Bearer wrong', 'x-forwarded-for': `203.0.113.${i}` });
+  }
+  assert.equal(await upgrade(pager.url, { ...good, 'x-forwarded-for': '198.51.100.7' }), 429);
 });

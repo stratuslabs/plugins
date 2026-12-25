@@ -16,14 +16,18 @@ all happen in the plugin.
 ## Connecting
 
 One WebSocket per device at `ws://<host>:<port>/v1/device` (default port
-8787).
+8787). Beyond the LAN, the device connects to `wss://<host>/v1/device`
+(port 443) through a TLS proxy in front of the plugin; the path, headers
+and frames are the same.
 
 - **Auth.** The upgrade request carries `Authorization: Bearer <token>` and
   `X-Pager-Device: <deviceId>`. A token is 32 random bytes, base64url (43
   characters). The plugin's config holds only its SHA-256. A bad or unknown
   pair gets HTTP 401 before any upgrade; the comparison is constant time,
   and an unknown device id costs the same as a known one. An address with 10
-  failures in a minute gets HTTP 429 until the minute is up. Any other path
+  failures in a minute gets HTTP 429 until the minute is up. Behind a proxy
+  on the plugin's machine with `listen.trustProxy`, the address counted is
+  the last `X-Forwarded-For` entry, the one that proxy added. Any other path
   gets 404, and a plain HTTP request gets 426.
 - **One connection per device.** A new connection for the same device id
   replaces the old one, which is closed with code `4000`. Audio the old
@@ -386,8 +390,8 @@ turns off either.
   session, like any channel message.
 - Plain `ws://`, so bind to a trusted local network only (`listen.host`).
   Anyone who can see the network's traffic can read a device's token and
-  audio. For anything beyond the LAN, put a TLS-terminating proxy in front;
-  the device will support `wss://` with a pinned CA in a later firmware.
+  audio. For anything beyond the LAN, put a TLS-terminating proxy with a
+  publicly trusted certificate in front and connect with `wss://`.
 
 ## Out of scope for v1
 

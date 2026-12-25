@@ -3,7 +3,7 @@
  * config's `plugins` block, so it is the operator's word.
  *
  * {
- *   listen?: { host?: '0.0.0.0', port?: 8787 },
+ *   listen?: { host?: '0.0.0.0', port?: 8787, trustProxy?: false },  // trustProxy: a TLS proxy on this machine forwards the client's address
  *   devices: {
  *     <deviceId>: { tokenSha256: '<64 hex>', agents: ['blair', 'scout'], defaultAgent?: 'blair', owner?: 'Dylan', greetOnWake?: true }
  *   },
@@ -149,7 +149,7 @@ export const parsePagerConfig = (raw = {}, { platform = process.platform } = {})
     }
   }
 
-  const listen = { host: DEFAULT_HOST, port: DEFAULT_PORT };
+  const listen = { host: DEFAULT_HOST, port: DEFAULT_PORT, trustProxy: false };
   if (raw.listen !== undefined) {
     if (!isObject(raw.listen)) {
       fail('listen must be { "host": "0.0.0.0", "port": 8787 }.');
@@ -165,6 +165,12 @@ export const parsePagerConfig = (raw = {}, { platform = process.platform } = {})
         fail(`listen.port must be a port number; got ${JSON.stringify(raw.listen.port)}.`);
       }
       listen.port = raw.listen.port;
+    }
+    if (raw.listen.trustProxy !== undefined) {
+      if (typeof raw.listen.trustProxy !== 'boolean') {
+        fail('listen.trustProxy must be true or false.');
+      }
+      listen.trustProxy = raw.listen.trustProxy;
     }
   }
 

@@ -88,13 +88,15 @@ Wi-Fi).
    `pager: listening on ws://0.0.0.0:8787/v1/device` once it is up.
 
 5. Point the device at `ws://<this Mac's LAN address>:8787/v1/device` with
-   its id and token.
+   its id and token. To reach it from another network, see
+   [Away from your network](#away-from-your-network).
 
 ### Settings
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `listen.host`, `listen.port` | `0.0.0.0`, `8787` | Where devices connect. Use the Mac's LAN address to listen on one network only. |
+| `listen.trustProxy` | `false` | `true` when a TLS proxy on this Mac, such as Tailscale Funnel, forwards devices to the plugin. The failure lockout then counts the client address the proxy puts in `X-Forwarded-For` instead of the proxy's own loopback address. Leave it off otherwise. |
 | `devices.<id>.tokenSha256` | required | SHA-256 (hex) of the device's token. |
 | `devices.<id>.agents` | required | The agents the device may talk to, in cycling order. |
 | `devices.<id>.defaultAgent` | the first agent | Selected until the person picks another. |
@@ -187,6 +189,61 @@ stratus channel set pager --agent blair openaiKey
 and `gpt-4o-mini-tts`; `speech.*.baseUrl` points at another compatible
 endpoint.
 
+## Away from your network
+
+The plugin speaks plain `ws://` only. For a pager that isn't on your LAN,
+run a TLS proxy on the same Mac and give the device a `wss://` address. The
+device fills in port 443 and `/v1/device`, checks the certificate against
+the hostname, and sends its id and token the same way, so the proxy needs a
+publicly trusted certificate.
+
+With [Tailscale Funnel](https://tailscale.com/kb/1223/funnel), on a Mac
+already in your tailnet:
+
+1. Have the plugin listen on loopback (`listen.host` `0.0.0.0` or
+   `127.0.0.1`, not only the LAN address) and trust the proxy's forwarded
+   address, then restart the daemon:
+
+   ```jsonc
+   "listen": { "host": "0.0.0.0", "port": 8787, "trustProxy": true }
+   ```
+
+   The log's `pager: listening on` line ends with `taking the client
+   address from a proxy on this machine (listen.trustProxy)`.
+
+2. Put Funnel in front of it:
+
+   ```sh
+   tailscale funnel --bg 8787
+   ```
+
+   That serves `https://<machine>.<tailnet>.ts.net` from
+   `http://127.0.0.1:8787`. The first time, Tailscale asks a tailnet admin
+   to approve Funnel, which turns on HTTPS certificates and adds the
+   `funnel` attribute to the tailnet policy. `tailscale funnel status` shows
+   what is served, and `tailscale funnel --https=443 off` stops it. Use this
+   HTTP proxy form, not `--tcp` or `--tls-terminated-tcp`: those pass the
+   bytes through with no `X-Forwarded-For`, so every failure would count
+   against one address again.
+
+3. Set the device's address to `wss://<machine>.<tailnet>.ts.net`. It then
+   connects the same way from any network, your own included.
+
+**How this differs from a device that runs Tailscale.** A phone or tablet
+can join the tailnet itself and use the Mac's `100.x` address with plain
+`ws://`, and nothing is reachable from the internet. The pager has no
+Tailscale client, so Funnel puts the plugin on a public address that anyone
+can reach. What protects it then: the device token (32 random bytes,
+checked before any WebSocket exists, 401 otherwise), the lockout of an
+address after 10 failures in a minute, and a 404 for every path but
+`/v1/device`. With `trustProxy`, the lockout is per client, so someone
+sending bad tokens locks out only themselves, not your pager. Two clients
+behind the same carrier address still share a count.
+
+**Turn on `trustProxy` only behind a proxy on this Mac.** The header is read
+only on connections from loopback, so a device on the LAN can't claim
+another address, but any program running on the Mac can.
+
 ## Alerts from an agent
 
 A pager address is the device id:
@@ -230,8 +287,8 @@ exits after one turn, for scripts.
 - **Plain `ws://` on a network you trust.** The token and the audio cross the
   network unencrypted, so anyone who can watch that Wi-Fi can read them. Bind
   `listen.host` to the LAN address, not a public one, and don't open the
-  port beyond your network. For more than a LAN, put a TLS-terminating proxy
-  in front; `wss://` with a pinned CA is planned for a later firmware.
+  port beyond your network. For more than a LAN, use `wss://` through a TLS
+  proxy on the same Mac: see [Away from your network](#away-from-your-network).
 - A device proves itself before a WebSocket exists. Wrong tokens get 401,
   and an address that keeps failing is refused for a minute.
 - Audio and transcripts are never logged and audio is never kept. The

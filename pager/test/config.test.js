@@ -12,7 +12,7 @@ const base = (extra = {}) => ({
 
 test('defaults: all interfaces on 8787, the first agent, admit principals, 50 alerts', () => {
   const config = parsePagerConfig(base());
-  assert.deepEqual(config.listen, { host: '0.0.0.0', port: 8787 });
+  assert.deepEqual(config.listen, { host: '0.0.0.0', port: 8787, trustProxy: false });
   assert.equal(config.devices.get('pager-1').defaultAgent, 'blair');
   assert.equal(config.admit, 'principals');
   assert.equal(config.queueLimit, 50);
@@ -67,11 +67,17 @@ test('mistakes name the setting', () => {
   refuses(base({ agents: { blair: { avatarTuning: { gamma: 0 } } } }), /gamma must be a number above 0/);
   refuses(base({ agents: { blair: { avatarTuning: { background: 'grey' } } } }), /avatarTuning.background must be "black" or "white"/);
   refuses(base({ listen: { port: 70000 } }), /listen.port must be a port number/);
+  refuses(base({ listen: { trustProxy: 'yes' } }), /listen.trustProxy must be true or false/);
   refuses(base({ alerts: { queueLimit: 0 } }), /alerts.queueLimit must be a whole number from 1 to 1000/);
   refuses(base({ speech: { stt: { provider: 'cloud' } } }), /speech.stt.provider must be one of local, openai, fake/);
   refuses(base({ speech: { stt: { provider: 'local' }, tts: { provider: 'fake' } } }), /speech.stt.model is required for the local provider/);
   refuses(base({ speech: { stt: { provider: 'local', model: 'models/base.bin' }, tts: { provider: 'fake' } } }), /must be an absolute path/);
   refuses(base({ speech: { stt: { provider: 'fake' }, tts: { provider: 'local' } } }), /macOS `say`, which this machine does not have/, { platform: 'linux' });
+});
+
+test('listen.trustProxy: off unless the operator turns it on', () => {
+  assert.equal(parsePagerConfig(base({ listen: { host: '127.0.0.1' } })).listen.trustProxy, false);
+  assert.deepEqual(parsePagerConfig(base({ listen: { trustProxy: true } })).listen, { host: '0.0.0.0', port: 8787, trustProxy: true });
 });
 
 test('local speech is the default, with a whisper model', () => {
@@ -85,5 +91,6 @@ test('the manifest schema takes every setting the parser does, at the top and pe
   const keys = Object.keys(manifest.config.properties).sort();
   assert.deepEqual(keys, ['admit', 'alerts', 'approvers', 'avatar', 'avatarTuning', 'devices', 'epaperAvatar', 'fallbackVoice', 'handOffAfterSeconds', 'listen', 'principals', 'speech', 'timeZone', 'voice']);
   assert.equal(manifest.config.additionalProperties, false);
+  assert.deepEqual(manifest.config.properties.listen.properties, { host: { type: 'string' }, port: { type: 'integer' }, trustProxy: { type: 'boolean' } });
   assert.deepEqual(manifest.contributes, { channels: [{ name: 'pager' }] });
 });

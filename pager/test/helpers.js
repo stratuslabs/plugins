@@ -178,8 +178,8 @@ export const startPager = async ({ config = {}, gateway = fakeGateway(), speech 
  * `audio` every binary frame, and `next(type)` waits for the next frame of
  * a type not yet taken.
  */
-export const connectDevice = (url, deviceId, token, { hello = true, avatarSizes = [200, 40] } = {}) => new Promise((resolve, reject) => {
-  const socket = new WebSocket(url, { headers: { authorization: `Bearer ${token}`, 'x-pager-device': deviceId } });
+export const connectDevice = (url, deviceId, token, { hello = true, avatarSizes = [200, 40], headers = {} } = {}) => new Promise((resolve, reject) => {
+  const socket = new WebSocket(url, { headers: { ...headers, authorization: `Bearer ${token}`, 'x-pager-device': deviceId } });
   const device = {
     socket,
     frames: [],

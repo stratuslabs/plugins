@@ -12,10 +12,13 @@
  * ping is closed, so a device that lost Wi-Fi does not hold its slot.
  *
  * Plain ws:// on purpose for v1: see the README on putting a TLS proxy in
- * front for anything beyond the local network.
+ * front for anything beyond the local network. Behind a proxy on this
+ * machine every socket comes from loopback, so `trustProxy` counts failures
+ * against the address the proxy forwards instead (see clientAddress).
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { WebSocketServer } from 'ws';
 
 export const DEVICE_PATH = '/v1/device';
@@ -36,6 +39,26 @@ export const authenticate = (devices, deviceId, token) => {
   const actual = createHash('sha256').update(typeof token === 'string' ? token : '', 'utf8').digest();
   const same = timingSafeEqual(expected, actual);
   return device !== undefined && same && typeof token === 'string' && token.length > 0 ? device : undefined;
+};
+
+const isLoopback = (address) => address === '::1' || /^(::ffff:)?127\./.test(address);
+
+/**
+ * Who a connection is from, for the failure limit and the log.
+ *
+ * Normally the socket's own address. With `trustProxy`, a socket from this
+ * machine (a TLS proxy such as `tailscale serve` or Funnel) is taken to be
+ * that proxy, so the client is the last `X-Forwarded-For` entry: the one the
+ * proxy added, not any the client sent ahead of it. The header is ignored
+ * from any other machine, and when it is missing or not an address.
+ */
+export const clientAddress = (socketAddress, forwardedFor, trustProxy) => {
+  const socket = socketAddress ?? 'unknown';
+  if (!trustProxy || !isLoopback(socket) || typeof forwardedFor !== 'string') {
+    return socket;
+  }
+  const last = forwardedFor.split(',').at(-1).trim();
+  return isIP(last) ? last : socket;
 };
 
 /** Failures per remote address, forgotten a window after the first. */
@@ -72,7 +95,7 @@ const refuse = (socket, status, text) => {
  * `onConnection(device, socket, remoteAddress)` gets each authenticated
  * socket. Resolves `start()` once listening, with the bound port.
  */
-export const createPagerServer = ({ host, port, devices, onConnection, warn = () => {}, pingIntervalMs = PING_INTERVAL_MS, limiter = createFailureLimiter() }) => {
+export const createPagerServer = ({ host, port, devices, onConnection, warn = () => {}, trustProxy = false, pingIntervalMs = PING_INTERVAL_MS, limiter = createFailureLimiter() }) => {
   const http = createServer((request, response) => {
     response.writeHead(426, { 'content-type': 'text/plain', upgrade: 'websocket' });
     response.end(`Connect a pager with a WebSocket to ${DEVICE_PATH}.\n`);
@@ -82,7 +105,7 @@ export const createPagerServer = ({ host, port, devices, onConnection, warn = ()
 
   http.on('upgrade', (request, socket, head) => {
     socket.on('error', () => {});
-    const remote = request.socket.remoteAddress ?? 'unknown';
+    const remote = clientAddress(request.socket.remoteAddress, request.headers['x-forwarded-for'], trustProxy);
     let path;
     try {
       path = new URL(request.url ?? '/', 'http://pager').pathname;

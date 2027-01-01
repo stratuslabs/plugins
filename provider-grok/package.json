@@ -1,0 +1,76 @@
+{
+  "name": "@stratusagent/provider-grok",
+  "version": "0.1.0",
+  "description": "Grok as a Stratus provider: registers `grok`, selectable by a soul, on an xAI API key resolved per agent, through the Responses API",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "README.md",
+    "NOTICE"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stratuslabs/plugins.git",
+    "directory": "provider-grok"
+  },
+  "engines": {
+    "node": ">=22.16 <23 || >=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@stratusagent/core": "^0.15.0",
+    "@stratusagent/providers": "^0.15.0"
+  },
+  "devDependencies": {
+    "@stratusagent/plugins": "^0.15.0",
+    "@stratusagent/state": "^0.15.0"
+  },
+  "keywords": [
+    "stratus",
+    "agent",
+    "ai",
+    "llm",
+    "stratus-plugin",
+    "grok",
+    "xai",
+    "provider"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "stratus": {
+    "pluginVersion": 1,
+    "contributes": {
+      "providers": [
+        {
+          "name": "grok"
+        }
+      ]
+    },
+    "credentials": [
+      "grok.apiKey"
+    ],
+    "config": {
+      "type": "object",
+      "properties": {
+        "baseUrl": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "requestTimeoutMs": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "name": "@stratusagent/plugin-image",
+  "version": "0.1.0",
+  "description": "image.generate: an agent makes a picture from a text description with OpenAI's image model and saves it in its workspace, ready to send.",
+  "type": "module",
+  "exports": "./index.js",
+  "files": ["index.js", "README.md", "LICENSE", "NOTICE"],
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/stratuslabs/plugins.git", "directory": "image" },
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "@stratusagent/core": "^0.15.0"
+  },
+  "dependencies": {
+    "@stratusagent/plugins": "^0.15.0",
+    "@stratusagent/tool-fs": "^0.15.0"
+  },
+  "stratus": {
+    "pluginVersion": 1,
+    "contributes": {
+      "tools": [{ "name": "image.generate", "risk": "safe" }]
+    },
+    "credentials": ["openai.apiKey"],
+    "config": {
+      "type": "object",
+      "properties": {
+        "model": { "type": "string" },
+        "quality": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "auto"] },
+        "format": { "type": "string", "enum": ["jpeg", "png", "webp"] },
+        "maxImagesPerDay": { "type": "integer", "minimum": 0 },
+        "timeoutSeconds": { "type": "integer", "minimum": 10, "maximum": 600 }
+      },
+      "additionalProperties": false
+    }
+  }
+}
